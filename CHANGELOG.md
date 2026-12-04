@@ -1,5 +1,7 @@
 # Changelog
 
+## Unreleased
+
 ## 0.6.0 (2026-12-04)
 
 DNG gain table maps, a much faster Sigma X3F decoder with access to the sensor planes and the whole calibration
