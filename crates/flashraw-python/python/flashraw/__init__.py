@@ -390,7 +390,7 @@ class FoveonPlane:
     width: int
     height: int
     stride: int
-    array: "np.ndarray"
+    array: npt.NDArray[Any]
 
 
 @dataclass(frozen=True)
@@ -411,7 +411,7 @@ class CamfMatrix:
 
     element: str
     dim_names: Tuple[str, ...]
-    array: "np.ndarray"
+    array: npt.NDArray[Any]
 
 
 @dataclass(frozen=True)
