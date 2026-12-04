@@ -98,8 +98,31 @@ pub struct DenoiseSpec<'a> {
     pub output: DevelopOutput,
     /// EXIF orientation of the display outputs.
     pub orientation: Orientation,
-    pub tone: Option<GpuTone>,
+    pub tone: Option<GpuTone<'a>>,
     pub curve: Option<GpuCurve>,
+    /// A gain table map applied to the display outputs before `levels` and the tone (needs
+    /// `tone`, whose ProPhoto matrix reads the map's input).
+    pub gain: Option<GpuGainMap<'a>>,
+    /// Exposure / black / white points applied after the gain: `v * scale - offset`.
+    pub levels: Option<[f32; 2]>,
+}
+
+/// A DNG gain table map for the encode of [`DenoiseSpec`] (`flashraw_core::GainTableMap`
+/// placed on the developed frame).
+#[derive(Debug, Clone, Copy)]
+pub struct GpuGainMap<'a> {
+    /// `points[0] * points[1] * points[2]` gains: tables row by row.
+    pub gains: &'a [f32],
+    /// Tables vertically and horizontally, and entries per table.
+    pub points: [u32; 3],
+    pub input_weights: [f32; 5],
+    pub gamma: f32,
+    /// `2^BaselineExposure`.
+    pub exposure: f32,
+    /// Position of developed pixel (0, 0), horizontal and vertical, in table units.
+    pub origin: [f32; 2],
+    /// Table units per developed pixel, horizontal and vertical.
+    pub step: [f32; 2],
 }
 
 /// Interior rows `[y0, y1)` and stored rows `[s0, s1)` of one chunk of a plane.
@@ -1133,6 +1156,36 @@ impl GpuContext {
             }
         }
         etab.push(0.0);
+        let mut eq_gain = EncParams::default();
+        if let Some(g) = spec.gain.filter(|_| p.tone != 0) {
+            let [nv, nh, nn] = g.points;
+            let count = nv as u64 * nh as u64 * nn as u64;
+            if count == 0 || count != g.gains.len() as u64 {
+                return Err(Error::InvalidArgument("gain table map: the gains do not match its size".into()));
+            }
+            let w = g.input_weights;
+            eq_gain = EncParams {
+                gain: 1,
+                gain_nv: nv,
+                gain_nh: nh,
+                gain_nn: nn,
+                gain_origin: g.origin,
+                gain_step: g.step,
+                gain_gamma: g.gamma,
+                gain_exposure: g.exposure,
+                gain_off: etab.len() as u32,
+                gain_w4: w[4],
+                gain_w: [w[0], w[1], w[2], w[3]],
+                ..Default::default()
+            };
+            etab.extend_from_slice(g.gains);
+        }
+        if etab.len() as u64 * 4 > binding {
+            return Err(Error::LimitExceeded("the gain table map is too large for this GPU".into()));
+        }
+        if let Some([scale, offset]) = spec.levels {
+            p.levels = [scale, offset, 1.0, 0.0];
+        }
         let lut: Vec<u32> = match spec.curve {
             Some(c) if out_mode == 0 && c.lut8.len() > 1 => {
                 p.srgb_n = (c.lut8.len() - 1) as u32;
@@ -1183,7 +1236,7 @@ impl GpuContext {
                 parts.push(GpuTile { rect, buffer: buf.clone() });
                 Bind { buf, offset: 0, size }
             };
-            let eq = EncParams { y_first: y2r.first(k), u_first: u2r.first(k), v_first: v2r.first(k), w };
+            let eq = EncParams { y_first: y2r.first(k), u_first: u2r.first(k), v_first: v2r.first(k), w, ..eq_gain };
             run.ops.push(Op::Enc {
                 p: q,
                 eq,

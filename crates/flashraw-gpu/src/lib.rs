@@ -45,7 +45,7 @@ mod run;
 pub use context::{
     AdapterClass, GpuAdapterInfo, GpuContext, adapter_info, available, context, init, set_context, try_context,
 };
-pub use denoise::{DenoiseSpec, ModelsFn, NoiseModel, NoiseModels, PlaneSpec};
+pub use denoise::{DenoiseSpec, GpuGainMap, ModelsFn, NoiseModel, NoiseModels, PlaneSpec};
 pub use image::{GpuImage, GpuPixelFormat, GpuTile, HostPixels};
 pub use kernels::{reference, srgb16_table, wgsl_sources};
 pub use run::{DevelopOutput, DevelopSpec, EdgeSpec, GpuCurve, GpuFrame, GpuInput, GpuOp, GpuRun, GpuTimings, GpuTone};

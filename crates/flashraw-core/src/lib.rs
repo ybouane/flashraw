@@ -17,6 +17,7 @@ pub mod cancel;
 pub mod decoder;
 mod error;
 pub mod exif;
+pub mod gain_table;
 pub mod huffman;
 pub mod image;
 pub mod integrity;
@@ -35,6 +36,7 @@ pub use decoder::{
     DecodeContext, DecodeUnit, FrameInfo, PackOrder, PackedPayload, RandomAccess, RawDecoder, SampleFormat,
 };
 pub use error::{Error, Result};
+pub use gain_table::GainTableMap;
 pub use image::{Limits, PixelData, RawImage, alloc_zeroed, max_nonneg_bits};
 pub use integrity::{CorruptReason, DataUnit, DecodeWarning, RowGeometry, SensorBytes, Truncation};
 pub use metadata::{

@@ -307,3 +307,86 @@ fn gpu_tone_takes_the_camera_database_offset() {
         eprintln!("skipped: no corpus file with a database offset");
     }
 }
+
+#[path = "../../flashraw/tests/common/synthetic.rs"]
+mod synthetic;
+
+/// A DNG with a 3 x 4 gain table map that varies with position and brightness (version 1,
+/// weights on R, G, B and max), optionally with a tone curve and an EXIF orientation.
+fn gain_map_dng(curve: bool, orientation: u16) -> Vec<u8> {
+    let (v, h, n) = (3u32, 4u32, 9u32);
+    let mut b = Vec::new();
+    b.extend(v.to_le_bytes());
+    b.extend(h.to_le_bytes());
+    for x in [0.34f64, 0.27, 0.1, 0.05] {
+        b.extend(x.to_le_bytes());
+    }
+    b.extend(n.to_le_bytes());
+    for w in [0.2f32, 0.4, 0.1, 0.0, 0.3] {
+        b.extend(w.to_le_bytes());
+    }
+    for i in 0..v * h {
+        for k in 0..n {
+            let g = 0.4 + ((i * 7) % 11) as f32 * 0.2 + (n - k) as f32 * 0.1;
+            b.extend(g.to_le_bytes());
+        }
+    }
+    let mut tags = vec![(0xCD2Du16, 7u16, b.len() as u32, b)];
+    tags.push((0x0112, 3, 1, orientation.to_le_bytes().to_vec()));
+    if curve {
+        let c: Vec<u8> = [0.0f32, 0.0, 0.25, 0.45, 1.0, 1.0].iter().flat_map(|x| x.to_le_bytes()).collect();
+        tags.push((0xC6FC, 11, 6, c));
+    }
+    synthetic::dng_with(600, 400, 2, &[0, 1, 1, 2], 4.0, &tags)
+}
+
+/// The gain table map on the GPU: the same pixels as on the CPU (as the noise reduction, it
+/// is encoded by a second pass), in every orientation, at half size, in a region, with noise
+/// reduction, with the file's tone curve and for GPU-resident outputs.
+#[test]
+fn gpu_gain_table_map_matches_cpu() {
+    if !flashraw::gpu_available() {
+        eprintln!("skipped: no GPU adapter");
+        return;
+    }
+    let region = Rect { x: 101, y: 51, width: 300, height: 220 };
+    for (curve, orientation) in [(false, 1u16), (true, 6), (false, 8), (true, 3)] {
+        let bytes = gain_map_dng(curve, orientation);
+        let raw = FlashRaw::open(&bytes[..]).unwrap();
+        assert!(raw.metadata().dng.as_ref().unwrap().gain_table_map.is_some());
+        for (label, o) in [
+            ("bilinear", DecodeOptions { demosaic: Demosaic::Bilinear, ..Default::default() }),
+            ("half", DecodeOptions { demosaic: Demosaic::HalfSize, ..Default::default() }),
+            ("region", DecodeOptions { demosaic: Demosaic::Bilinear, region: Some(region), ..Default::default() }),
+            ("exposure", DecodeOptions { demosaic: Demosaic::Bilinear, exposure: -0.7, ..Default::default() }),
+            (
+                "noise",
+                DecodeOptions {
+                    demosaic: Demosaic::Bilinear,
+                    luma_noise_reduction: 0.4,
+                    chroma_noise_reduction: 0.6,
+                    ..Default::default()
+                },
+            ),
+        ] {
+            let o = DecodeOptions { output: OutputFormat::Rgb16, ..o };
+            let cpu = raw.decode(DecodeOptions { backend: Backend::Cpu, ..o.clone() }).unwrap();
+            let gpu = raw.decode(DecodeOptions { backend: Backend::Gpu, ..o.clone() }).unwrap();
+            assert!(gpu.stats.stage_ms(Stage::GpuCompute) > 0.0);
+            assert_eq!((cpu.width(), cpu.height()), (gpu.width(), gpu.height()));
+            let (a, b) = (cpu.as_u16().unwrap(), gpu.as_u16().unwrap());
+            let mean = a.iter().zip(b).map(|(x, y)| x.abs_diff(*y) as f64).sum::<f64>() / a.len() as f64;
+            let over = a.iter().zip(b).filter(|(x, y)| x.abs_diff(**y) > 64).count();
+            eprintln!("  curve {curve} orientation {orientation} {label}: mean |Δ| {mean:.2}, {over} over 64");
+            assert!(mean <= 4.0 && over * 500 <= a.len(), "{label}: mean {mean}, {over} samples far off");
+            // The map is not a no-op here.
+            let linear =
+                raw.decode(DecodeOptions { tone: flashraw::Tone::Linear, backend: Backend::Cpu, ..o }).unwrap();
+            assert!(linear.as_u16().unwrap() != a);
+        }
+        let o = DecodeOptions { demosaic: Demosaic::Bilinear, backend: Backend::Gpu, ..Default::default() };
+        let host = raw.decode(DecodeOptions { output: OutputFormat::Rgba8, ..o.clone() }).unwrap();
+        let resident = raw.decode(DecodeOptions { output: OutputFormat::GpuRgba8, ..o }).unwrap();
+        assert_eq!(resident.download().unwrap().as_u8(), host.as_u8());
+    }
+}

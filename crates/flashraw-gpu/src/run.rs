@@ -112,7 +112,7 @@ pub enum DevelopOutput {
 
 /// Parameters of the fused develop pass (mirror of `flashraw::process::DevelopParams`).
 #[derive(Debug, Clone, Copy)]
-pub struct DevelopSpec {
+pub struct DevelopSpec<'a> {
     /// Region to develop, in window coordinates.
     pub crop: Rect,
     /// 2x2 superpixel (half resolution) instead of bilinear.
@@ -128,7 +128,7 @@ pub struct DevelopSpec {
     /// Transfer-curve tables of the display outputs; `None`: sRGB.
     pub curve: Option<GpuCurve>,
     /// Tone of the display outputs (`Rgba8`, `Rgb16`; the linear outputs ignore it); `None`: none.
-    pub tone: Option<GpuTone>,
+    pub tone: Option<GpuTone<'a>>,
     /// Edge-aware demosaic (Bayer and X-Trans mosaics) instead of the bilinear one; ignored
     /// with `half_size` and for frames that are not a single-component mosaic.
     pub edge: Option<EdgeSpec>,
@@ -198,10 +198,10 @@ pub struct GpuCurve {
 /// ProPhoto, the largest and smallest channel of a pixel go through the curve and the middle one
 /// keeps its place between them; the result is `(fl - k lo) white + k p` in the output space.
 #[derive(Debug, Clone, Copy)]
-pub struct GpuTone {
+pub struct GpuTone<'a> {
     /// `[value, step]` of the curve at evenly spaced `sqrt(x / xmax)`: the curve at linear `x` is
     /// `table[i][0] + table[i][1] * (t - i)` with `t = sqrt(min(x, xmax)) * scale`, `i = min(t, len - 1)`.
-    pub table: &'static [[f32; 2]],
+    pub table: &'a [[f32; 2]],
     /// Input at which the curve reaches 1.
     pub xmax: f32,
     /// `table.len() / sqrt(xmax)`.
@@ -216,12 +216,12 @@ pub struct GpuTone {
 // One per decode and `Copy`: the size of the develop variant does not matter.
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, Copy)]
-pub enum GpuOp {
+pub enum GpuOp<'a> {
     /// u16 samples (packed unpack and/or linearisation).
     Unpack,
     /// Black-subtracted, white-normalised f32 samples (sensor layout).
     Normalize,
-    Develop(DevelopSpec),
+    Develop(DevelopSpec<'a>),
 }
 
 /// Per-stage timings of one run, in milliseconds.
@@ -423,7 +423,7 @@ impl GpuContext {
     /// uploads only the rows it needs (plus a one-row halo for the demosaic), the upload
     /// of band N+1 overlaps the kernel of band N, and the output is either one buffer
     /// (bound per band) or a tiled [`GpuImage`].
-    pub async fn run(self: &Arc<Self>, frame: &GpuFrame<'_>, info: &FrameInfo, op: &GpuOp) -> Result<GpuRun> {
+    pub async fn run(self: &Arc<Self>, frame: &GpuFrame<'_>, info: &FrameInfo, op: &GpuOp<'_>) -> Result<GpuRun> {
         self.run_banded(frame, info, op, None).await
     }
 
@@ -433,7 +433,7 @@ impl GpuContext {
         self: &Arc<Self>,
         frame: &GpuFrame<'_>,
         info: &FrameInfo,
-        op: &GpuOp,
+        op: &GpuOp<'_>,
         budget: Option<u64>,
     ) -> Result<GpuRun> {
         let (w, h, cpp) = (frame.window.width, frame.window.height, frame.cpp.max(1));

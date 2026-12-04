@@ -160,6 +160,8 @@ pub mod tags {
     pub const ROW_INTERLEAVE_FACTOR: u16 = 0xC71F;
     pub const COLUMN_INTERLEAVE_FACTOR: u16 = 0xCD43;
     pub const JXL_DISTANCE: u16 = 0xCD49;
+    pub const PROFILE_GAIN_TABLE_MAP: u16 = 0xCD2D;
+    pub const PROFILE_GAIN_TABLE_MAP2: u16 = 0xCD40;
 }
 
 /// Parsing options.

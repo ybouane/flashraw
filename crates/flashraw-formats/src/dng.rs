@@ -205,7 +205,25 @@ fn dng_extras(ifd0: &Ifd, raw: &Ifd) -> flashraw_core::DngExtras {
     p.tone_curve = ifd0.has(tags::PROFILE_TONE_CURVE);
     p.baseline_exposure_offset = finite(ifd0.f64(tags::BASELINE_EXPOSURE_OFFSET));
     x.camera_profile = flashraw_core::CameraProfile::from_dng_ifd(ifd0);
+    x.gain_table_map = gain_table_map(ifd0, raw);
+    x.gain_table_map_dims = x.gain_table_map.as_ref().map(|m| [m.points_v, m.points_h, m.points_n, m.version as u32]);
     x
+}
+
+/// The file's gain table map in the order of precedence of DNG 1.7.1: `ProfileGainTableMap2`
+/// of the first IFD, else `ProfileGainTableMap`, which DNG 1.6 put in the raw IFD and 1.7
+/// says was meant for the first IFD (cameras use either). A tag that does not parse is skipped.
+fn gain_table_map(ifd0: &Ifd, raw: &Ifd) -> Option<flashraw_core::GainTableMap> {
+    let parse = |ifd: &Ifd, tag: u16, version: u8| {
+        let e = ifd.get(tag)?;
+        // The tag has the byte order of the file; the sizes it declares only fit the data when
+        // read in the right one, so a writer that used the other one is read too.
+        let big = e.order == ByteOrder::Big;
+        [big, !big].iter().find_map(|&big| flashraw_core::GainTableMap::parse(e.data, big, version).ok())
+    };
+    parse(ifd0, tags::PROFILE_GAIN_TABLE_MAP2, 2)
+        .or_else(|| parse(raw, tags::PROFILE_GAIN_TABLE_MAP, 1))
+        .or_else(|| parse(ifd0, tags::PROFILE_GAIN_TABLE_MAP, 1))
 }
 
 fn rational_pair(ifd: &Ifd, tag: u16) -> Option<(f64, f64)> {

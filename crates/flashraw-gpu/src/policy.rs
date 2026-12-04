@@ -335,7 +335,7 @@ impl GpuContext {
         }
         let band_overhead = if bands > 1 { ((wall_8 - wall_1) / (bands - 1) as f64).max(0.0) } else { 0.0 };
         let (frame, info) = (&frame, &info);
-        let kernel_time = |op: GpuOp| async move {
+        let kernel_time = |op: GpuOp<'static>| async move {
             let _ = self.run(frame, info, &op).await?; // warm-up
             let mut t = f64::MAX;
             for _ in 0..2 {

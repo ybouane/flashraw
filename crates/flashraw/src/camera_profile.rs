@@ -17,10 +17,16 @@
 //! 4. `ProfileToneCurve` on each channel.
 //! 5. ProPhoto to the output colour space.
 //!
-//! Not applied: `DefaultBlackRender`, `BaselineExposure` of the file (the `exposure` option
-//! controls brightness), the third calibration of a three-illuminant DNG.
+//! With `Tone::Standard`, the gain table map of the profile or the file
+//! ([`crate::GainTableMap`]) goes between the hue/saturation map and the look table, after the
+//! file's `BaselineExposure`, which the map is made for.
+//!
+//! Not applied: `DefaultBlackRender`, `BaselineExposure` of files without a gain table map
+//! (the `exposure` option controls brightness), the third calibration of a three-illuminant
+//! DNG.
 
 use crate::color::{ColorSpace, Mat, bradford, inv, mul, mul_vec};
+use crate::gain_map::GainPlacement;
 use crate::process::{Developed, Levels};
 use flashraw_core::{CameraProfile, ColorMatrix, Error, Result, TableEncoding};
 
@@ -261,6 +267,8 @@ pub(crate) struct ProfileRender {
     /// Linear ProPhoto to the output colour space.
     pp_to_out: [[f32; 3]; 3],
     tables: Vec<Table>,
+    /// Whether `tables[0]` is the hue/saturation map (a gain table map goes after it).
+    has_hue_sat_map: bool,
     tone: Option<Curve>,
     /// Whether any stage after the matrix needs values clamped to `[0, 1]`.
     clamp: bool,
@@ -343,7 +351,15 @@ impl ProfileRender {
         let tone = profile.tone_curve.as_deref().filter(|c| c.len() >= 2).map(Curve::new);
         let clamp = !tables.is_empty() || tone.is_some();
         let f32m = |m: Mat| -> [[f32; 3]; 3] { m.map(|r| r.map(|v| v as f32)) };
-        Ok(ProfileRender { cam_to_pp: f32m(cam_to_pp), pp_to_out: f32m(pp_to_out), tables, tone, clamp })
+        let has_hue_sat_map = profile.hue_sat_map.is_some();
+        Ok(ProfileRender {
+            cam_to_pp: f32m(cam_to_pp),
+            pp_to_out: f32m(pp_to_out),
+            tables,
+            has_hue_sat_map,
+            tone,
+            clamp,
+        })
     }
 
     /// Whether the profile has its own tone curve.
@@ -352,8 +368,16 @@ impl ProfileRender {
     }
 
     /// One pixel: white balanced camera RGB to linear RGB of the output colour space.
-    #[inline]
+    #[cfg(test)]
     pub fn apply(&self, rgb: [f32; 3]) -> [f32; 3] {
+        self.apply_gained(rgb, None)
+    }
+
+    /// [`ProfileRender::apply`] with the gain of a gain table map for this pixel: `gain` gets
+    /// the pixel in linear ProPhoto after the hue/saturation map and returns the factor to
+    /// apply there, before the look table and the tone curve.
+    #[inline]
+    fn apply_gained(&self, rgb: [f32; 3], gain: Option<&dyn Fn([f32; 3]) -> f32>) -> [f32; 3] {
         let m = &self.cam_to_pp;
         let mut c = [
             m[0][0] * rgb[0] + m[0][1] * rgb[1] + m[0][2] * rgb[2],
@@ -362,12 +386,23 @@ impl ProfileRender {
         ];
         if self.clamp {
             c = c.map(|v| v.clamp(0.0, 1.0));
-            for t in &self.tables {
-                c = t.apply(c);
+        }
+        let (first, rest) = self.tables.split_at(usize::from(self.has_hue_sat_map));
+        for t in first {
+            c = t.apply(c);
+        }
+        if let Some(gain) = gain {
+            let k = gain(c);
+            c = c.map(|v| v * k);
+            if self.clamp {
+                c = c.map(|v| v.clamp(0.0, 1.0));
             }
-            if let Some(tc) = &self.tone {
-                c = c.map(|v| tc.eval(v.clamp(0.0, 1.0)));
-            }
+        }
+        for t in rest {
+            c = t.apply(c);
+        }
+        if let Some(tc) = &self.tone {
+            c = c.map(|v| tc.eval(v.clamp(0.0, 1.0)));
         }
         let m = &self.pp_to_out;
         [
@@ -378,18 +413,37 @@ impl ProfileRender {
     }
 
     /// Convert a developed image (white balanced camera RGB, identity colour matrix) in place
-    /// and apply the exposure / black / white points.
-    pub fn apply_image(&self, d: &mut Developed, levels: Option<Levels>, parallel: bool) {
-        const PIXELS: usize = 1024;
-        flashraw_core::par::for_each_row_chunk(&mut d.rgb, PIXELS * 3, 4, parallel, |_, chunk| {
-            for p in chunk.chunks_exact_mut(3) {
-                let mut o = self.apply([p[0], p[1], p[2]]);
-                if let Some(l) = levels {
-                    for v in &mut o {
-                        *v = *v * l.scale - l.offset;
+    /// and apply the exposure / black / white points. With a gain table map (`gain`), its
+    /// gains are applied as the DNG specification orders them; `exposure` says whether to
+    /// apply the baseline exposure too (a profile with its own tone curve: no later tone
+    /// applies it).
+    pub fn apply_image(
+        &self,
+        d: &mut Developed,
+        levels: Option<Levels>,
+        gain: Option<(&GainPlacement, bool)>,
+        parallel: bool,
+    ) {
+        let width = d.width as usize;
+        flashraw_core::par::for_each_row_chunk(&mut d.rgb, width * 3, 4, parallel, |first, chunk| {
+            for (i, line) in chunk.chunks_exact_mut(width * 3).enumerate() {
+                let row = gain.map(|(g, _)| g.row(first + i));
+                for (x, p) in line.chunks_exact_mut(3).enumerate() {
+                    let rgb = [p[0], p[1], p[2]];
+                    let mut o = match (gain, row) {
+                        (Some((g, exposure)), Some(row)) => {
+                            let k = if exposure { g.exposure() } else { 1.0 };
+                            self.apply_gained(rgb, Some(&|pp| g.gain(row, x, pp) * k))
+                        }
+                        _ => self.apply_gained(rgb, None),
+                    };
+                    if let Some(l) = levels {
+                        for v in &mut o {
+                            *v = *v * l.scale - l.offset;
+                        }
                     }
+                    p.copy_from_slice(&o);
                 }
-                p.copy_from_slice(&o);
             }
         });
     }

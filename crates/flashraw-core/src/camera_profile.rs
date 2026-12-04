@@ -5,9 +5,10 @@
 //! a TIFF-like file with the magic `IIRC` in place of the TIFF version, always little-endian,
 //! whose single IFD uses the DNG profile tags.
 
+use crate::gain_table::GainTableMap;
 use crate::tiff::{Ifd, Tiff, TiffOptions, tags};
 use crate::types::{ColorMatrix, Illuminant};
-use crate::{Error, Result};
+use crate::{ByteOrder, Error, Result};
 
 /// Tags that exist only in the DNG tag range and are not yet in [`tags`].
 mod extra {
@@ -106,6 +107,10 @@ pub struct CameraProfile {
     pub baseline_exposure_offset: f64,
     /// DefaultBlackRender (0 auto, 1 none). Recorded, not applied.
     pub default_black_render: u32,
+    /// The profile's `ProfileGainTableMap2`, which takes precedence over the maps of the file
+    /// when the profile renders it.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub gain_table_map: Option<GainTableMap>,
 }
 
 impl CameraProfile {
@@ -180,6 +185,12 @@ impl CameraProfile {
             (v.len() >= 3).then(|| [v[0], v[1], v[2]])
         };
         let mut bad = None;
+        if let Some(e) = ifd.get(tags::PROFILE_GAIN_TABLE_MAP2) {
+            match GainTableMap::parse(e.data, e.order == ByteOrder::Big, 2) {
+                Ok(m) => p.gain_table_map = Some(m),
+                Err(_) => bad = Some("ProfileGainTableMap2 is not a valid gain table map"),
+            }
+        }
         if let (Some(d), Some(e1)) = (dims(tags::PROFILE_HUE_SAT_MAP_DIMS), ifd.get(tags::PROFILE_HUE_SAT_MAP_DATA1)) {
             let enc = encoding(extra::PROFILE_HUE_SAT_MAP_ENCODING);
             match ProfileTable::new(d, e1.f32s(), enc) {
@@ -230,6 +241,7 @@ impl CameraProfile {
             && self.hue_sat_map.is_none()
             && self.look_table.is_none()
             && self.tone_curve.is_none()
+            && self.gain_table_map.is_none()
             && self.baseline_exposure_offset == 0.0
     }
 
@@ -297,6 +309,10 @@ impl CameraProfile {
         if self.default_black_render != 0 {
             longs(&mut entries, extra::DEFAULT_BLACK_RENDER, &[self.default_black_render]);
         }
+        if let Some(m) = &self.gain_table_map {
+            let data = m.to_tag_v2();
+            entries.push((tags::PROFILE_GAIN_TABLE_MAP2, 7, data.len() as u32, data));
+        }
         entries.sort_by_key(|e| e.0);
         let n = entries.len();
         let mut out = b"IIRC\x08\0\0\0".to_vec();
@@ -351,6 +367,19 @@ mod tests {
             tone_curve: Some(vec![[0.0, 0.0], [0.5, 0.7], [1.0, 1.0]]),
             baseline_exposure_offset: 0.5,
             default_black_render: 1,
+            gain_table_map: Some(GainTableMap {
+                points_v: 1,
+                points_h: 2,
+                spacing_v: 0.0,
+                spacing_h: 0.5,
+                origin_v: 0.0,
+                origin_h: 0.25,
+                points_n: 2,
+                input_weights: [0.2, 0.7, 0.1, 0.0, 0.0],
+                gamma: 1.0,
+                gains: vec![0.5, 1.0, 1.5, 2.0].into(),
+                version: 2,
+            }),
         }
     }
 

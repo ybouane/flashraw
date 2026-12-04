@@ -180,6 +180,20 @@ pub(crate) struct EncParams {
     pub u_first: u32,
     pub v_first: u32,
     pub w: u32,
+    /// Gain table map: 1 when on, tables vertically and horizontally, entries per table.
+    pub gain: u32,
+    pub gain_nv: u32,
+    pub gain_nh: u32,
+    pub gain_nn: u32,
+    /// Position of developed pixel (0, 0) and the step per pixel, in table units (h, v).
+    pub gain_origin: [f32; 2],
+    pub gain_step: [f32; 2],
+    pub gain_gamma: f32,
+    pub gain_exposure: f32,
+    /// Word offset of the gains in `tab`.
+    pub gain_off: u32,
+    pub gain_w4: f32,
+    pub gain_w: [f32; 4],
 }
 
 pub(crate) fn order_index(o: PackOrder) -> u32 {
@@ -495,9 +509,32 @@ mod tests {
             "kf3",
         ];
         assert_eq!(wgsl_fields(DENOISE_WGSL, "DnParams"), expected);
-        assert_eq!(std::mem::size_of::<EncParams>(), 16);
+        // Scalars fill 4 bytes each, `vec2` 8 bytes at a multiple of 8, `vec4` 16 at 16.
+        assert_eq!(std::mem::size_of::<EncParams>(), 80);
+        assert_eq!(std::mem::offset_of!(EncParams, gain_origin), 32);
+        assert_eq!(std::mem::offset_of!(EncParams, gain_gamma), 48);
+        assert_eq!(std::mem::offset_of!(EncParams, gain_w), 64);
         let src = include_str!("../shaders/denoise_encode.wgsl");
-        assert_eq!(wgsl_fields(src, "EncParams"), ["y_first", "u_first", "v_first", "w"]);
+        assert_eq!(
+            wgsl_fields(src, "EncParams"),
+            [
+                "y_first",
+                "u_first",
+                "v_first",
+                "w",
+                "gain",
+                "gain_nv",
+                "gain_nh",
+                "gain_nn",
+                "gain_origin",
+                "gain_step",
+                "gain_gamma",
+                "gain_exposure",
+                "gain_off",
+                "gain_w4",
+                "gain_w",
+            ]
+        );
     }
 
     #[test]

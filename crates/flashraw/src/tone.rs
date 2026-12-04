@@ -17,7 +17,7 @@
 use crate::camera_profile::Curve;
 use crate::color::{ColorSpace, Mat, inv, mul};
 use crate::process::{Developed, Encode};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 /// Control points of the curve, `(input, output)`, both in gamma 2.2 encoded linear values
 /// (`v^(1 / 2.2)`), through `(0, 0)` and `(1, 1)`; monotone cubic interpolation between them. They
@@ -53,29 +53,36 @@ const SEGMENTS: usize = 1024;
 const BLOCK: usize = 64;
 
 /// `[f(u_i^2), f(u_{i+1}^2) - f(u_i^2)]` for `u_i = i / SEGMENTS`: one read per lookup.
-fn table() -> &'static [[f32; 2]; SEGMENTS] {
-    static TABLE: OnceLock<Box<[[f32; 2]; SEGMENTS]>> = OnceLock::new();
-    TABLE.get_or_init(|| {
-        let c = Curve::new(&POINTS);
-        let f = |i: usize| {
-            let x = (i as f64 / SEGMENTS as f64).powi(2) as f32;
-            c.eval(x.powf(1.0 / GAMMA)).clamp(0.0, 1.0).powf(GAMMA)
-        };
-        let mut t = Box::new([[0f32; 2]; SEGMENTS]);
-        let mut prev = f(0);
-        for (i, e) in t.iter_mut().enumerate() {
-            let next = f(i + 1);
-            *e = [prev, next - prev];
-            prev = next;
-        }
-        t
-    })
+type Table = [[f32; 2]; SEGMENTS];
+
+/// The table of the curve `f` (linear in, linear out).
+fn tabulate(f: impl Fn(f32) -> f32) -> Arc<Table> {
+    let at = |i: usize| f((i as f64 / SEGMENTS as f64).powi(2) as f32).clamp(0.0, 1.0);
+    let mut t = [[0f32; 2]; SEGMENTS];
+    let mut prev = at(0);
+    for (i, e) in t.iter_mut().enumerate() {
+        let next = at(i + 1);
+        *e = [prev, next - prev];
+        prev = next;
+    }
+    Arc::new(t)
+}
+
+/// The table of the standard S-curve, built once.
+fn standard_table() -> Arc<Table> {
+    static TABLE: OnceLock<Arc<Table>> = OnceLock::new();
+    TABLE
+        .get_or_init(|| {
+            let c = Curve::new(&POINTS);
+            tabulate(|x| c.eval(x.powf(1.0 / GAMMA)).clamp(0.0, 1.0).powf(GAMMA))
+        })
+        .clone()
 }
 
 /// The tone of one decode: the curve after an exposure gain, applied in linear ProPhoto RGB to
 /// pixels in the linear output colour space.
 pub struct ToneMap {
-    table: &'static [[f32; 2]; SEGMENTS],
+    table: Arc<Table>,
     /// Input at which the curve reaches 1 (`1 / gain`).
     xmax: f32,
     /// `SEGMENTS / sqrt(xmax)`: index of `x` is `sqrt(x) * scale`.
@@ -109,6 +116,17 @@ impl ToneMap {
     /// The tone of a frame with `baseline_exposure` stops (the file's DNG `BaselineExposure`,
     /// or 0) rendered to the output colour space reached from linear sRGB by `out_from_srgb`.
     pub fn new(baseline_exposure: f64, out_from_srgb: &Mat) -> ToneMap {
+        ToneMap::with_table(standard_table(), baseline_exposure, out_from_srgb)
+    }
+
+    /// [`ToneMap::new`] with another curve: `points` of `(input, output)` linear values in
+    /// `[0, 1]`, ascending in input (a DNG `ProfileToneCurve`).
+    pub(crate) fn with_curve(points: &[[f32; 2]], baseline_exposure: f64, out_from_srgb: &Mat) -> ToneMap {
+        let c = Curve::new(points);
+        ToneMap::with_table(tabulate(|x| c.eval(x)), baseline_exposure, out_from_srgb)
+    }
+
+    fn with_table(table: Arc<Table>, baseline_exposure: f64, out_from_srgb: &Mat) -> ToneMap {
         let ev = if baseline_exposure.is_finite() { baseline_exposure.clamp(-8.0, 8.0) } else { 0.0 };
         let xmax = 2f64.powf(-ev);
         let pp: Mat = mul(&ColorSpace::ProPhoto.matrix_from_srgb(), &inv(out_from_srgb));
@@ -116,7 +134,7 @@ impl ToneMap {
         let one: Mat = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
         let f32m = |m: Mat| m.map(|r| r.map(|v| v as f32));
         ToneMap {
-            table: table(),
+            table,
             xmax: xmax as f32,
             scale: (SEGMENTS as f64 / xmax.sqrt()) as f32,
             to_pp: f32m(if identity { one } else { pp }),
@@ -132,7 +150,7 @@ impl ToneMap {
 
     /// The same tone for the GPU develop kernel.
     #[cfg(feature = "gpu")]
-    pub fn gpu(&self) -> flashraw_gpu::GpuTone {
+    pub fn gpu(&self) -> flashraw_gpu::GpuTone<'_> {
         flashraw_gpu::GpuTone {
             table: &self.table[..],
             xmax: self.xmax,

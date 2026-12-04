@@ -144,6 +144,9 @@ outputs are never touched) of three-colour sensors are rendered with the profile
    white adapted to D50 with the Bradford transform. The profile's matrices are used when it has
    them, else the file's.
 2. XYZ to linear ProPhoto RGB, the working space of the tables, scaled by `BaselineExposureOffset`.
+   With `Tone::Standard` and a gain table map (the profile's `ProfileGainTableMap2`, else the
+   file's, see [gain table maps](design/tone.md#gain-table-maps)), the map is applied after the
+   hue/saturation map, after the file's `BaselineExposure`.
 3. `ProfileHueSatMap` (the two tables blended by the same temperature weight), then
    `ProfileLookTable`: RGB to HSV (on sRGB-encoded values when the table's encoding tag says so),
    trilinear interpolation in (hue, saturation, value) with the hue wrapping around, hue shift in
@@ -153,8 +156,8 @@ outputs are never touched) of three-colour sensors are rendered with the profile
 5. ProPhoto to the output colour space (`color_space` / `output_profile`); `exposure` and the
    black and white points are applied after the profile, in linear light.
 
-Not applied: `DefaultBlackRender`, the file's `BaselineExposure`, a third calibration of a DNG that
-has three, four-colour sensors (an `InvalidArgument` error). The profile runs on the CPU after the
+Not applied: `DefaultBlackRender`, the file's `BaselineExposure` (except with a gain table map), a third
+calibration of a DNG that has three, four-colour sensors (an `InvalidArgument` error). The profile runs on the CPU after the
 demosaic (one extra pass over the frame); the GPU backend decodes on the CPU for it.
 
 Where the profile comes from: a `.dcp` file (`CameraProfile::from_dcp`; `CameraProfile::to_dcp`

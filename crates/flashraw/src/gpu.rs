@@ -413,6 +413,22 @@ async fn run(
     };
     let mut post_info: FrameInfo = info.clone();
     post_info.black_level = black.clone();
+    // The standard tone of the display outputs, as the CPU path decides it (`standard_tone`):
+    // its curve and, for files with a gain table map, the map placed on the developed frame.
+    let standard = opts.output.host_equivalent().rgb_encoding().and_then(|enc| raw.standard_tone(opts, enc));
+    let tone_map = standard.as_ref().and_then(|t| output.as_ref().map(|s| t.map(&s.matrix_from_srgb())));
+    let rgb_crop = {
+        let crop = if opts.crop { translate(info.crop) } else { Rect::full(fw, fh) };
+        if crop.is_empty() { Rect::full(fw, fh) } else { crop }
+    };
+    let gain = standard.as_ref().and_then(|t| {
+        let map = t.gain?;
+        let half = opts.demosaic == crate::Demosaic::HalfSize;
+        let step = if half { 2.0 } else { 1.0 };
+        let first = ((origin.0 + rgb_crop.x) as f64 + step / 2.0, (origin.1 + rgb_crop.y) as f64 + step / 2.0);
+        let width = if half { rgb_crop.width / 2 } else { rgb_crop.width };
+        Some(crate::gain_map::GainPlacement::new(map, t.exposure, post_info.active_area, first, step, width))
+    });
     let op = match base {
         OutputFormat::RawU16 => GpuOp::Unpack,
         OutputFormat::NormalizedF32 => GpuOp::Normalize,
@@ -421,8 +437,7 @@ async fn run(
         | OutputFormat::Rgb16
         | OutputFormat::LinearRgb16
         | OutputFormat::LinearRgbF16 => {
-            let crop = if opts.crop { translate(info.crop) } else { Rect::full(fw, fh) };
-            let crop = if crop.is_empty() { Rect::full(fw, fh) } else { crop };
+            let crop = rgb_crop;
             let params = output.as_ref().expect("RGB output resolved").apply(process::DevelopParams::new(
                 &post_info,
                 opts.demosaic,
@@ -482,11 +497,7 @@ async fn run(
                 orientation: params.orientation,
                 output: dev_output,
                 levels: levels.map(|l| [l.scale, l.offset]),
-                tone: (opts.tone == crate::Tone::Standard && matches!(base, OutputFormat::Rgba8 | OutputFormat::Rgb16))
-                    .then(|| {
-                        let setup = output.as_ref().expect("RGB output resolved");
-                        crate::tone::ToneMap::new(raw.tone_exposure(), &setup.matrix_from_srgb()).gpu()
-                    }),
+                tone: tone_map.as_ref().map(|t| t.gpu()),
                 curve: match &params.curve {
                     crate::OutputCurve::Shared(t) => Some(flashraw_gpu::GpuCurve { lut8: &t.lut8, lut16: &t.lut16 }),
                     _ => None,
@@ -497,14 +508,17 @@ async fn run(
     };
     // Frames beyond the adapter's buffer limits are processed in bands (tiled).
     live(opts)?;
-    // With noise reduction the develop pass delivers linear RGB; the noise reduction encodes it.
-    let denoise = match op {
-        GpuOp::Develop(d) if denoises(opts) => Some(d),
+    // With noise reduction or a gain table map the develop pass delivers linear RGB; the noise
+    // reduction pass (which may do no noise reduction) encodes it, applying the gain and then
+    // the levels.
+    let second = match op {
+        GpuOp::Develop(d) if denoises(opts) || gain.is_some() => Some(d),
         _ => None,
     };
     let op = match op {
-        GpuOp::Develop(d) if denoise.is_some() => {
-            GpuOp::Develop(DevelopSpec { output: DevelopOutput::LinearRgbF32, tone: None, ..d })
+        GpuOp::Develop(d) if second.is_some() => {
+            let levels = if gain.is_some() { None } else { d.levels };
+            GpuOp::Develop(DevelopSpec { output: DevelopOutput::LinearRgbF32, tone: None, levels, ..d })
         }
         op => op,
     };
@@ -512,11 +526,13 @@ async fn run(
     live(opts)?;
     profiler.record(Stage::GpuUpload, r.timings.upload_ms);
     profiler.record(Stage::GpuCompute, r.timings.compute_ms);
-    if let Some(d) = denoise {
+    if let Some(d) = second {
         let spec = flashraw_gpu::DenoiseSpec {
             orientation: d.orientation,
             tone: d.tone,
             curve: d.curve,
+            gain: gain.as_ref().map(|g| g.gpu()),
+            levels: gain.as_ref().and(d.levels),
             ..crate::denoise::gpu_spec(
                 r.image.width(),
                 r.image.height(),

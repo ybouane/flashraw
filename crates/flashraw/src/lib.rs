@@ -105,6 +105,7 @@ mod bayer_alt;
 mod ca;
 mod camera_profile;
 mod color;
+mod gain_map;
 // Noise reduction (`DecodeOptions::luma_noise_reduction`, `chroma_noise_reduction`); public for
 // the GPU crate's equivalence tests, not part of the stable API.
 #[doc(hidden)]
@@ -132,10 +133,10 @@ pub use color::{CurveTables, OutputCurve};
 pub use flashraw_core::{
     BlackLevel, CameraProfile, CancelToken, CfaColor, CfaPattern, ColorMatrices, ColorMatrix, ColorSource, Compression,
     CorruptReason, DataUnit, DecodeUnit, DecodeWarning, DngExtras, DngProfileInfo, EXTRA_CROP_SOURCE, EXTRA_IMAGE_SIZE,
-    Error, ExposureInfo, FrameInfo, GpsInfo, Illuminant, LensInfo, Limits, Orientation, OrientationMetadata,
-    OrientationPolicy, OrientationSource, PreviewEncoding, PreviewInfo, PreviewKind, ProfileTable, RandomAccess,
-    RawFormat, RawMetadata, Rect, Result, SampleFormat, SensorLayout, Stage, TableEncoding, Truncation, WhiteBalance,
-    WhiteLevel,
+    Error, ExposureInfo, FrameInfo, GainTableMap, GpsInfo, Illuminant, LensInfo, Limits, Orientation,
+    OrientationMetadata, OrientationPolicy, OrientationSource, PreviewEncoding, PreviewInfo, PreviewKind, ProfileTable,
+    RandomAccess, RawFormat, RawMetadata, Rect, Result, SampleFormat, SensorLayout, Stage, TableEncoding, Truncation,
+    WhiteBalance, WhiteLevel,
 };
 pub use frame::{BackendReport, DecodeStatistics, FrameSource, RawFrame, RawPixelData};
 pub use icc::{OutputProfile, RenderingIntent, icc_supported};
@@ -155,6 +156,25 @@ pub mod low_level {
 }
 
 use flashraw_core::{DecodeContext, PixelData, Profiler, RawDecoder, RawImage};
+
+/// The standard tone of one decode ([`FlashRaw::standard_tone`]).
+pub(crate) struct StandardTone<'a> {
+    /// Brightness offset before the curve, stops.
+    pub exposure: f64,
+    /// The file's own tone curve, for files with a gain table map; else the standard one.
+    pub curve: Option<&'a [[f32; 2]]>,
+    pub gain: Option<&'a GainTableMap>,
+}
+
+impl StandardTone<'_> {
+    /// The tone for output reached from linear sRGB by `out_from_srgb`.
+    pub fn map(&self, out_from_srgb: &color::Mat) -> tone::ToneMap {
+        match self.curve {
+            Some(c) => tone::ToneMap::with_curve(c, self.exposure, out_from_srgb),
+            None => tone::ToneMap::new(self.exposure, out_from_srgb),
+        }
+    }
+}
 
 /// An opened RAW file. Metadata and previews are available immediately; sensor
 /// data is decoded on demand with [`FlashRaw::decode`].
@@ -295,6 +315,36 @@ impl<'a> FlashRaw<'a> {
         self.exif
             .get_or_init(|| flashraw_formats::exif::exif(self.bytes(), self.format(), &self.metadata().previews))
             .as_deref()
+    }
+
+    /// What `Tone::Standard` does to a decode with `opts` to `enc` (`None` for other tones
+    /// and for the linear and raw outputs): the one place that decides it, for the CPU and GPU
+    /// paths.
+    ///
+    /// A file with a gain table map is rendered with it, and with the file's own tone curve
+    /// (`ProfileToneCurve`) in place of the standard one: the map is made to go with it (and
+    /// the baseline exposure offset that profile asks for).
+    pub(crate) fn standard_tone<'s>(
+        &'s self,
+        opts: &'s DecodeOptions,
+        enc: process::RgbEncoding,
+    ) -> Option<StandardTone<'s>> {
+        if opts.tone != Tone::Standard || !enc.oriented() {
+            return None;
+        }
+        let dng = self.metadata().dng.as_ref();
+        let gain = opts
+            .camera_profile
+            .as_ref()
+            .and_then(|p| p.gain_table_map.as_ref())
+            .or_else(|| dng?.gain_table_map.as_ref());
+        // A camera profile of the caller brings its own curve and offset (see the profile
+        // render); `exposure` is then what the file itself asks for.
+        let own =
+            dng.and_then(|d| d.camera_profile.as_ref()).filter(|_| gain.is_some() && opts.camera_profile.is_none());
+        let curve = own.and_then(|p| p.tone_curve.as_deref()).filter(|c| c.len() >= 2);
+        let offset = own.filter(|_| curve.is_some()).map_or(0.0, |p| p.baseline_exposure_offset);
+        Some(StandardTone { exposure: self.tone_exposure() + offset, curve, gain })
     }
 
     /// The file's XMP packet (UTF-8 XML), zero-copy: TIFF tag 700, the XMP box of a CR3, or the
@@ -569,6 +619,18 @@ impl<'a> FlashRaw<'a> {
                 }
                 // A camera profile replaces the colour conversion: the develop pass delivers
                 // balanced camera RGB and the profile turns it into the output space.
+                // The standard tone, and its gain table map (a DNG's local tone mapping), which is
+                // applied to linear values by position.
+                let standard = self.standard_tone(opts, enc);
+                let gain =
+                    standard.as_ref().and_then(|t| t.gain.map(|map| (map, t.exposure))).map(|(map, baseline)| {
+                        let half = opts.demosaic == Demosaic::HalfSize;
+                        let step = if half { 2.0 } else { 1.0 };
+                        let first = ((origin.0 + crop.x) as f64 + step / 2.0, (origin.1 + crop.y) as f64 + step / 2.0);
+                        let width = if half { crop.width / 2 } else { crop.width };
+                        let active = frame_info_for_post.active_area;
+                        gain_map::GainPlacement::new(map, baseline, active, first, step, width)
+                    });
                 let profile_render = match &opts.camera_profile {
                     Some(cp) => {
                         if params.cam4_to_rgb.is_some() {
@@ -591,12 +653,10 @@ impl<'a> FlashRaw<'a> {
                     None => None,
                 };
                 // The tone of the display outputs, unless the camera profile brings its own curve.
-                if opts.tone == Tone::Standard
-                    && enc.oriented()
-                    && !profile_render.as_ref().is_some_and(|r| r.has_tone_curve())
+                if let Some(t) =
+                    standard.as_ref().filter(|_| !profile_render.as_ref().is_some_and(|r| r.has_tone_curve()))
                 {
-                    params.tone =
-                        Some(std::sync::Arc::new(tone::ToneMap::new(self.tone_exposure(), &setup.matrix_from_srgb())));
+                    params.tone = Some(std::sync::Arc::new(t.map(&setup.matrix_from_srgb())));
                 }
                 let staged =
                     opts.apply_opcodes && lists.as_ref().is_some_and(|l| l.has_pixel_ops(1) || l.has_pixel_ops(2));
@@ -606,6 +666,19 @@ impl<'a> FlashRaw<'a> {
                 let stagger = stagger::of(self.metadata(), info);
                 let denoise = opts.luma_noise_reduction > 0.0 || opts.chroma_noise_reduction > 0.0;
                 let float_pass = stagger.is_some() || lut.is_some() || profile_render.is_some() || denoise;
+                // The gain pass of a file's gain map (a camera profile applies its own, in
+                // `apply_image`): fused into the develop, or on the linear image of the float
+                // passes. It applies the levels, after the gain.
+                let gain_rows = gain
+                    .as_ref()
+                    .filter(|_| profile_render.is_none())
+                    .map(|g| std::sync::Arc::new(process::GainRows::new(g.clone(), &setup.matrix_from_srgb(), levels)));
+                if gain_rows.is_some() {
+                    params.levels = None;
+                    if !float_pass {
+                        params.gain = gain_rows.clone();
+                    }
+                }
                 let dev_enc = if float_pass { process::RgbEncoding::LinearF32 } else { enc };
                 let developed = profiler.time(Stage::Postprocess, || match lists.as_mut().filter(|_| staged) {
                     Some(l) => l.develop(&img, &frame_info_for_post, origin, &params, dev_enc, ctx.parallel),
@@ -616,7 +689,10 @@ impl<'a> FlashRaw<'a> {
                 let developed = match (developed, &profile_render) {
                     ((w, h, c, RawPixelData::F32(rgb)), Some(pr)) => {
                         let mut d = process::Developed { width: w, height: h, rgb };
-                        profiler.time(Stage::Postprocess, || pr.apply_image(&mut d, levels, ctx.parallel));
+                        // With its own tone curve no later tone applies the baseline exposure
+                        // the gain map is made for.
+                        let g = gain.as_ref().map(|g| (g, pr.has_tone_curve()));
+                        profiler.time(Stage::Postprocess, || pr.apply_image(&mut d, levels, g, ctx.parallel));
                         (w, h, c, RawPixelData::F32(d.rgb))
                     }
                     (d, _) => d,
@@ -630,6 +706,14 @@ impl<'a> FlashRaw<'a> {
                         (w, h, c, RawPixelData::F32(d.rgb))
                     }
                     d => d,
+                };
+                let developed = match (developed, &gain_rows) {
+                    ((w, h, c, RawPixelData::F32(rgb)), Some(g)) if float_pass => {
+                        let mut d = process::Developed { width: w, height: h, rgb };
+                        profiler.time(Stage::Postprocess, || g.apply_image(&mut d, ctx.parallel));
+                        (w, h, c, RawPixelData::F32(d.rgb))
+                    }
+                    (d, _) => d,
                 };
                 let finish = |d: process::Developed| -> Result<(u32, u32, u32, RawPixelData)> {
                     match lut {

@@ -12,6 +12,7 @@ use crate::ahd;
 use crate::bayer_alt;
 use crate::color::{ColorSpace, OutputCurve};
 use crate::edgeaware;
+pub use crate::gain_map::GainRows;
 use crate::options::{Demosaic, Highlights};
 pub use crate::tone::ToneMap;
 use crate::tone::Toned;
@@ -378,6 +379,9 @@ pub struct DevelopParams {
     /// Tone of the display encoders ([`crate::Tone::Standard`]), applied to the linear output
     /// values just before the transfer curve.
     pub tone: Option<std::sync::Arc<ToneMap>>,
+    /// A gain table map of the display encoders (with the exposure and black / white points,
+    /// which then are not in `levels`), applied to the linear output values before `tone`.
+    pub gain: Option<std::sync::Arc<GainRows>>,
 }
 
 impl DevelopParams {
@@ -409,6 +413,7 @@ impl DevelopParams {
             noise: crate::NoiseReduction::Auto,
             curve: OutputCurve::Srgb,
             tone: None,
+            gain: None,
         }
     }
 
@@ -1507,8 +1512,8 @@ pub fn develop_rgba8(
     let k = kernel(img, info, origin, params, crop);
     let (w, h, o) = (w as usize, h as usize, params.orientation);
     with_encoder8!(&params.curve, |enc| match params.tone.as_deref() {
-        Some(tone) => run_oriented(&k, w, h, o, parallel, None, Toned { tone, enc }),
-        None => run_oriented(&k, w, h, o, parallel, None, enc),
+        Some(tone) => run_oriented(&k, w, h, o, parallel, None, params.gain.as_deref(), Toned { tone, enc }),
+        None => run_oriented(&k, w, h, o, parallel, None, params.gain.as_deref(), enc),
     })
 }
 
@@ -1560,31 +1565,32 @@ pub(crate) fn develop_staged(
         None => (kernel_with(img, info, origin, params, crop, rows), None),
     };
     let ch = enc.channels();
+    let gain = params.gain.as_deref();
     Ok(match enc {
         RgbEncoding::Rgba8 => {
             let (dw, dh, px) = with_encoder8!(&params.curve, |enc| match params.tone.as_deref() {
-                Some(tone) => run_oriented(&k, w, h, o, parallel, band, Toned { tone, enc }),
-                None => run_oriented(&k, w, h, o, parallel, band, enc),
+                Some(tone) => run_oriented(&k, w, h, o, parallel, band, gain, Toned { tone, enc }),
+                None => run_oriented(&k, w, h, o, parallel, band, gain, enc),
             })?;
             (dw, dh, ch, RawPixelData::U8(px))
         }
         RgbEncoding::Srgb16 => {
             let (dw, dh, px) = with_encoder16!(&params.curve, |enc| match params.tone.as_deref() {
-                Some(tone) => run_oriented(&k, w, h, o, parallel, band, Toned { tone, enc }),
-                None => run_oriented(&k, w, h, o, parallel, band, enc),
+                Some(tone) => run_oriented(&k, w, h, o, parallel, band, gain, Toned { tone, enc }),
+                None => run_oriented(&k, w, h, o, parallel, band, gain, enc),
             })?;
             (dw, dh, ch, RawPixelData::U16(px))
         }
         RgbEncoding::Linear16 => {
-            let (dw, dh, px) = run_oriented(&k, w, h, o, parallel, band, Sample(linear16))?;
+            let (dw, dh, px) = run_oriented(&k, w, h, o, parallel, band, None, Sample(linear16))?;
             (dw, dh, ch, RawPixelData::U16(px))
         }
         RgbEncoding::LinearF16 => {
-            let (dw, dh, px) = run_oriented(&k, w, h, o, parallel, band, Sample(f32_to_f16))?;
+            let (dw, dh, px) = run_oriented(&k, w, h, o, parallel, band, None, Sample(f32_to_f16))?;
             (dw, dh, ch, RawPixelData::F16(px))
         }
         RgbEncoding::LinearF32 => {
-            let (dw, dh, px) = run_oriented(&k, w, h, o, parallel, band, Sample(|v: f32| v))?;
+            let (dw, dh, px) = run_oriented(&k, w, h, o, parallel, band, None, Sample(|v: f32| v))?;
             (dw, dh, ch, RawPixelData::F32(px))
         }
     })
@@ -1783,6 +1789,7 @@ fn srgb16_run(src: &[f32], dst: &mut [u16]) {
 /// pixel) under orientation `o`. Without `band`, rows are developed and stored one at a
 /// time; with it, each task develops its strip of rows, hands it to `band` (in developed
 /// row order), then stores it.
+#[allow(clippy::too_many_arguments)]
 fn run_oriented<T, const N: usize>(
     k: &Kernel,
     w: usize,
@@ -1790,6 +1797,7 @@ fn run_oriented<T, const N: usize>(
     o: Orientation,
     parallel: bool,
     band: Option<&BandHook<'_>>,
+    gain: Option<&GainRows>,
     enc: impl Encode<T, N>,
 ) -> Result<(u32, u32, Vec<T>)>
 where
@@ -1850,7 +1858,11 @@ where
             None if k.strip_rows() == STRIP as usize => {
                 let mut rgb = vec![[0f32; 3]; w];
                 for i in 0..count {
-                    k.row(&mut cache, src_row(i), &mut rgb);
+                    let y = src_row(i);
+                    k.row(&mut cache, y, &mut rgb);
+                    if let Some(g) = gain {
+                        g.apply(y, 0, rgb[..w].as_flattened_mut());
+                    }
                     put(i, &rgb);
                 }
             }
@@ -1858,7 +1870,17 @@ where
                 // Finished pixels go straight to the destination, chunk by chunk.
                 let first = if rev_y { src_row(count - 1) } else { src_row(0) };
                 let mut prep = Vec::new();
+                let mut gained = Vec::new();
                 k.strip_to(&mut cache, first, count, w, &mut |n, x0, px| {
+                    let px = match gain {
+                        Some(g) => {
+                            gained.clear();
+                            gained.extend_from_slice(px);
+                            g.apply(first + n, x0, gained.as_flattened_mut());
+                            &gained[..]
+                        }
+                        None => px,
+                    };
                     // Destination index of developed row `first + n` within this tile.
                     let i = if rev_y { h - 1 - t * strip - (first + n) } else { n };
                     if !swap && !rev_x {
@@ -1887,6 +1909,11 @@ where
                 k.strip(&mut cache, first, count, &mut buf);
                 if let Some(hook) = band {
                     hook(first, &mut buf);
+                }
+                if let Some(g) = gain {
+                    for (j, row) in buf.chunks_exact_mut(w).enumerate() {
+                        g.apply(first + j, 0, row.as_flattened_mut());
+                    }
                 }
                 for i in 0..count {
                     let s = src_row(i) - first;

@@ -347,7 +347,10 @@ impl Lists {
             }
         });
         drop(dev);
-        let out = Developed { width: c.width, height: c.height, rgb };
+        let mut out = Developed { width: c.width, height: c.height, rgb };
+        if let Some(g) = lparams.gain.as_deref().filter(|_| enc.oriented()) {
+            g.apply_image(&mut out, parallel);
+        }
         Ok(process::encode_image(out, enc, &params.curve, params.tone.as_deref(), params.orientation, parallel))
     }
 

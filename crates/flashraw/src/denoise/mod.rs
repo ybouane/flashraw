@@ -188,6 +188,8 @@ pub fn gpu_spec(
         orientation: flashraw_core::Orientation::Normal,
         tone: None,
         curve: None,
+        gain: None,
+        levels: None,
     }
 }
 

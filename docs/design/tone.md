@@ -29,7 +29,8 @@ table with the same arithmetic: RGBA8 within 3 codes of the CPU (more than 1 on 
    camera database (`exposures`, [camera database](../camera-db.md#exposure-offsets)), else their make's default,
    else 0 (see "Offsets for other formats" below). `FlashRaw::tone_exposure()` and `flashraw info` report the
    offset a file gets. `DecodeOptions::exposure` and the black and white points come before the tone, so they move
-   values along the curve.
+   values along the curve. DNG files with a gain table map get it here, and their own tone curve in step 2
+   ([gain table maps](#gain-table-maps)).
 2. **Curve.** One curve for every camera, defined by 15 control points in gamma 2.2 encoded values with monotone
    cubic interpolation (Fritsch and Carlson) between them. In linear values:
 
@@ -49,6 +50,51 @@ table with the same arithmetic: RGBA8 within 3 codes of the CPU (more than 1 on 
    shifts hues: oranges towards yellow, saturated blues towards cyan. ProPhoto is the space the measurements below
    were taken in. Its gamut holds every colour a camera matrix produces in practice, so channels rarely need
    clamping at 0.
+
+## Gain table maps
+
+Phone DNGs (Apple ProRAW, Google Pixel, Samsung and others) carry their local tone mapping as a
+**gain table map**: `ProfileGainTableMap` (DNG 1.6, tag 0xCD2D) or `ProfileGainTableMap2` (DNG 1.7, tag
+0xCD40, with 8 and 16-bit or half-float gains, a gamma, and precedence over the first). It is a coarse
+grid of tables over the image; a pixel's brightness picks an entry of the tables around it and the
+result multiplies the pixel. Such files set a `BaselineExposure` meant for use with the map (-2.65 to +3
+stops in the samples).
+
+`Tone::Standard` applies the map of every file that has one (`Tone::Linear` and the linear and raw
+outputs never do), as the specification orders it:
+
+1. Table input: `MapInputWeights` times `(R, G, B, min, max)` of the pixel in linear ProPhoto after the
+   baseline exposure, clamped to `[0, 1]`, raised to the gamma.
+2. Gain: the tables around the pixel's position (pixel centres, relative to the active area), bilinear
+   between tables and linear between entries, edge values repeated outside the map.
+3. The pixel times the gain (may exceed white), then `exposure` and the black and white points, then the
+   curve. Noise reduction runs before the gain.
+
+When the file also has a `ProfileToneCurve`, it replaces the standard S-curve (with the profile's
+`BaselineExposureOffset`): the map is made to go with that curve, and applying it under the standard one
+renders too bright. Colour still comes from the file's matrices; use `camera_profile` for the embedded
+profile's own colour. A `camera_profile` you pass brings its own map if it has one, else the file's.
+
+Camera JPEG of the same file as the reference, L* differences as the median over luminance percentiles,
+11 files:
+
+| File (camera) | without the map | with it |
+|---|---|---|
+| iPhone 17 Pro Max | 26.0 | 0.1 |
+| iPhone 15 Pro (two files) | 2.5, 7.3 | 1.0, 2.4 |
+| iPhone 12 Pro | 5.2 | 0.5 |
+| Pixel 4a | 13.2 | 1.4 |
+| Pixel 8 Pro (two files) | 8.2, 0.8 | 1.0, 2.7 |
+| Galaxy S22 | 16.1 | 3.5 |
+| Galaxy S23+ | 2.8 | 1.0 |
+| Galaxy S22 Ultra | 14.0 | 17.6 |
+| Galaxy S23 Ultra | 31.9 | 32.0 |
+
+The two Ultra files' own JPEGs are far brighter than their DNG data and maps describe (the Samsung maps
+only hold highlights down), so they stay dark. Cost on a 16-thread x86-64 machine: 12 MP ProRAW 33 to
+41 ms, 50 MP 146 to 180 ms and 223 to 262 ms; no extra memory in the common case (the gain is part of the
+fused develop). The GPU backend applies the map in its encoding pass, within one code of the CPU on real
+files.
 
 ## Implementation and cost
 

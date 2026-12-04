@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **DNG gain table maps** (`ProfileGainTableMap`, and `ProfileGainTableMap2` of DNG 1.7) are now applied by
+  `Tone::Standard`, with the file's own tone curve when it has one: the local tone mapping of Apple ProRAW,
+  Google Pixel, Samsung and other phone DNGs. `rgba8` and `rgb16` output of those files changes, often a lot
+  (on 11 samples, the median brightness difference from the camera's JPEG goes from 0.8-31.9 to 0.1-3.5 L*
+  on 9 of them; two Samsung Ultra files stay dark). `Tone::Linear` and the linear and raw outputs are
+  unchanged. Applies on the CPU and the GPU. New: `GainTableMap` and `DngExtras::gain_table_map`,
+  `CameraProfile::gain_table_map` (a `.dcp` can carry one), `flashraw info` shows the map
+  ([tone](docs/design/tone.md#gain-table-maps)). `flashraw_gpu::DenoiseSpec` has two new fields, `gain` and
+  `levels`, and `DevelopSpec` and `GpuTone` take a lifetime.
 - **Fixed: the GPU backend left out the per-camera brightness offset of 0.5.3** for formats other than DNG: `rgba8`
   and `rgb16` decodes of NEF, CR3, ARW and the other formats on the GPU (`Backend::Gpu`, or `Backend::Auto` when it
   picked the GPU) were rendered as if the offset were 0, unlike the CPU. They now take `FlashRaw::tone_exposure()`

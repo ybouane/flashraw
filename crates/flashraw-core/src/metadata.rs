@@ -181,6 +181,13 @@ pub struct DngExtras {
     /// summary.
     #[cfg_attr(feature = "serde", serde(skip))]
     pub camera_profile: Option<crate::camera_profile::CameraProfile>,
+    /// The gain table map of the file (`ProfileGainTableMap2` of the first IFD, else
+    /// `ProfileGainTableMap` of the raw or first IFD), which `Tone::Standard` applies. Not
+    /// serialised (it can be large); [`DngExtras::gain_table_map_dims`] summarises it.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub gain_table_map: Option<crate::gain_table::GainTableMap>,
+    /// `[MapPointsV, MapPointsH, MapPointsN]` and the tag version of [`DngExtras::gain_table_map`].
+    pub gain_table_map_dims: Option<[u32; 4]>,
 }
 
 /// Normalised metadata for a RAW file, available without decoding sensor data.
