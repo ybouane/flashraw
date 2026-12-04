@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Tag to publish (for example v0.5.3)
+        description: Tag to publish (for example v0.6.0)
         required: true
         type: string
       crates:
