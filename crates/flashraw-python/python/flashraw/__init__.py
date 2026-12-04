@@ -16,6 +16,7 @@ from __future__ import annotations
 import builtins
 import os
 import time
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
 # Imported up front so the native module's first array creation does not pay for it.
@@ -79,6 +80,11 @@ CancelToken = _flashraw.CancelToken
 __all__ = [
     "__version__",
     "open",
+    "FoveonPlane",
+    "FoveonSensor",
+    "CamfDocument",
+    "CamfEntry",
+    "CamfMatrix",
     "RawFile",
     "CancelToken",
     "Frame",
@@ -375,6 +381,87 @@ class Preview:
         return f"<flashraw.Preview {self.info.kind} {self.info.encoding} {self.info.width}x{self.info.height} {what}>"
 
 
+@dataclass(frozen=True)
+class FoveonPlane:
+    """One layer of a Sigma X3F sensor as stored: ``array`` has shape ``(height, stride)``,
+    ``uint16`` for the difference codings, ``int16`` (running sums) for the Huffman codings."""
+
+    layer: str
+    width: int
+    height: int
+    stride: int
+    array: "np.ndarray"
+
+
+@dataclass(frozen=True)
+class FoveonSensor:
+    """The three layers of an X3F file (bottom, middle, top) without repairs, offsets, gains,
+    replication or colour conversion (:meth:`RawFile.foveon_sensor`)."""
+
+    coding: str
+    frame_width: int
+    frame_height: int
+    planes: Tuple[FoveonPlane, FoveonPlane, FoveonPlane]
+
+
+@dataclass(frozen=True)
+class CamfMatrix:
+    """A CAMF matrix: its element encoding (``"i16"``, ``"i32"``, ``"u32"``, ``"f32"``,
+    ``"u8"``, ``"u16"``), dimension names, and the values in their stored type."""
+
+    element: str
+    dim_names: Tuple[str, ...]
+    array: "np.ndarray"
+
+
+@dataclass(frozen=True)
+class CamfEntry:
+    """One entry of the CAMF block. ``value`` is the text (``str``), the property pairs
+    (a list of ``(key, value)``), a :class:`CamfMatrix`, or bytes (binary and unknown kinds).
+    ``offset`` and ``size`` locate the whole entry in :attr:`CamfDocument.data`."""
+
+    name: str
+    kind: str
+    version: int
+    offset: int
+    size: int
+    value_offset: int
+    value: Union[str, List[Tuple[str, str]], CamfMatrix, bytes, None]
+
+
+@dataclass(frozen=True)
+class CamfDocument:
+    """The complete CAMF calibration block of an X3F file (:meth:`RawFile.camf`)."""
+
+    compression: int
+    version: int
+    header: Tuple[int, ...]
+    data: bytes
+    warnings: Tuple[str, ...]
+    entries: Tuple[CamfEntry, ...]
+
+    def __getitem__(self, name: str) -> CamfEntry:
+        for e in self.entries:
+            if e.name == name:
+                return e
+        raise KeyError(name)
+
+    def __contains__(self, name: object) -> bool:
+        return any(e.name == name for e in self.entries)
+
+
+_CAMF_DTYPES = {"i16": "<i2", "i32": "<i4", "u32": "<u4", "f32": "<f4", "u8": "u1", "u16": "<u2"}
+
+
+def _camf_entry(e: Dict[str, Any]) -> CamfEntry:
+    value = e["value"]
+    if isinstance(value, tuple):
+        element, shape, names, data = value
+        array = np.frombuffer(data, dtype=_CAMF_DTYPES[element]).reshape(shape)
+        value = CamfMatrix(element, tuple(names), array)
+    return CamfEntry(**{**e, "value": value})
+
+
 class RawFile:
     """An opened RAW file. Use :func:`open` to create one; close it (or use ``with``) to
     release the input early.
@@ -392,8 +479,10 @@ class RawFile:
         *,
         max_samples: Optional[int] = None,
         max_dimension: Optional[int] = None,
+        camf: str = "essential",
+        strict_camf: bool = False,
     ) -> None:
-        self._native = _flashraw._RawFile(source, max_samples, max_dimension)
+        self._native = _flashraw._RawFile(source, max_samples, max_dimension, camf, strict_camf)
         self._metadata: Optional[Metadata] = None
         self._frame_info: Optional[FrameInfo] = None
 
@@ -484,6 +573,33 @@ class RawFile:
     def previews(self) -> Tuple[PreviewInfo, ...]:
         """All embedded previews and thumbnails."""
         return self.metadata.previews
+
+    def foveon_sensor(self) -> FoveonSensor:
+        """The sensor planes of a Sigma X3F file as stored (other formats raise
+        :class:`UnsupportedFormatError`). With ``camf="full"`` the CAMF block is decoded at
+        the same time."""
+        coding, frame_width, frame_height, planes = self._native.foveon_sensor()
+        bottom, middle, top = (
+            FoveonPlane(layer, w, h, stride, np.frombuffer(data, dtype=dtype).reshape(h, stride))
+            for layer, w, h, stride, dtype, data in planes
+        )
+        return FoveonSensor(coding, frame_width, frame_height, (bottom, middle, top))
+
+    def camf(self) -> Optional[CamfDocument]:
+        """The complete CAMF calibration block of an X3F file; ``None`` for other files and
+        for ``camf="none"``. A damaged block gives what parses, with ``warnings``, or raises
+        with ``strict_camf=True``."""
+        d = self._native.camf()
+        if d is None:
+            return None
+        return CamfDocument(
+            d["compression"],
+            d["version"],
+            tuple(d["header"]),
+            d["data"],
+            tuple(d["warnings"]),
+            tuple(_camf_entry(e) for e in d["entries"]),
+        )
 
     def preview_bytes(self, which: PreviewSelector = "largest") -> bytes:
         """The encoded bytes (usually JPEG) of an embedded preview: ``"largest"`` (default),
@@ -776,6 +892,8 @@ def open(  # noqa: A001 - mirrors the built-in for files
     *,
     max_samples: Optional[int] = None,
     max_dimension: Optional[int] = None,
+    camf: str = "essential",
+    strict_camf: bool = False,
 ) -> RawFile:
     """Open a RAW file.
 
@@ -785,9 +903,13 @@ def open(  # noqa: A001 - mirrors the built-in for files
     result is used without a further copy).
 
     ``max_samples`` / ``max_dimension`` tighten the safety limits for untrusted input.
+    ``camf`` (X3F only): ``"essential"`` reads what developing needs of the calibration
+    block, ``"none"`` nothing of it, ``"full"`` decodes it all alongside the sensor planes.
     Raises a :class:`FlashRawError` subclass (e.g. :class:`UnsupportedFormatError`).
     """
-    return RawFile(source, max_samples=max_samples, max_dimension=max_dimension)
+    return RawFile(
+        source, max_samples=max_samples, max_dimension=max_dimension, camf=camf, strict_camf=strict_camf
+    )
 
 
 def read_metadata(

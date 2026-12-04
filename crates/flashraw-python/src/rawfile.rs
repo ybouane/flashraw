@@ -1,14 +1,15 @@
 //! The native `RawFile`: input handling, decoding with the GIL released, zero-copy outputs.
 
 use crate::{convert, invalid, make_error, to_pyerr};
+use flashraw::x3f::{CamfMode, CamfValue, FoveonSamples};
 use flashraw::{
-    Backend, ColorSpace, CorruptionPolicy, DecodeOptions, Demosaic, FlashRaw, Highlights, Limits, OutputFormat,
-    OutputProfile, PreviewInfo, RawFrame, RawPixelData, Rect, RenderingIntent, WhiteBalanceMode,
+    Backend, ColorSpace, CorruptionPolicy, DecodeOptions, Demosaic, FlashRaw, Highlights, Limits, OpenOptions,
+    OutputFormat, OutputProfile, PreviewInfo, RawFrame, RawPixelData, Rect, RenderingIntent, WhiteBalanceMode,
 };
 use numpy::ndarray::{ArrayD, IxDyn};
 use numpy::{Element, PyArray};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyMemoryView, PyString};
+use pyo3::types::{PyBytes, PyDict, PyList, PyMemoryView, PyString, PyTuple};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::{RwLock, RwLockReadGuard};
@@ -120,9 +121,9 @@ fn guarded<T>(f: impl FnOnce() -> Result<T, Failure>) -> Result<T, Failure> {
     }
 }
 
-fn open_raw(source: impl Into<flashraw::Source<'static>>, limits: Limits) -> Result<FlashRaw<'static>, Failure> {
+fn open_raw(source: impl Into<flashraw::Source<'static>>, options: OpenOptions) -> Result<FlashRaw<'static>, Failure> {
     let source = source.into();
-    guarded(move || FlashRaw::open_with(source, limits).map_err(Failure::Flash))
+    guarded(move || FlashRaw::open_with_options(source, options).map_err(Failure::Flash))
 }
 
 fn limits(max_samples: Option<u64>, max_dimension: Option<u32>) -> Limits {
@@ -224,6 +225,19 @@ fn apply_active_crop(raw: &FlashRaw<'_>, r: &mut Request) {
     }
 }
 
+/// The bytes of numbers in native order.
+fn ne_bytes<const N: usize>(
+    py: Python<'_>,
+    values: impl ExactSizeIterator<Item = [u8; N]>,
+) -> PyResult<Bound<'_, PyBytes>> {
+    PyBytes::new_with(py, values.len() * N, |out| {
+        for (o, v) in out.chunks_exact_mut(N).zip(values) {
+            o.copy_from_slice(&v);
+        }
+        Ok(())
+    })
+}
+
 impl RawFile {
     /// Open from a path, bytes-like object or binary file object.
     pub fn open(
@@ -231,8 +245,19 @@ impl RawFile {
         source: &Bound<'_, PyAny>,
         max_samples: Option<u64>,
         max_dimension: Option<u32>,
+        camf: &str,
+        strict_camf: bool,
     ) -> PyResult<Self> {
         let limits = limits(max_samples, max_dimension);
+        let camf = match camf {
+            "none" => CamfMode::None,
+            "essential" => CamfMode::Essential,
+            "full" => CamfMode::Full,
+            other => {
+                return Err(invalid(py, format!("camf must be \"none\", \"essential\" or \"full\", not {other:?}")));
+            }
+        };
+        let options = OpenOptions::default().with_limits(limits).with_camf(camf).with_strict_camf(strict_camf);
         let path = if source.is_instance_of::<PyBytes>() { None } else { as_path(source)? };
         if let Some(path) = path {
             let raw = py
@@ -242,7 +267,7 @@ impl RawFile {
                     // `FlashRaw::open_path`, parsing is bounds-checked against the length
                     // captured here (a concurrent truncation by another process could fault).
                     let m = unsafe { memmap2::Mmap::map(&f) }.map_err(|e| Failure::Flash(e.into()))?;
-                    open_raw(m, limits)
+                    open_raw(m, options)
                 })
                 .map_err(|f| f.into_pyerr(py))?;
             return Ok(Self::new(raw, Keep::Nothing, limits, SourceKind::Mapped));
@@ -253,18 +278,19 @@ impl RawFile {
             if data.hasattr("read")? || as_path(&data)?.is_some() {
                 return Err(invalid(py, "`read()` must return a bytes-like object"));
             }
-            return Self::open_bytes(py, &data, limits);
+            return Self::open_bytes(py, &data, options);
         }
-        Self::open_bytes(py, source, limits)
+        Self::open_bytes(py, source, options)
     }
 
-    fn open_bytes(py: Python<'_>, source: &Bound<'_, PyAny>, limits: Limits) -> PyResult<Self> {
+    fn open_bytes(py: Python<'_>, source: &Bound<'_, PyAny>, options: OpenOptions) -> PyResult<Self> {
+        let limits = options.limits;
         let (b, borrowed) = as_bytes_object(source)?;
         let bytes = b.as_bytes();
         // SAFETY: a `bytes` object is immutable and kept alive by `Keep::Bytes`, stored next to
         // the decoder and dropped after it (see `Inner`); its data never moves.
         let slice: &'static [u8] = unsafe { std::slice::from_raw_parts(bytes.as_ptr(), bytes.len()) };
-        let raw = py.detach(|| open_raw(slice, limits)).map_err(|f| f.into_pyerr(py))?;
+        let raw = py.detach(|| open_raw(slice, options)).map_err(|f| f.into_pyerr(py))?;
         let kind = if borrowed { SourceKind::Borrowed } else { SourceKind::Copied };
         Ok(Self::new(raw, Keep::Bytes(b.unbind()), limits, kind))
     }
@@ -510,14 +536,87 @@ impl RawFile {
 #[pymethods]
 impl RawFile {
     #[new]
-    #[pyo3(signature = (source, max_samples=None, max_dimension=None))]
+    #[pyo3(signature = (source, max_samples=None, max_dimension=None, camf="essential", strict_camf=false))]
     fn py_new(
         py: Python<'_>,
         source: &Bound<'_, PyAny>,
         max_samples: Option<u64>,
         max_dimension: Option<u32>,
+        camf: &str,
+        strict_camf: bool,
     ) -> PyResult<Self> {
-        RawFile::open(py, source, max_samples, max_dimension)
+        RawFile::open(py, source, max_samples, max_dimension, camf, strict_camf)
+    }
+
+    /// The Foveon sensor planes: `(coding, frame_width, frame_height, planes)`, each plane
+    /// `(layer, width, height, stride, dtype, bytes)`.
+    fn foveon_sensor<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
+        let g = self.read();
+        let inner = g.as_ref().ok_or_else(|| closed_error(py))?;
+        let s = py
+            .detach(|| guarded(|| inner.raw.foveon_sensor().map_err(Failure::Flash)))
+            .map_err(|f| f.into_pyerr(py))?;
+        let planes = PyList::empty(py);
+        for p in &s.planes {
+            let (dtype, bytes) = match &p.samples {
+                FoveonSamples::U16(v) => ("uint16", ne_bytes(py, v.iter().map(|x| x.to_ne_bytes()))?),
+                FoveonSamples::I16(v) => ("int16", ne_bytes(py, v.iter().map(|x| x.to_ne_bytes()))?),
+                _ => return Err(invalid(py, "unknown sample type")),
+            };
+            planes.append((p.layer.name(), p.width, p.height, p.stride, dtype, bytes))?;
+        }
+        let coding = format!("{:?}", s.coding).to_lowercase();
+        PyTuple::new(
+            py,
+            [
+                coding.into_pyobject(py)?.into_any(),
+                s.frame_width.into_pyobject(py)?.into_any(),
+                s.frame_height.into_pyobject(py)?.into_any(),
+                planes.into_any(),
+            ],
+        )
+    }
+
+    /// The complete CAMF block as a dict, or `None`.
+    fn camf<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
+        let g = self.read();
+        let inner = g.as_ref().ok_or_else(|| closed_error(py))?;
+        let doc = py.detach(|| guarded(|| inner.raw.camf().map_err(Failure::Flash))).map_err(|f| f.into_pyerr(py))?;
+        let Some(doc) = doc else { return Ok(None) };
+        let out = PyDict::new(py);
+        out.set_item("compression", doc.compression)?;
+        out.set_item("version", doc.version)?;
+        out.set_item("header", doc.header.to_vec())?;
+        out.set_item("data", PyBytes::new(py, &doc.data))?;
+        out.set_item("warnings", doc.warnings.clone())?;
+        let entries = PyList::empty(py);
+        for e in &doc.entries {
+            let d = PyDict::new(py);
+            d.set_item("name", &e.name)?;
+            d.set_item("kind", e.kind.name())?;
+            d.set_item("version", e.version)?;
+            d.set_item("offset", e.range.start)?;
+            d.set_item("size", e.range.len())?;
+            d.set_item("value_offset", e.value.start - e.range.start)?;
+            match doc.value(e) {
+                Some(CamfValue::Text(t)) => d.set_item("value", String::from_utf8_lossy(t))?,
+                Some(CamfValue::Properties(p)) => d.set_item("value", p)?,
+                Some(CamfValue::Matrix(m)) => {
+                    let value = (
+                        m.element.name(),
+                        m.shape(),
+                        m.dims.iter().map(|d| d.name).collect::<Vec<_>>(),
+                        PyBytes::new(py, m.data),
+                    );
+                    d.set_item("value", value)?;
+                }
+                Some(CamfValue::Binary(b) | CamfValue::Unknown(b)) => d.set_item("value", PyBytes::new(py, b))?,
+                _ => d.set_item("value", py.None())?,
+            }
+            entries.append(d)?;
+        }
+        out.set_item("entries", entries)?;
+        Ok(Some(out))
     }
 
     /// Normalised metadata as a dict.

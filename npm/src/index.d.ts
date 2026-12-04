@@ -86,8 +86,58 @@ export interface Limits {
   maxDimension?: number;
 }
 
+/** One layer of a Sigma X3F sensor as stored: `stride * height` samples. */
+export interface FoveonPlane {
+  layer: 'bottom' | 'middle' | 'top';
+  width: number;
+  height: number;
+  stride: number;
+  /** `Uint16Array` for the difference codings, `Int16Array` (running sums) for Huffman. */
+  data: Uint16Array | Int16Array;
+}
+
+export interface FoveonSensor {
+  coding: 'huffman' | 'packed' | 'true' | 'quattro';
+  frameWidth: number;
+  frameHeight: number;
+  /** Bottom, middle, top: without repairs, offsets, gains or replication. */
+  planes: [FoveonPlane, FoveonPlane, FoveonPlane];
+}
+
+export interface CamfMatrix {
+  element: 'i16' | 'i32' | 'u32' | 'f32' | 'u8' | 'u16';
+  shape: number[];
+  dimNames: string[];
+  data: Int16Array | Int32Array | Uint32Array | Float32Array | Uint8Array | Uint16Array;
+}
+
+export interface CamfEntry {
+  name: string;
+  kind: 'text' | 'properties' | 'matrix' | 'binary' | 'unknown';
+  version: number;
+  /** The whole entry within `CamfDocument.data`. */
+  offset: number;
+  size: number;
+  valueOffset: number;
+  value: string | [string, string][] | CamfMatrix | Uint8Array | null;
+}
+
+/** The complete CAMF calibration block of an X3F file. */
+export interface CamfDocument {
+  compression: number;
+  version: number;
+  header: number[];
+  data: Uint8Array;
+  warnings: string[];
+  entries: CamfEntry[];
+}
+
 export interface OpenOptions {
   limits?: Limits;
+  /** X3F: how much of the CAMF block to read (default `'essential'`). */
+  camf?: 'essential' | 'none' | 'full';
+  /** X3F: fail on a damaged CAMF block. */
+  strictCamf?: boolean;
   /** Options for the implicit `init()` (only honoured by the first initialisation). */
   init?: InitOptions;
 }
@@ -944,6 +994,10 @@ export declare class FlashRaw {
    * note, for EXIF libraries that read tags `metadata` does not. A copy; null when the file has none.
    */
   exifBytes(): Promise<Uint8Array | null>;
+  /** The sensor planes of a Sigma X3F file as stored. */
+  foveonSensor(): Promise<FoveonSensor>;
+  /** The complete CAMF block of an X3F file, or `null`. */
+  camf(): Promise<CamfDocument | null>;
   /** XMP packet (UTF-8 XML bytes, a copy), or null when the file has none. */
   xmpBytes(): Promise<Uint8Array | null>;
 

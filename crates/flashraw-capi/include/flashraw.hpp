@@ -320,12 +320,18 @@ struct open_options {
     std::uint32_t max_dimension = 0;
     /// Maximum number of samples (0 = library default).
     std::uint64_t max_samples = 0;
+    /// X3F: 0 what developing needs of the CAMF block, 1 none of it, 2 all of it.
+    std::uint32_t camf = 0;
+    /// X3F: fail on a damaged CAMF block.
+    bool strict_camf = false;
 
     flashraw_open_options to_c() const {
         flashraw_open_options o;
         detail::check(flashraw_open_options_init(&o));
         o.max_dimension = max_dimension;
         o.max_samples = max_samples;
+        o.camf = camf;
+        o.strict_camf = strict_camf ? 1 : 0;
         return o;
     }
 };
@@ -503,6 +509,12 @@ struct file_deleter {
 struct frame_deleter {
     void operator()(flashraw_frame *f) const noexcept { flashraw_frame_free(f); }
 };
+struct foveon_deleter {
+    void operator()(flashraw_foveon_sensor *s) const noexcept { flashraw_foveon_sensor_free(s); }
+};
+struct camf_deleter {
+    void operator()(flashraw_camf *c) const noexcept { flashraw_camf_free(c); }
+};
 
 } // namespace detail
 
@@ -644,6 +656,61 @@ private:
 };
 
 // ---------------------------------------------------------------------------------------
+// Sigma X3F
+// ---------------------------------------------------------------------------------------
+
+/// The sensor planes of an X3F file as stored (file::foveon_sensor()).
+class foveon_sensor {
+public:
+    explicit foveon_sensor(flashraw_foveon_sensor *s) : s_(s) {}
+    /// Layer 0 (bottom), 1 (middle) or 2 (top); `data` lives as long as this object.
+    flashraw_foveon_plane plane(std::uint32_t layer) const {
+        flashraw_foveon_plane p{};
+        p.size = sizeof(p);
+        detail::check(flashraw_foveon_sensor_plane(s_.get(), layer, &p));
+        return p;
+    }
+
+private:
+    std::unique_ptr<flashraw_foveon_sensor, detail::foveon_deleter> s_;
+};
+
+/// The complete CAMF block of an X3F file (file::camf()).
+class camf_document {
+public:
+    explicit camf_document(flashraw_camf *c) : c_(c) {}
+    std::uint32_t compression() const { return flashraw_camf_compression(c_.get()); }
+    std::size_t size() const { return flashraw_camf_entry_count(c_.get()); }
+    flashraw_camf_entry entry(std::size_t i) const {
+        flashraw_camf_entry e{};
+        e.size = sizeof(e);
+        detail::check(flashraw_camf_get_entry(c_.get(), i, &e));
+        return e;
+    }
+    /// The pairs of a property-list entry.
+    std::vector<std::pair<std::string, std::string>> properties(std::size_t i) const {
+        std::vector<std::pair<std::string, std::string>> out;
+        const std::size_t n = flashraw_camf_property_count(c_.get(), i);
+        for (std::size_t k = 0; k < n; ++k) {
+            const char *key = nullptr;
+            const char *value = nullptr;
+            detail::check(flashraw_camf_property(c_.get(), i, k, &key, &value));
+            out.emplace_back(key, value);
+        }
+        return out;
+    }
+    /// The whole decompressed block.
+    span<const std::uint8_t> data() const {
+        std::size_t len = 0;
+        const std::uint8_t *p = flashraw_camf_data(c_.get(), &len);
+        return span<const std::uint8_t>(p, len);
+    }
+
+private:
+    std::unique_ptr<flashraw_camf, detail::camf_deleter> c_;
+};
+
+// ---------------------------------------------------------------------------------------
 // Files
 // ---------------------------------------------------------------------------------------
 
@@ -774,6 +841,19 @@ public:
     span<const std::uint8_t> exif_bytes() const { return optional_bytes(flashraw_file_exif_bytes); }
     /// XMP packet (UTF-8 XML), zero-copy: valid while this file lives. Empty when the file has none.
     span<const std::uint8_t> xmp_bytes() const { return optional_bytes(flashraw_file_xmp_bytes); }
+
+    /// The sensor planes of an X3F file as stored.
+    foveon_sensor foveon() const {
+        flashraw_foveon_sensor *s = nullptr;
+        detail::check(flashraw_file_foveon_sensor(h(), &s));
+        return foveon_sensor(s);
+    }
+    /// The complete CAMF block of an X3F file; throws when there is none.
+    camf_document camf() const {
+        flashraw_camf *c = nullptr;
+        detail::check(flashraw_file_camf(h(), &c));
+        return camf_document(c);
+    }
 
     /// All metadata as JSON.
     std::string metadata_json() const { return detail::take_string(flashraw_file_metadata_json(h())); }

@@ -3,7 +3,8 @@
 use crate::calib;
 use crate::error::{FfiError, FfiResult, cstring_lossy, flashraw_status, guard, guard_value};
 use crate::types::*;
-use flashraw::{FlashRaw, Limits, RawMetadata};
+use flashraw::x3f::CamfMode;
+use flashraw::{FlashRaw, Limits, OpenOptions, RawMetadata};
 use std::ffi::{CStr, CString, c_char};
 
 /// An opened RAW file (opaque). Metadata and previews are available immediately; pixels are
@@ -72,6 +73,8 @@ fn default_open_options() -> flashraw_open_options {
         size: std::mem::size_of::<flashraw_open_options>() as u32,
         max_dimension: 0,
         max_samples: 0,
+        camf: 0,
+        strict_camf: 0,
     }
 }
 
@@ -96,7 +99,7 @@ pub unsafe extern "C" fn flashraw_open_options_init(opts: *mut flashraw_open_opt
 unsafe fn open_into(
     out: *mut *mut flashraw_file,
     opts: *const flashraw_open_options,
-    open: impl FnOnce(Limits) -> FfiResult<FlashRaw<'static>>,
+    open: impl FnOnce(OpenOptions) -> FfiResult<FlashRaw<'static>>,
 ) -> flashraw_status {
     guard(|| {
         if out.is_null() {
@@ -108,7 +111,14 @@ unsafe fn open_into(
         // SAFETY: `opts` is NULL or points to a versioned options struct (contract).
         let o = unsafe { read_versioned(opts, default_open_options(), "flashraw_open_options") }?;
         let limits = limits_from(&o);
-        let raw = open(limits)?;
+        let camf = match o.camf {
+            0 => CamfMode::Essential,
+            1 => CamfMode::None,
+            2 => CamfMode::Full,
+            v => return Err(FfiError::invalid(format!("flashraw_open_options.camf is {v}"))),
+        };
+        let options = OpenOptions::default().with_limits(limits).with_camf(camf).with_strict_camf(o.strict_camf != 0);
+        let raw = open(options)?;
         let handle = Box::into_raw(Box::new(flashraw_file::new(raw, limits)));
         // SAFETY: as above.
         unsafe { out.write(handle) };
@@ -135,7 +145,7 @@ pub unsafe extern "C" fn flashraw_open_memory(
 ) -> flashraw_status {
     // SAFETY: forwarded caller contract on `out` and `opts`.
     unsafe {
-        open_into(out, opts, |limits| {
+        open_into(out, opts, |options| {
             if data.is_null() && len > 0 {
                 return Err(FfiError::null("data"));
             }
@@ -147,7 +157,7 @@ pub unsafe extern "C" fn flashraw_open_memory(
                 // the 'static lifetime never escapes the handle.
                 std::slice::from_raw_parts(data, len)
             };
-            Ok(FlashRaw::open_with(bytes, limits)?)
+            Ok(FlashRaw::open_with_options(bytes, options)?)
         })
     }
 }
@@ -167,7 +177,7 @@ pub unsafe extern "C" fn flashraw_open_memory_copy(
 ) -> flashraw_status {
     // SAFETY: forwarded caller contract on `out` and `opts`.
     unsafe {
-        open_into(out, opts, |limits| {
+        open_into(out, opts, |options| {
             if data.is_null() && len > 0 {
                 return Err(FfiError::null("data"));
             }
@@ -178,7 +188,7 @@ pub unsafe extern "C" fn flashraw_open_memory_copy(
                 // duration of this call; they are copied before returning.
                 std::slice::from_raw_parts(data, len).to_vec()
             };
-            Ok(FlashRaw::open_with(v, limits)?)
+            Ok(FlashRaw::open_with_options(v, options)?)
         })
     }
 }
@@ -200,7 +210,7 @@ pub unsafe extern "C" fn flashraw_open_path(
 ) -> flashraw_status {
     // SAFETY: forwarded caller contract on `out` and `opts`.
     unsafe {
-        open_into(out, opts, |limits| {
+        open_into(out, opts, |options| {
             if path.is_null() {
                 return Err(FfiError::null("path"));
             }
@@ -218,7 +228,7 @@ pub unsafe extern "C" fn flashraw_open_path(
                 // contract (as for every memory-mapped reader).
                 flashraw::Source::Mmap(memmap2::Mmap::map(&file).map_err(flashraw::Error::from)?)
             };
-            Ok(FlashRaw::open_with(source, limits)?)
+            Ok(FlashRaw::open_with_options(source, options)?)
         })
     }
 }

@@ -888,7 +888,11 @@ export class FlashRaw {
     await init(opts.init);
     const eng = primary;
     const buf = await inputBuffer(eng, input);
-    const json = JSON.stringify({ limits: opts.limits ?? null });
+    const json = JSON.stringify({
+      limits: opts.limits ?? null,
+      camf: opts.camf ?? null,
+      strictCamf: opts.strictCamf ?? null,
+    });
     return new this(TOKEN, await openIn(eng, buf, json), eng, json);
   }
 
@@ -1044,6 +1048,16 @@ export class FlashRaw {
   /** Smallest embedded preview (thumbnail), or `null` if the file has none. */
   async thumbnail(options) {
     return this.#preview('smallest', options);
+  }
+
+  /** The sensor planes of a Sigma X3F file as stored (other formats throw). */
+  async foveonSensor() {
+    return this.#call((r) => r.foveonSensor());
+  }
+
+  /** The complete CAMF block of an X3F file, or `null`. */
+  async camf() {
+    return this.#call((r) => r.camf());
   }
 
   /** EXIF metadata as a standalone TIFF stream (a copy), or `null` if the file has none. */

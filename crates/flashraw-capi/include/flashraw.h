@@ -815,6 +815,11 @@ typedef int32_t flashraw_string_key;
 #endif // __cplusplus
 
 /**
+ * The CAMF block of an X3F file (opaque).
+ */
+typedef struct flashraw_camf flashraw_camf;
+
+/**
  * A flag that asks a running decode to stop (see `flashraw_decode_options.cancel`).
  *
  * Thread safety: `flashraw_cancel_token_cancel()` and `flashraw_cancel_token_is_cancelled()` may
@@ -832,6 +837,11 @@ typedef struct flashraw_cancel_token flashraw_cancel_token;
  * `flashraw_file_free()` must not race with any other use of the handle.
  */
 typedef struct flashraw_file flashraw_file;
+
+/**
+ * The sensor planes of an X3F file (opaque).
+ */
+typedef struct flashraw_foveon_sensor flashraw_foveon_sensor;
 
 /**
  * A decoded frame (opaque): samples plus everything needed to interpret them. Independent
@@ -857,6 +867,17 @@ typedef struct flashraw_open_options {
      * Maximum number of samples in a decoded image (0 = default, 1.2 billion).
      */
     uint64_t max_samples;
+    /**
+     * Sigma X3F files: how much of the CAMF block to read. 0 (default): what developing
+     * needs; 1: nothing (`flashraw_file_camf()` finds none); 2: all of it, alongside the
+     * sensor planes.
+     */
+    uint32_t camf;
+    /**
+     * Non-zero: `flashraw_file_camf()` fails on a damaged block instead of giving what
+     * parses.
+     */
+    uint32_t strict_camf;
 } flashraw_open_options;
 
 /**
@@ -1169,6 +1190,81 @@ typedef struct flashraw_decode_stats {
      */
     double stage_ms[11];
 } flashraw_decode_stats;
+
+/**
+ * One layer of a Foveon sensor, filled by `flashraw_foveon_sensor_plane()`.
+ */
+typedef struct flashraw_foveon_plane {
+    /**
+     * `sizeof(flashraw_foveon_plane)`, set by the caller.
+     */
+    uint32_t size;
+    /**
+     * 0 bottom, 1 middle, 2 top.
+     */
+    uint32_t layer;
+    uint32_t width;
+    uint32_t height;
+    /**
+     * Samples from one row to the next.
+     */
+    uint32_t stride;
+    /**
+     * 1: `data` holds `int16_t` running sums (Huffman codings), 0: `uint16_t`.
+     */
+    uint32_t sample_signed;
+    /**
+     * Size of the developed frame the planes make up.
+     */
+    uint32_t frame_width;
+    uint32_t frame_height;
+    /**
+     * 0 Huffman, 1 packed, 2 TRUE, 3 Quattro.
+     */
+    uint32_t coding;
+    /**
+     * `stride * height` samples, valid until `flashraw_foveon_sensor_free()`.
+     */
+    const void *data;
+} flashraw_foveon_plane;
+
+/**
+ * One entry of the CAMF block, filled by `flashraw_camf_get_entry()`. Pointers are valid until
+ * `flashraw_camf_free()`.
+ */
+typedef struct flashraw_camf_entry {
+    /**
+     * `sizeof(flashraw_camf_entry)`, set by the caller.
+     */
+    uint32_t size;
+    /**
+     * 0 text, 1 properties, 2 matrix, 3 binary, 4 unknown.
+     */
+    uint32_t kind;
+    uint32_t version;
+    /**
+     * Matrix element type code (0 i16, 1 i32, 2 u32, 3 f32, 5 u8, 6 u16), else -1.
+     */
+    int32_t element;
+    const char *name;
+    /**
+     * The whole entry within `flashraw_camf_data()`, and its value's offset within the entry.
+     */
+    size_t offset;
+    size_t length;
+    size_t value_offset;
+    /**
+     * Matrix dimensions (outermost first).
+     */
+    uint32_t ndim;
+    uint32_t dims[8];
+    /**
+     * The matrix elements (little-endian), the text, or the binary or unknown value; NULL
+     * for property lists.
+     */
+    const uint8_t *payload;
+    size_t payload_len;
+} flashraw_camf_entry;
 
 #ifdef __cplusplus
 extern "C" {
@@ -2135,6 +2231,109 @@ const char *flashraw_frame_simd(const struct flashraw_frame *frame);
  * `frame` must be NULL or a live frame.
  */
 char *flashraw_frame_json(const struct flashraw_frame *frame);
+
+/**
+ * Decode the sensor planes of a Sigma X3F file as stored: three layers at their own
+ * resolutions, without repairs, offsets, gains, replication or colour conversion. Free the
+ * handle with `flashraw_foveon_sensor_free()`. Other formats give
+ * `FLASHRAW_ERROR_UNSUPPORTED_FORMAT`.
+ *
+ * # Safety
+ * `f` must be NULL or a live handle; `out` must be NULL or writable.
+ */
+flashraw_status flashraw_file_foveon_sensor(const struct flashraw_file *f,
+                                            struct flashraw_foveon_sensor **out);
+
+/**
+ * Fill `out` with layer `index` (0 bottom, 1 middle, 2 top). `out->size` must be
+ * `sizeof(flashraw_foveon_plane)`.
+ *
+ * # Safety
+ * `s` must be NULL or a live handle; `out` must be NULL or point to a writable struct.
+ */
+flashraw_status flashraw_foveon_sensor_plane(const struct flashraw_foveon_sensor *s,
+                                             uint32_t index,
+                                             struct flashraw_foveon_plane *out);
+
+/**
+ * Free a sensor handle (NULL is allowed).
+ *
+ * # Safety
+ * `s` must be NULL or a handle not yet freed.
+ */
+void flashraw_foveon_sensor_free(struct flashraw_foveon_sensor *s);
+
+/**
+ * The complete CAMF calibration block of an X3F file (decoded once per file). Free the handle
+ * with `flashraw_camf_free()`. `FLASHRAW_ERROR_NOT_AVAILABLE` when there is none.
+ *
+ * # Safety
+ * `f` must be NULL or a live handle; `out` must be NULL or writable.
+ */
+flashraw_status flashraw_file_camf(const struct flashraw_file *f, struct flashraw_camf **out);
+
+/**
+ * The whole decompressed block; stores its length in `*len`.
+ *
+ * # Safety
+ * `c` must be NULL or a live handle; `len` must be NULL or writable.
+ */
+const uint8_t *flashraw_camf_data(const struct flashraw_camf *c, size_t *len);
+
+/**
+ * The block's coding (2, 4 or 5); 0 for a NULL handle.
+ *
+ * # Safety
+ * `c` must be NULL or a live handle.
+ */
+uint32_t flashraw_camf_compression(const struct flashraw_camf *c);
+
+/**
+ * Number of entries.
+ *
+ * # Safety
+ * `c` must be NULL or a live handle.
+ */
+size_t flashraw_camf_entry_count(const struct flashraw_camf *c);
+
+/**
+ * Fill `out` with entry `index`. `out->size` must be `sizeof(flashraw_camf_entry)`.
+ *
+ * # Safety
+ * `c` must be NULL or a live handle; `out` must be NULL or point to a writable struct.
+ */
+flashraw_status flashraw_camf_get_entry(const struct flashraw_camf *c,
+                                        size_t index,
+                                        struct flashraw_camf_entry *out);
+
+/**
+ * Number of pairs of the property list at entry `index` (0 for other entries).
+ *
+ * # Safety
+ * `c` must be NULL or a live handle.
+ */
+size_t flashraw_camf_property_count(const struct flashraw_camf *c, size_t index);
+
+/**
+ * Pair `pair` of the property list at entry `index`: `*key` and `*value` point to
+ * NUL-terminated strings inside the block.
+ *
+ * # Safety
+ * `c` must be NULL or a live handle; `key` and `value` must be NULL or writable.
+ */
+flashraw_status flashraw_camf_property(const struct flashraw_camf *c,
+                                       size_t index,
+                                       size_t pair,
+                                       const char **key,
+                                       const char **value);
+
+/**
+ * Free a CAMF handle (NULL is allowed).
+ *
+ * # Safety
+ * `c` must be NULL or a handle not yet freed.
+ */
+void flashraw_camf_free(struct flashraw_camf *c);
 
 #ifdef __cplusplus
 }  // extern "C"

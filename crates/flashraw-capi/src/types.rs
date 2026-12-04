@@ -456,6 +456,13 @@ pub struct flashraw_open_options {
     pub max_dimension: u32,
     /// Maximum number of samples in a decoded image (0 = default, 1.2 billion).
     pub max_samples: u64,
+    /// Sigma X3F files: how much of the CAMF block to read. 0 (default): what developing
+    /// needs; 1: nothing (`flashraw_file_camf()` finds none); 2: all of it, alongside the
+    /// sensor planes.
+    pub camf: u32,
+    /// Non-zero: `flashraw_file_camf()` fails on a damaged block instead of giving what
+    /// parses.
+    pub strict_camf: u32,
 }
 
 /// Options for `flashraw_decode()` (size-versioned input struct; see
@@ -847,7 +854,9 @@ mod tests {
     fn versioned_sizes_match_first_layout() {
         // These are ABI: the v1 layouts. Growing a struct is allowed (append fields);
         // changing these numbers is not.
-        assert_eq!(size_of::<flashraw_open_options>(), flashraw_open_options::MIN_SIZE);
+        // Grown since: camf and strict_camf.
+        assert_eq!(flashraw_open_options::MIN_SIZE, 16);
+        assert_eq!((std::mem::offset_of!(flashraw_open_options, camf), size_of::<flashraw_open_options>()), (16, 24));
         assert_eq!(flashraw_decode_options::MIN_SIZE, 64);
         // Grown since: exposure, black_point, white_point, preview_fallback (80 bytes), then
         // color_space, intent, black_point_compensation, highlights and the output profile

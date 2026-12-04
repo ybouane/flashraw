@@ -70,6 +70,15 @@ mod bindings {
         }
     }
 
+    /// A plain JS object of `fields`.
+    fn object(fields: &[(&str, JsValue)]) -> JsValue {
+        let o = js_sys::Object::new();
+        for (k, v) in fields {
+            let _ = js_sys::Reflect::set(&o, &JsValue::from_str(k), v);
+        }
+        o.into()
+    }
+
     fn to_js(e: ApiError) -> JsValue {
         let err = js_sys::Error::new(&e.message);
         let _ = js_sys::Reflect::set(&err, &"kind".into(), &e.kind.into());
@@ -240,6 +249,106 @@ mod bindings {
         pub fn exif_span(&self) -> JsValue {
             span(self.raw.exif_bytes())
         }
+        /// The sensor planes of an X3F file as stored (see `FlashRaw::foveon_sensor`).
+        #[wasm_bindgen(js_name = foveonSensor)]
+        pub fn foveon_sensor(&self) -> Result<JsValue, JsValue> {
+            use flashraw::x3f::FoveonSamples;
+            let s = self.raw.foveon_sensor().map_err(|e| to_js(e.into()))?;
+            let planes = js_sys::Array::new();
+            for p in &s.planes {
+                let data: JsValue = match &p.samples {
+                    FoveonSamples::U16(v) => js_sys::Uint16Array::from(&v[..]).into(),
+                    FoveonSamples::I16(v) => js_sys::Int16Array::from(&v[..]).into(),
+                    _ => JsValue::NULL,
+                };
+                planes.push(&object(&[
+                    ("layer", p.layer.name().into()),
+                    ("width", p.width.into()),
+                    ("height", p.height.into()),
+                    ("stride", p.stride.into()),
+                    ("data", data),
+                ]));
+            }
+            Ok(object(&[
+                ("coding", format!("{:?}", s.coding).to_lowercase().into()),
+                ("frameWidth", s.frame_width.into()),
+                ("frameHeight", s.frame_height.into()),
+                ("planes", planes.into()),
+            ]))
+        }
+
+        /// The complete CAMF block of an X3F file, or `null`.
+        #[wasm_bindgen]
+        pub fn camf(&self) -> Result<JsValue, JsValue> {
+            use flashraw::x3f::{CamfElement, CamfValue};
+            let Some(doc) = self.raw.camf().map_err(|e| to_js(e.into()))? else { return Ok(JsValue::NULL) };
+            let text = |b: &[u8]| JsValue::from_str(&String::from_utf8_lossy(b));
+            let entries = js_sys::Array::new();
+            for e in &doc.entries {
+                let value: JsValue = match doc.value(e) {
+                    Some(CamfValue::Text(t)) => text(t),
+                    Some(CamfValue::Properties(pairs)) => pairs
+                        .iter()
+                        .map(|(k, v)| JsValue::from(js_sys::Array::of2(&(*k).into(), &(*v).into())))
+                        .collect::<js_sys::Array>()
+                        .into(),
+                    Some(CamfValue::Matrix(m)) => {
+                        let data: JsValue = match m.element {
+                            CamfElement::I16 => {
+                                js_sys::Int16Array::from(&m.as_i16().into_iter().flatten().collect::<Vec<_>>()[..])
+                                    .into()
+                            }
+                            CamfElement::I32 => {
+                                js_sys::Int32Array::from(&m.as_i32().into_iter().flatten().collect::<Vec<_>>()[..])
+                                    .into()
+                            }
+                            CamfElement::U32 => {
+                                js_sys::Uint32Array::from(&m.as_u32().into_iter().flatten().collect::<Vec<_>>()[..])
+                                    .into()
+                            }
+                            CamfElement::F32 => {
+                                js_sys::Float32Array::from(&m.as_f32().into_iter().flatten().collect::<Vec<_>>()[..])
+                                    .into()
+                            }
+                            CamfElement::U16 => {
+                                js_sys::Uint16Array::from(&m.as_u16().into_iter().flatten().collect::<Vec<_>>()[..])
+                                    .into()
+                            }
+                            _ => js_sys::Uint8Array::from(m.data).into(),
+                        };
+                        object(&[
+                            ("element", m.element.name().into()),
+                            ("shape", m.shape().into_iter().map(JsValue::from).collect::<js_sys::Array>().into()),
+                            (
+                                "dimNames",
+                                m.dims.iter().map(|d| JsValue::from(d.name)).collect::<js_sys::Array>().into(),
+                            ),
+                            ("data", data),
+                        ])
+                    }
+                    Some(CamfValue::Binary(b) | CamfValue::Unknown(b)) => js_sys::Uint8Array::from(b).into(),
+                    _ => JsValue::NULL,
+                };
+                entries.push(&object(&[
+                    ("name", e.name.as_str().into()),
+                    ("kind", e.kind.name().into()),
+                    ("version", e.version.into()),
+                    ("offset", (e.range.start as u32).into()),
+                    ("size", (e.range.len() as u32).into()),
+                    ("valueOffset", ((e.value.start - e.range.start) as u32).into()),
+                    ("value", value),
+                ]));
+            }
+            Ok(object(&[
+                ("compression", doc.compression.into()),
+                ("version", doc.version.into()),
+                ("header", doc.header.iter().map(|&v| JsValue::from(v)).collect::<js_sys::Array>().into()),
+                ("data", js_sys::Uint8Array::from(&doc.data[..]).into()),
+                ("warnings", doc.warnings.iter().map(|w| JsValue::from_str(w)).collect::<js_sys::Array>().into()),
+                ("entries", entries.into()),
+            ]))
+        }
+
         /// `[ptr, len]` of the XMP packet, or `null`.
         #[wasm_bindgen(js_name = xmpSpan)]
         pub fn xmp_span(&self) -> JsValue {

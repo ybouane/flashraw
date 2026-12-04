@@ -25,12 +25,14 @@ mod file;
 mod frame;
 mod json;
 mod types;
+mod x3f;
 
 pub use cancel::*;
 pub use error::*;
 pub use file::*;
 pub use frame::*;
 pub use types::*;
+pub use x3f::*;
 
 use std::ffi::{CStr, CString, c_char};
 

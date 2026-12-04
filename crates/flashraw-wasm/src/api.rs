@@ -5,8 +5,10 @@
 //! description; the JS layer decides whether to copy the pixels out or hand back a view.
 
 use crate::json;
+use flashraw::x3f::CamfMode;
 use flashraw::{
-    Backend, CorruptionPolicy, DecodeOptions, Demosaic, Error, FlashRaw, Limits, OutputFormat, PreviewInfo, Rect,
+    Backend, CorruptionPolicy, DecodeOptions, Demosaic, Error, FlashRaw, Limits, OpenOptions, OutputFormat,
+    PreviewInfo, Rect,
 };
 use serde_json::Value;
 #[cfg(test)]
@@ -200,10 +202,23 @@ pub fn parse_rect(v: &Value) -> ApiResult<Rect> {
     Ok(r)
 }
 
-/// Parse open-time options (`{ limits }`).
-pub fn parse_open_options(s: &str) -> ApiResult<Limits> {
+/// Parse open-time options (`{ limits, camf, strictCamf }`).
+pub fn parse_open_options(s: &str) -> ApiResult<OpenOptions> {
     let v = parse_json(s)?;
-    limits_from(v.get("limits"))
+    let camf = match v.get("camf") {
+        None | Some(Value::Null) => CamfMode::Essential,
+        Some(c) => match c.as_str() {
+            Some("essential") => CamfMode::Essential,
+            Some("none") => CamfMode::None,
+            Some("full") => CamfMode::Full,
+            _ => return Err(ApiError::invalid("`camf` must be \"essential\", \"none\" or \"full\"")),
+        },
+    };
+    let strict = match v.get("strictCamf") {
+        None | Some(Value::Null) => false,
+        Some(b) => b.as_bool().ok_or_else(|| ApiError::invalid("`strictCamf` must be a boolean"))?,
+    };
+    Ok(OpenOptions::default().with_limits(limits_from(v.get("limits"))?).with_camf(camf).with_strict_camf(strict))
 }
 
 /// Options handled by this layer on top of [`DecodeOptions`].
@@ -501,8 +516,8 @@ fn to_f16_in_place(mut v: Vec<f32>) -> Pixels {
 
 /// Open from an owned buffer (the single copy of the input made by the JS layer).
 pub fn open(bytes: Vec<u8>, options_json: &str) -> ApiResult<FlashRaw<'static>> {
-    let limits = parse_open_options(options_json)?;
-    Ok(FlashRaw::open_with(bytes, limits)?)
+    let options = parse_open_options(options_json)?;
+    Ok(FlashRaw::open_with_options(bytes, options)?)
 }
 
 #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
@@ -703,7 +718,10 @@ mod tests {
         ] {
             assert_eq!(parse_decode_options(bad).unwrap_err().kind, "InvalidArgument", "{bad}");
         }
-        assert_eq!(parse_open_options(r#"{"limits":{"maxSamples":10,"maxDimension":5}}"#).unwrap().max_dimension, 5);
+        assert_eq!(
+            parse_open_options(r#"{"limits":{"maxSamples":10,"maxDimension":5}}"#).unwrap().limits.max_dimension,
+            5
+        );
     }
 
     /// A 16x8 16-bit uncompressed DNG missing the last `missing` bytes of its strip.
