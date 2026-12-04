@@ -5,10 +5,11 @@
 DNG gain table maps, a much faster Sigma X3F decoder with access to the sensor planes and the whole calibration
 block, noise reduction on an application's own GPU buffers, and a fix for the brightness of GPU renders.
 
-- **Rust API changes** (why this is 0.6 and not a patch release): `flashraw::OpenOptions` and
-  `flashraw_formats::OpenOptions` are `#[non_exhaustive]` and gain `camf` and `strict_camf`;
+- **Rust API changes** (why this is 0.6 and not a patch release): `flashraw_formats::OpenOptions` is now
+  `#[non_exhaustive]` and gains `camf` and `strict_camf` (re-exported as `flashraw::OpenOptions`);
   `flashraw_gpu::DenoiseSpec` has two new fields, and `DevelopSpec`, `GpuOp` and `GpuTone` take a lifetime;
-  `flashraw::process::DevelopParams` has a new field, `gain`. The `flashraw` decode API of 0.5 keeps working.
+  `flashraw::process::DevelopParams` has a new field, `gain`. `FlashRaw::open`, `open_with` and `decode` are
+  unchanged.
 - **Sigma X3F decodes several times faster.** Every compressed plane is now cut into pieces at token boundaries
   found without decoding what precedes them, and each core decodes 8 pieces at once; the prediction runs on the
   pieces' rows in parallel with SIMD, straight into the frame. On an Apple M1 Ultra: sd Quattro 127 to 16 ms,
