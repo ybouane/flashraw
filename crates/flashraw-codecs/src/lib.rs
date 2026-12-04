@@ -35,12 +35,14 @@ mod panasonic_tests;
 mod par_entropy;
 pub mod pentax_huffman;
 pub mod phaseone;
+mod predict;
 pub mod samsung;
 pub mod sony_arw1;
 pub mod sony_arw2;
 pub mod sony_arw6;
 pub mod sony_arw6_curve;
 pub mod sony_ycc;
+mod split;
 pub mod vc5;
 pub mod x3f;
 
