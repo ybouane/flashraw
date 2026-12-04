@@ -618,7 +618,7 @@ impl PlaneDiffs {
 }
 
 /// Decode the differences of several planes at once: every stream is cut at token boundaries
-/// ([`split`](crate::split)) and the pieces of all of them share the cores, several per task
+/// (see `split.rs`) and the pieces of all of them share the cores, several per task
 /// in interleaved lanes. Fails as a sequential decode would: an invalid code or the end of
 /// the data before the last sample.
 pub fn decode_true_planes(code: &TrueTable, planes: &[TruePlane], parallel: bool) -> Result<Vec<PlaneDiffs>> {
