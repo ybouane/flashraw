@@ -20,13 +20,51 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 pub use flashraw_gpu::policy::GpuCalibration;
 pub use flashraw_gpu::{
-    AdapterClass, GpuAdapterInfo, GpuContext, GpuImage, GpuPixelFormat, GpuTile, adapter_info, init, set_context,
-    try_context, wgpu,
+    AdapterClass, GpuAdapterInfo, GpuContext, GpuImage, GpuPixelFormat, GpuTile, NoiseModel, NoiseModels, adapter_info,
+    init, set_context, try_context, wgpu,
 };
 
 /// The global GPU context (initialised on first use on native; see [`init`] for the browser).
 pub fn context() -> Result<Arc<GpuContext>> {
     flashraw_gpu::context()
+}
+
+/// The noise reduction of [`DecodeOptions::luma_noise_reduction`] and
+/// [`DecodeOptions::chroma_noise_reduction`] (strengths 0 to 1) on a linear RGB image already on
+/// the GPU, for applications that develop on the GPU themselves: wrap the image with
+/// [`GpuImage::from_buffer`] (or [`GpuImage::from_tiles`]) on the device of a
+/// [`GpuContext::from_device`] context. The result is linear f32 RGB, the same size.
+///
+/// The input is 3-channel f32, row-major and unpadded, in the state FlashRaw denoises its own
+/// develop: linear light, after white balance, the colour matrix and exposure, before any tone
+/// curve, sharpening or local adjustment. The luma and colour planes are split with Rec. 709
+/// weights, which suits linear sRGB primaries (what the strengths were calibrated with; values
+/// outside 0 to 1 are fine). The noise is measured on the image, so no scale is assumed.
+///
+/// Pass the returned [`NoiseModels`] back as `noise` to denoise the same image again at other
+/// strengths without measuring it again (see [`GpuContext::denoise_cached`] for when they are
+/// reused); measure with both strengths above 0 to get models that serve every strength.
+pub async fn denoise_linear(
+    input: &GpuImage,
+    luma: f32,
+    chroma: f32,
+    noise: Option<Arc<NoiseModels>>,
+) -> Result<(GpuImage, Arc<NoiseModels>)> {
+    let spec = crate::denoise::gpu_spec(input.width(), input.height(), luma, chroma, DevelopOutput::LinearRgbF32);
+    let ctx = input.context().clone();
+    let (run, models) = ctx.denoise_cached(input, &spec, noise).await?;
+    Ok((run.image, models))
+}
+
+/// Blocking [`denoise_linear`] (native only).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn denoise_linear_blocking(
+    input: &GpuImage,
+    luma: f32,
+    chroma: f32,
+    noise: Option<Arc<NoiseModels>>,
+) -> Result<(GpuImage, Arc<NoiseModels>)> {
+    flashraw_gpu::block_on(denoise_linear(input, luma, chroma, noise))
 }
 
 /// Run the one-time GPU and CPU calibrations used by [`Backend::Auto`] now (e.g. at

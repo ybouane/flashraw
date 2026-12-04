@@ -419,6 +419,20 @@ applications do.
     Keep it alive while the GPU uses the buffer, or take ownership with `into_buffer()`
     (untiled) or `into_tiles()`.
     `flashraw_gpu::wgpu` re-exports the wgpu version used.
+  * **Noise reduction of your own images.** Wrap a linear RGB image you made on the same device with
+    `GpuImage::from_buffer(&ctx, buffer, width, height, 3, GpuPixelFormat::F32)` (3 floats per pixel, rows
+    without padding, `STORAGE | COPY_SRC`), or `GpuImage::from_tiles` for full-width row bands; the buffers stay
+    yours (they are not recycled). `flashraw::gpu::denoise_linear(&image, luma, chroma, noise).await`
+    (`denoise_linear_blocking` on native) runs the noise reduction of `luma_noise_reduction` and
+    `chroma_noise_reduction` on it and returns linear f32 RGB plus the `NoiseModels` it measured. The input is in
+    the state FlashRaw denoises its own develop: linear, after white balance, the colour matrix and exposure, before
+    any tone curve, sharpening or local adjustment, in linear sRGB primaries (the Rec. 709 luma weights split the
+    planes; values outside 0 to 1 are fine). Pass the models back to denoise the same image at other strengths
+    without measuring it again: the measurement (the noise estimate and its one read-back) is skipped, and the
+    result is the same bit for bit. Measure again when the input's noise changes (another white balance or
+    exposure, another photo); models measured with a strength of 0 for a plane are measured again when that plane
+    is denoised. The lower-level `GpuContext::denoise_cached` takes a `DenoiseSpec` (other outputs, tone,
+    orientation).
 * **WebGPU (browser).** The crate builds for `wasm32-unknown-unknown`
   (`cargo check -p flashraw-gpu --target wasm32-unknown-unknown`, and `flashraw` with
   `--no-default-features --features gpu,simd`). The same WGSL runs through wgpu's

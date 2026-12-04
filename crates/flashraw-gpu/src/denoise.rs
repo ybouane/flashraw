@@ -38,6 +38,29 @@ pub struct NoiseModel {
     pub pixel_var: Vec<f32>,
 }
 
+/// The measured noise of an image: the models of every measured level of the luma plane and of
+/// the two colour planes (`B - Y`, `R - Y`), finest level first (`None`: the level was too small
+/// to measure). Returned by [`GpuContext::denoise_cached`] and passed back to it to denoise the
+/// same image again at other strengths without measuring it again.
+///
+/// The models depend on the image only, not on the strengths: they stay valid while the input's
+/// noise stays the same, and must be measured again when it changes (another white balance or
+/// exposure scales the noise of each channel; another photo; another size).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct NoiseModels {
+    pub width: u32,
+    pub height: u32,
+    /// Luma, `B - Y` and `R - Y`.
+    pub planes: [Vec<Option<NoiseModel>>; 3],
+}
+
+impl NoiseModels {
+    /// The models cover the levels `want` (per plane) of a `w` x `h` image.
+    fn covers(&self, w: u32, h: u32, want: [usize; 3]) -> bool {
+        self.width == w && self.height == h && (0..3).all(|i| self.planes[i].len() >= want[i])
+    }
+}
+
 /// The CPU side of the noise estimate (see [`DenoiseSpec::models`]).
 pub type ModelsFn = dyn Fn(&[Vec<Option<&[[f32; 64]]>>]) -> Vec<Vec<Option<NoiseModel>>>;
 
@@ -813,8 +836,24 @@ fn push_variance(tab: &mut Vec<f32>, m: Option<&NoiseModel>) -> u32 {
 
 impl GpuContext {
     /// Denoise a developed linear RGB image (`DevelopOutput::LinearRgbF32`, as produced by
-    /// [`GpuContext::run`]) and encode it to `spec.output`.
+    /// [`GpuContext::run`], or a caller's buffer wrapped with [`GpuImage::from_buffer`]) and
+    /// encode it to `spec.output`.
     pub async fn denoise(self: &Arc<Self>, input: &GpuImage, spec: &DenoiseSpec<'_>) -> Result<GpuRun> {
+        Ok(self.denoise_cached(input, spec, None).await?.0)
+    }
+
+    /// [`GpuContext::denoise`] that also returns the noise models it used, and takes models from
+    /// an earlier run on the same image instead of measuring them (which saves the measurement
+    /// passes and the one read-back of the run). Models that do not cover what `spec` needs (a
+    /// different size, or fewer levels: measured with a strength of 0 for a plane that is now
+    /// denoised) are ignored and the image is measured again; measure with both strengths above
+    /// 0 to get models that serve every strength.
+    pub async fn denoise_cached(
+        self: &Arc<Self>,
+        input: &GpuImage,
+        spec: &DenoiseSpec<'_>,
+        noise: Option<Arc<NoiseModels>>,
+    ) -> Result<(GpuRun, Arc<NoiseModels>)> {
         if input.format != GpuPixelFormat::F32 || input.channels != 3 {
             return Err(Error::InvalidArgument("the noise reduction needs linear f32 RGB input".into()));
         }
@@ -867,66 +906,74 @@ impl GpuContext {
 
         // ---- Noise estimate: blocks on the GPU, models on the CPU ----
         let nyl = if luma.is_some() { luma.map_or(1, |s| s.levels) as usize } else { 1 };
-        let mut regions: Vec<(usize, usize, StatsRegion, u32)> = Vec::new(); // (plane, level, region, step)
-        let mut total = 0u64;
         let want =
             [if luma.is_some() || chroma.is_some() { nyl } else { 0 }, nc.min(ulevels.len()), nc.min(vlevels.len())];
-        let planes_of = [&guides, &ulevels, &vlevels];
-        for (pi, &n) in want.iter().enumerate() {
-            for l in 0..n {
-                let p = planes_of[pi][l];
-                if let Some(step) = estimate_step(p.w, p.h, spec.max_blocks) {
-                    let (cols, rows) = ((p.w / 8).div_ceil(step), (p.h / 8).div_ceil(step));
-                    regions.push((pi, l, StatsRegion { first: total, cols, rows }, step));
-                    total += cols as u64 * rows as u64;
+        let models = match noise.filter(|m| m.covers(w, h, want)) {
+            Some(m) => m,
+            None => {
+                let mut regions: Vec<(usize, usize, StatsRegion, u32)> = Vec::new(); // (plane, level, region, step)
+                let mut total = 0u64;
+                let planes_of = [&guides, &ulevels, &vlevels];
+                for (pi, &n) in want.iter().enumerate() {
+                    for l in 0..n {
+                        let p = planes_of[pi][l];
+                        if let Some(step) = estimate_step(p.w, p.h, spec.max_blocks) {
+                            let (cols, rows) = ((p.w / 8).div_ceil(step), (p.h / 8).div_ceil(step));
+                            regions.push((pi, l, StatsRegion { first: total, cols, rows }, step));
+                            total += cols as u64 * rows as u64;
+                        }
+                    }
                 }
+                let stats_buf = self.acquire("flashraw.denoise_stats", (total * 256).max(256), PLANE_USAGE);
+                for &(pi, l, region, step) in &regions {
+                    run.stats(planes_of[pi][l], guides[l], step, region, &stats_buf);
+                }
+                run.flush(None);
+                let stats: Vec<[f32; 64]> = if total > 0 {
+                    let staging = self.acquire(
+                        "flashraw.denoise_readback",
+                        total * 256,
+                        wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                    );
+                    let mut enc =
+                        dev.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("readback") });
+                    enc.copy_buffer_to_buffer(&stats_buf, 0, &staging, 0, total * 256);
+                    self.queue.submit([enc.finish()]);
+                    let r = self
+                        .read_mapped(&staging, total * 256, |b| {
+                            b.chunks_exact(256).map(bytemuck::pod_read_unaligned::<[f32; 64]>).collect()
+                        })
+                        .await;
+                    self.release(staging);
+                    r?
+                } else {
+                    Vec::new()
+                };
+                self.release(stats_buf);
+                let level_stats = |pi: usize, l: usize| -> Option<&[[f32; 64]]> {
+                    regions.iter().find(|r| r.0 == pi && r.1 == l).map(|r| {
+                        let a = r.2.first as usize;
+                        &stats[a..a + r.2.cols as usize * r.2.rows as usize]
+                    })
+                };
+                // Models of the measured levels of every plane, finest first (the CPU side, in one call).
+                let planes: Vec<Vec<Option<&[[f32; 64]]>>> =
+                    want.iter().enumerate().map(|(pi, &n)| (0..n).map(|l| level_stats(pi, l)).collect()).collect();
+                let mut all = (spec.models)(&planes).into_iter();
+                let mut next = || -> Vec<Option<NoiseModel>> { all.next().unwrap_or_default() };
+                Arc::new(NoiseModels { width: w, height: h, planes: [next(), next(), next()] })
             }
-        }
-        let stats_buf = self.acquire("flashraw.denoise_stats", (total * 256).max(256), PLANE_USAGE);
-        for &(pi, l, region, step) in &regions {
-            run.stats(planes_of[pi][l], guides[l], step, region, &stats_buf);
-        }
-        run.flush(None);
-        let stats: Vec<[f32; 64]> = if total > 0 {
-            let staging = self.acquire(
-                "flashraw.denoise_readback",
-                total * 256,
-                wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            );
-            let mut enc = dev.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("readback") });
-            enc.copy_buffer_to_buffer(&stats_buf, 0, &staging, 0, total * 256);
-            self.queue.submit([enc.finish()]);
-            let r = self
-                .read_mapped(&staging, total * 256, |b| {
-                    b.chunks_exact(256).map(bytemuck::pod_read_unaligned::<[f32; 64]>).collect()
-                })
-                .await;
-            self.release(staging);
-            r?
-        } else {
-            Vec::new()
         };
-        self.release(stats_buf);
-        let level_stats = |pi: usize, l: usize| -> Option<&[[f32; 64]]> {
-            regions.iter().find(|r| r.0 == pi && r.1 == l).map(|r| {
-                let a = r.2.first as usize;
-                &stats[a..a + r.2.cols as usize * r.2.rows as usize]
-            })
-        };
-        // Models of the measured levels of every plane, finest first (the CPU side, in one call).
-        let planes: Vec<Vec<Option<&[[f32; 64]]>>> =
-            want.iter().enumerate().map(|(pi, &n)| (0..n).map(|l| level_stats(pi, l)).collect()).collect();
-        let mut all = (spec.models)(&planes).into_iter();
-        let (ym, um, vm) =
-            (all.next().unwrap_or_default(), all.next().unwrap_or_default(), all.next().unwrap_or_default());
+        // Models of more levels than needed (from a run with more levels) are cut to these.
+        let [ym, um, vm] = [0, 1, 2].map(|i| &models.planes[i][..want[i].min(models.planes[i].len())]);
         let y_model = ym.first().cloned().flatten();
         let mut tab: Vec<f32> = Vec::new();
         let offsets = |ms: &[Option<NoiseModel>], tab: &mut Vec<f32>| -> Vec<Option<u32>> {
             ms.iter().map(|m| m.as_ref().map(|m| push_model(tab, m))).collect()
         };
-        let ymods = luma.map(|_| offsets(&ym, &mut tab));
-        let umods = chroma.map(|_| offsets(&um, &mut tab));
-        let vmods = chroma.map(|_| offsets(&vm, &mut tab));
+        let ymods = luma.map(|_| offsets(ym, &mut tab));
+        let umods = chroma.map(|_| offsets(um, &mut tab));
+        let vmods = chroma.map(|_| offsets(vm, &mut tab));
         let off_var = push_variance(&mut tab, y_model.as_ref());
         let tbuf = buffer_init(dev, "flashraw.denoise_models", bytemuck::cast_slice(&tab), wgpu::BufferUsages::STORAGE);
         let tb = Bind { buf: tbuf.clone(), offset: 0, size: tab.len() as u64 * 4 };
@@ -1164,15 +1211,25 @@ impl GpuContext {
             return Err(Error::GpuUnavailable(format!("GPU error: {e}")));
         }
         let tiled = !single;
-        Ok(GpuRun {
-            image: GpuImage { ctx: self.clone(), parts, tiled, width: out_w, height: out_h, channels, format },
+        let run = GpuRun {
+            image: GpuImage {
+                ctx: self.clone(),
+                parts,
+                tiled,
+                width: out_w,
+                height: out_h,
+                channels,
+                format,
+                pooled: true,
+            },
             timings: GpuTimings {
                 upload_ms: 0.0,
                 compute_ms: flashraw_core::profile::now_ms() - t0,
                 kernel_ms: None,
                 bands: chunks,
             },
-        })
+        };
+        Ok((run, models))
     }
 
     /// Blocking [`GpuContext::denoise`] (native only).

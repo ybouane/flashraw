@@ -1039,3 +1039,89 @@ fn gpu_noise_reduction_in_chunks_matches_one_chunk() {
     }
     tiny.override_limits(None, None);
 }
+
+/// A buffer the caller made, filled with `data`.
+fn caller_buffer(ctx: &flashraw_gpu::GpuContext, data: &[f32], usage: wgpu::BufferUsages) -> wgpu::Buffer {
+    let bytes: &[u8] = bytemuck::cast_slice(data);
+    let b = ctx.device().create_buffer(&wgpu::BufferDescriptor {
+        label: Some("caller"),
+        size: bytes.len() as u64,
+        usage,
+        mapped_at_creation: true,
+    });
+    b.slice(..).get_mapped_range_mut().unwrap().copy_from_slice(bytes);
+    b.unmap();
+    b
+}
+
+/// The noise reduction of an image in the caller's buffers (one, or full-width row bands) is the
+/// same as of FlashRaw's own, and noise models passed back give the same result as measuring
+/// again, at any strengths; models that do not cover a strength are measured again.
+#[test]
+fn caller_buffers_and_cached_noise_models() {
+    use flashraw_gpu::{GpuImage, GpuPixelFormat, GpuTile, NoiseModels};
+    let _serial = serial();
+    let Some(ctx) = gpu() else { return };
+    let (w, h) = (203u32, 151u32);
+    let (_, lin, _, _) = noisy_develop(&ctx, w, h);
+    let HostPixels::F32(px) = lin.image.download().unwrap().0 else { panic!() };
+    let usage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC;
+    let spec = |luma, chroma| flashraw::denoise::gpu_spec(w, h, luma, chroma, DevelopOutput::LinearRgbF32);
+    let run = |img: &GpuImage, luma, chroma, noise: Option<Arc<NoiseModels>>| {
+        let (r, m) = flashraw_gpu::block_on(ctx.denoise_cached(img, &spec(luma, chroma), noise)).unwrap();
+        (r.image.download().unwrap().0, m)
+    };
+    let own = ctx.denoise_blocking(&lin.image, &spec(0.6, 0.7)).unwrap().image.download().unwrap().0;
+
+    // One buffer.
+    let one = GpuImage::from_buffer(&ctx, caller_buffer(&ctx, &px, usage), w, h, 3, GpuPixelFormat::F32).unwrap();
+    let (got, models) = run(&one, 0.6, 0.7, None);
+    assert_eq!(got, own);
+    assert_eq!((models.width, models.height), (w, h));
+    assert!(models.planes.iter().all(|p| p.len() > 1), "{:?}", models.planes.each_ref().map(|p| p.len()));
+    // Cached models: the same result at these and at other strengths, and the same models back.
+    for (luma, chroma) in [(0.6, 0.7), (0.2, 1.0), (1.0, 0.1)] {
+        let (fresh, _) = run(&one, luma, chroma, None);
+        let (cached, back) = run(&one, luma, chroma, Some(models.clone()));
+        assert_eq!(cached, fresh, "luma {luma} chroma {chroma}");
+        assert!(Arc::ptr_eq(&back, &models));
+    }
+    // Models without the luma levels are measured again when the luma is denoised.
+    let (_, chroma_only) = run(&one, 0.0, 0.5, None);
+    assert_eq!(chroma_only.planes[0].len(), 1);
+    let (got, again) = run(&one, 0.6, 0.7, Some(chroma_only.clone()));
+    assert!(!Arc::ptr_eq(&again, &chroma_only));
+    assert_eq!(got, own);
+    // Another size: measured again.
+    let other = Arc::new(NoiseModels { width: w + 1, ..(*models).clone() });
+    assert!(!Arc::ptr_eq(&run(&one, 0.6, 0.7, Some(other.clone())).1, &other));
+    // The convenience of the flashraw crate.
+    let (img, _) = flashraw::gpu::denoise_linear_blocking(&one, 0.6, 0.7, Some(models.clone())).unwrap();
+    assert_eq!(img.download().unwrap().0, own);
+    // The buffer stays the caller's.
+    assert!(one.into_buffer().is_ok());
+
+    // Row bands.
+    let row = w as usize * 3;
+    let cut = 64u32;
+    let tiles = vec![
+        GpuTile { rect: Rect::new(0, 0, w, cut), buffer: caller_buffer(&ctx, &px[..cut as usize * row], usage) },
+        GpuTile { rect: Rect::new(0, cut, w, h - cut), buffer: caller_buffer(&ctx, &px[cut as usize * row..], usage) },
+    ];
+    let banded = GpuImage::from_tiles(&ctx, tiles, w, h, 3, GpuPixelFormat::F32).unwrap();
+    assert!(banded.is_tiled());
+    assert_eq!(run(&banded, 0.6, 0.7, None).0, own);
+
+    // What is refused.
+    let small = caller_buffer(&ctx, &px[..row], usage);
+    assert!(GpuImage::from_buffer(&ctx, small, w, h, 3, GpuPixelFormat::F32).is_err());
+    let no_storage = caller_buffer(&ctx, &px, wgpu::BufferUsages::COPY_SRC);
+    assert!(GpuImage::from_buffer(&ctx, no_storage, w, h, 3, GpuPixelFormat::F32).is_err());
+    let gap = vec![
+        GpuTile { rect: Rect::new(0, 0, w, cut), buffer: caller_buffer(&ctx, &px[..cut as usize * row], usage) },
+        GpuTile { rect: Rect::new(0, cut + 1, w, h - cut - 1), buffer: caller_buffer(&ctx, &px[..], usage) },
+    ];
+    assert!(GpuImage::from_tiles(&ctx, gap, w, h, 3, GpuPixelFormat::F32).is_err());
+    let narrow = vec![GpuTile { rect: Rect::new(0, 0, w - 1, h), buffer: caller_buffer(&ctx, &px, usage) }];
+    assert!(GpuImage::from_tiles(&ctx, narrow, w, h, 3, GpuPixelFormat::F32).is_err());
+}

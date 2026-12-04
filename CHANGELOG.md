@@ -6,6 +6,13 @@
   and `rgb16` decodes of NEF, CR3, ARW and the other formats on the GPU (`Backend::Gpu`, or `Backend::Auto` when it
   picked the GPU) were rendered as if the offset were 0, unlike the CPU. They now take `FlashRaw::tone_exposure()`
   like the CPU.
+- The noise reduction runs on linear RGB images an application made on the GPU itself:
+  `GpuImage::from_buffer` and `GpuImage::from_tiles` wrap the caller's buffers (not recycled into FlashRaw's pool),
+  and `flashraw::gpu::denoise_linear` (`denoise_linear_blocking` on native) denoises one at the strengths of
+  `luma_noise_reduction` and `chroma_noise_reduction`. It returns the measured `NoiseModels`, which can be passed
+  back to denoise the same image at other strengths without measuring it again (the same result, without the
+  measurement passes and their read-back); `GpuContext::denoise_cached` is the lower-level form
+  ([GPU](docs/gpu.md#interop)).
 
 ## 0.5.3 (2026-11-26)
 

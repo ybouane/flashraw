@@ -1066,7 +1066,16 @@ impl GpuContext {
             outputs.into_iter().map(|buffer| GpuTile { rect: Rect::full(out_w, out_h), buffer }).collect()
         };
         Ok(GpuRun {
-            image: GpuImage { ctx: self.clone(), parts, tiled, width: out_w, height: out_h, channels, format },
+            image: GpuImage {
+                ctx: self.clone(),
+                parts,
+                tiled,
+                width: out_w,
+                height: out_h,
+                channels,
+                format,
+                pooled: true,
+            },
             timings: GpuTimings { upload_ms, compute_ms, kernel_ms, bands: bands.len() as u32 },
         })
     }

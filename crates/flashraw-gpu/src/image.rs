@@ -45,7 +45,8 @@ pub struct GpuTile {
 /// tiled images.
 ///
 /// Buffers come from FlashRaw's buffer pool and are **returned to the pool when the
-/// `GpuImage` is dropped** (large allocations are expensive to recreate). Keep the
+/// `GpuImage` is dropped** (large allocations are expensive to recreate); the buffers of
+/// an image wrapped with [`GpuImage::from_buffer`] or [`GpuImage::from_tiles`] stay the caller's. Keep the
 /// `GpuImage` alive while the GPU may still use them, or take ownership with
 /// [`GpuImage::into_buffer`] / [`GpuImage::into_tiles`]. A buffer may be larger than
 /// the data it holds.
@@ -58,6 +59,8 @@ pub struct GpuImage {
     pub(crate) height: u32,
     pub(crate) channels: u32,
     pub(crate) format: GpuPixelFormat,
+    /// The buffers came from the pool and go back to it on drop (not a caller's buffers).
+    pub(crate) pooled: bool,
 }
 
 impl std::fmt::Debug for GpuImage {
@@ -82,6 +85,9 @@ impl PartialEq for GpuImage {
 
 impl Drop for GpuImage {
     fn drop(&mut self) {
+        if !self.pooled {
+            return;
+        }
         for t in self.parts.drain(..) {
             self.ctx.release(t.buffer);
         }
@@ -142,6 +148,85 @@ pub enum HostPixels {
 }
 
 impl GpuImage {
+    /// Wrap a buffer the caller created on the device of `ctx`, so that FlashRaw's GPU passes
+    /// (e.g. [`GpuContext::denoise`]) can read it. The pixels are row-major from byte 0,
+    /// `channels` samples of `format` each, without padding between rows; the buffer needs
+    /// `STORAGE | COPY_SRC` usage and may be larger than the data. It stays the caller's: it is
+    /// not returned to FlashRaw's buffer pool on drop, and [`GpuImage::into_buffer`] gives it
+    /// back. The device is not checked: a buffer of another device fails in the first pass.
+    pub fn from_buffer(
+        ctx: &Arc<GpuContext>,
+        buffer: wgpu::Buffer,
+        width: u32,
+        height: u32,
+        channels: u32,
+        format: GpuPixelFormat,
+    ) -> Result<GpuImage> {
+        let tile = GpuTile { rect: Rect::full(width, height), buffer };
+        Self::wrap(ctx, vec![tile], false, width, height, channels, format)
+    }
+
+    /// [`GpuImage::from_buffer`] for an image split into buffers of full-width row bands
+    /// (for images larger than one storage binding): the tiles are ordered from the top, each
+    /// `rect` spans the full width, and together they cover the `width` x `height` image
+    /// without gaps or overlaps. Each buffer holds its band's rows from byte 0.
+    pub fn from_tiles(
+        ctx: &Arc<GpuContext>,
+        tiles: Vec<GpuTile>,
+        width: u32,
+        height: u32,
+        channels: u32,
+        format: GpuPixelFormat,
+    ) -> Result<GpuImage> {
+        let mut y = 0;
+        for t in &tiles {
+            if t.rect.x != 0 || t.rect.width != width || t.rect.y != y || t.rect.height == 0 {
+                return Err(Error::InvalidArgument(format!(
+                    "tiles must be full-width row bands in order from the top: {:?} after row {y} of a {width}x{height} image",
+                    t.rect
+                )));
+            }
+            y = t.rect.bottom();
+        }
+        if y != height {
+            return Err(Error::InvalidArgument(format!("the tiles cover {y} of {height} rows")));
+        }
+        let tiled = tiles.len() > 1;
+        Self::wrap(ctx, tiles, tiled, width, height, channels, format)
+    }
+
+    fn wrap(
+        ctx: &Arc<GpuContext>,
+        parts: Vec<GpuTile>,
+        tiled: bool,
+        width: u32,
+        height: u32,
+        channels: u32,
+        format: GpuPixelFormat,
+    ) -> Result<GpuImage> {
+        if width == 0 || height == 0 || !(1..=4).contains(&channels) {
+            return Err(Error::InvalidArgument(format!("{width}x{height} image with {channels} channels")));
+        }
+        if format == GpuPixelFormat::Rgba8 && channels != 4 {
+            return Err(Error::InvalidArgument("Rgba8 images have 4 channels".into()));
+        }
+        let need = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC;
+        for t in &parts {
+            let bytes = t.rect.width as u64 * t.rect.height as u64 * channels as u64 * format.bytes_per_sample() as u64;
+            if t.buffer.size() < bytes {
+                return Err(Error::InvalidArgument(format!(
+                    "buffer of {} bytes for {bytes} bytes of pixels ({:?})",
+                    t.buffer.size(),
+                    t.rect
+                )));
+            }
+            if !t.buffer.usage().contains(need) {
+                return Err(Error::InvalidArgument("the buffer needs STORAGE | COPY_SRC usage".into()));
+            }
+        }
+        Ok(GpuImage { ctx: ctx.clone(), parts, tiled, width, height, channels, format, pooled: false })
+    }
+
     pub fn width(&self) -> u32 {
         self.width
     }
