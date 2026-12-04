@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- **Faster Olympus / OM System ORF decoding.** The serial entropy decoder keeps a 64-bit bit
+  reservoir refilled 32 bits at a time instead of loading an overlapping window for every sample, puts
+  escaped codes on a cold path, and derives the bit position from the reservoir. The per-row smoothing
+  that used to run in that serial loop now runs in the prediction stage, whose four independent chains
+  have slack. On an Apple M2 Pro, single-threaded decode of a 20 MP OM-1 Mark II file drops from 118 to
+  88 ms and all-core decode from 98 to 66 ms; a 50 MP 14-bit file drops from 291 to 221 ms
+  single-threaded and from 239 to 166 ms all-core. The decoded samples are unchanged (the regression
+  hashes match).
+
+- **Olympus / OM System ORF decoding is several times faster on all cores.** The default fast path now
+  also decodes speculatively: block workers parse from regularly spaced bit positions in parallel, a
+  stitcher jumps between matching checkpoints and decodes only the EDGE symbols and short post-EDGE
+  gaps, and four prediction threads read residuals directly from the block buffers. A coverage probe
+  after 96 rows aborts speculation on streams that do not self-synchronize and continues with the
+  reservoir from the exact row, bit position and channel state, so E-M1 II, E-M5 III and E-3 files
+  stay on the fast serial path. Measured through the public decoder on an Apple M2 Pro (12 cores):
+  20 MP OM-1 Mark II 21.4 ms all-core versus 86.4 ms single-threaded, 50 MP 14-bit 45.6 versus
+  216.7 ms, 80 MP 14-bit 70.4 versus 345.8 ms; E-M1 II is 58.6 versus 78.7 ms single-threaded. Peak
+  RSS is 93 / 183 / 277 MB for 20 / 50 / 80 MP, about 25 MB above the sequential path. Error and
+  cancellation behaviour and the regression hashes are unchanged.
+
 ## 0.6.0 (2026-12-04)
 
 DNG gain table maps, a much faster Sigma X3F decoder with access to the sensor planes and the whole calibration

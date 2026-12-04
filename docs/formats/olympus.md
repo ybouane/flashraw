@@ -34,16 +34,39 @@ Each sample: a sign bit, 2 literal low bits, a unary "high" part (escape after 1
 zeros to a fixed-width field) and an adaptive number of low bits that depends on
 the magnitude of the previous same-channel code and on a run counter of small
 codes; the code is combined with a smoothed residual (`3 * diff + carry >> 5`).
-The makernote ImageProcessing tags 0x640–0x653 describe the coder parameters;
-every body uses the same values, which FlashRaw folds into a specialised decoder
+The smoothing resets at the first two columns of every row, so it is applied by
+the prediction stage. The makernote ImageProcessing tags 0x640–0x653 describe
+the coder parameters; every body uses the same values, which FlashRaw folds into
+a specialised decoder
 (any other parameter set takes a generic path; both are tested against a
 bit-at-a-time scalar reference). 14-bit OM System files use the same coder.
 
 Performance: the bit stream parse never depends on reconstructed values, so the
-entropy decoding of a band of rows (position-addressed 64-bit window, one load per
-sample, branch-free width computation) overlaps on a second thread with the
+entropy decoding of a band of rows overlaps on a second thread with the
 branch-free prediction of the previous band (two rows at a time = four
-independent dependency chains). About 3 ns per sample.
+independent dependency chains). The entropy decoder keeps a left-aligned 64-bit
+reservoir and refills it 32 bits at a time, so the stream load is off the
+per-sample dependency chain; escaped codes take a cold path and the bit position
+is derived from the reservoir. Smoothing lives in the prediction stage: each row
+resets it at columns 0 and 1, so the four chains (two rows, two parities) carry
+their own state and the serial bit parser does not. On an Apple M2 Pro, the
+entropy stage runs at about 3.1 ns per sample on a 20 MP OM-1 Mark II file, and
+the prediction stage (smoothing included) at about 1.2 ns per sample.
+
+With all cores and the default coder, the fast path also decodes speculatively:
+block workers parse from regularly spaced bit positions in parallel, a stitcher
+jumps between matching checkpoints and decodes only the EDGE symbols and the
+short post-EDGE gaps, and four prediction threads read residuals directly from
+the block buffers. A coverage probe after 96 rows stops speculation on streams
+that do not self-synchronize (some E-M1 II, E-M5 III and high-resolution scenes)
+and the reservoir continues from the exact bit position and channel state, so
+those files stay on the fast serial path. Measured through the public decoder on
+an Apple M2 Pro (12 cores, 16 corpus files): 20 MP OM-1 Mark II 21.4 ms
+all-core versus 86.4 ms single-threaded, 50 MP 14-bit 45.6 versus 216.7 ms,
+80 MP 14-bit 70.4 versus 345.8 ms. The E-3, E-M1 II and E-M5 III files are
+faster than their single-threaded reservoir decode (for example E-M1 II 58.6
+versus 78.7 ms) rather than slower. Peak RSS is 93 MB / 183 MB / 277 MB for
+20 / 50 / 80 MP all-core, about 25 MB above the sequential path.
 
 ## Metadata (makernote)
 
