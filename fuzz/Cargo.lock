@@ -125,6 +125,7 @@ dependencies = [
  "flashraw",
  "flashraw-codecs",
  "flashraw-core",
+ "flashraw-formats",
  "libfuzzer-sys",
 ]
 

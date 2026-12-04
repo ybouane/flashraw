@@ -1,6 +1,8 @@
 # Sigma / Foveon X3F
 
-Module: `crates/flashraw-formats/src/sigma/` (`camf.rs`: calibration block); codec: `crates/flashraw-codecs/src/x3f.rs`.
+Module: `crates/flashraw-formats/src/sigma/` (`camf.rs`: calibration for the develop, `document.rs`: the whole
+CAMF block, `sensor.rs`: the native planes); codecs: `crates/flashraw-codecs/src/x3f.rs`, `split.rs` (parallel and
+multi-lane prefix decoding) and `predict.rs` (vector prefix sums).
 Sigma DNG files (fp, fp L, and DNGs written by Sigma Photo Pro) go through the DNG decoder.
 
 ## Container
@@ -28,8 +30,35 @@ Quattro files have no property list: the make is `SIGMA` and the model is derive
 
 TRUE: three independent planes (bottom, middle, top) at 16-byte aligned offsets, one shared prefix
 code whose symbol is the bit length of a JPEG-style difference; prediction per 2x2 phase (first two
-columns from two rows above, others from two columns left), seeds from the header. The planes decode
-concurrently (3 threads); each plane is a strictly sequential stream.
+columns from two rows above, others from two columns left), seeds from the header. Each plane is read to
+exactly its declared size.
+
+### Decoding
+
+A plane is one sequential prefix-coded stream, and the Quattro top layer holds up to 30 million samples.
+`split.rs` cuts every stream (64 KiB pieces) at token boundaries found without decoding what precedes them:
+the first boundary after a position lies within one longest token of it, so all those positions are
+candidates, advanced token by token until one remains (a candidate bit mask; Johnson and Jones, 2022). On the
+13 sample files all 4,862 splits converged, within a median 70 tokens (largest 328). Where a code cannot
+synchronise, the stream is cut in fewer places; damage is reported as a sequential decode reports it.
+
+The pieces of all planes share the thread pool. Each task keeps 8 interleaved lanes busy (4 in WebAssembly):
+independent bit positions, one 8-byte load and one lookup of a fused 14-bit table (code word and difference)
+per token. Measured on an Apple M1 Ultra and an AMD Ryzen 7 9700X, 8 lanes decode about 5 times more per core
+than one, and a 14-bit table is 3 times faster than a 12-bit one on the 14-bit sensors.
+
+The decoded differences are then reconstructed row by row (rows are independent once the row-start sums are
+taken from their first two differences), with NEON, SSE2/AVX2 or WASM SIMD prefix sums over the two column
+phases, straight into the interleaved frame.
+
+## Native sensor planes
+
+`FlashRaw::foveon_sensor()` (Python `foveon_sensor()`, JavaScript `foveonSensor()`, C
+`flashraw_file_foveon_sensor`) gives the three layers as stored: each at its coded size (the Quattro bottom and
+middle layers at half resolution, extra coded columns kept), unsigned sums for the TRUE codings, signed running
+sums without the offset and clamp for the Huffman codings; no autofocus repair, black or gain correction,
+replication or colour conversion. The developed frame is these planes put together (checked on the sample
+files: equal everywhere except the repaired autofocus sites of Quattro bodies).
 
 ## Output representation
 
@@ -57,9 +86,23 @@ The `SECc` block (CAMF) holds the camera calibration as a sequence of `CMb` entr
 property lists (`CMbP`, name → value strings) and matrices (`CMbM`: element type, dimensions, data).
 It is coded in one of three ways (`flashraw_codecs::x3f::CamfStream`): type 2 (SD9–SD14) XORs the
 bytes with a pseudo-random stream; type 4 (DP1–Merrill) is a TRUE-style prefix code over 12-bit
-samples (2x2-phase prediction, two samples per three bytes); type 5 (Quattro) the same code over a
-running byte sum. Blocks reach several MiB (spatial gain and defect tables), so they are decoded on
-demand: lookups stop once the entry is found or the `IncludeBlocks` list shows it is absent.
+samples (2x2-phase prediction, two samples per three bytes) with a table of `(length, code)` byte pairs;
+type 5 (Quattro) the same kind of code over a running byte sum, with 16-bit table entries (length in the low
+4 bits, code in the top bits, up to 12 bits). Blocks reach several MiB (spatial gain and defect tables), so
+for developing they are decoded on demand: lookups stop once the entry is found or the `IncludeBlocks` list
+shows it is absent. Whole type 4 and 5 blocks of 512 KiB or more are decoded with the split decoder (the
+samples' blocks in 1.5 to 5.5 ms).
+
+### The whole block
+
+`FlashRaw::camf()` returns a `CamfDocument`: the complete decompressed bytes (shared), the coding and section
+header, and every entry with its name, version and byte ranges, with typed views: text, property pairs,
+matrices (element encoding `i16`, `i32`, `u32`, `f32`, `u8` or `u16` kept as stored, up to 8 dimensions with
+their names), binary (`CMbB`) and unknown entries as bytes. Types 1 and 2 are read as signed and unsigned
+32-bit (type 2 holds values above 2^31, such as a one-hour limit in microseconds; type 1 only holds areas,
+margins and means, which have none in any sample). Opening with `CamfMode::None` reads nothing of the block;
+`Essential` (the default) only what developing needs; `Full` decodes it all alongside the native planes.
+Damage is reported in `warnings` (nothing is made up), or refused with `OpenOptions::strict_camf`.
 
 - **White-balance preset**: the `WB_DESC` property (falling back to the header's 32-byte name at
   offset 40, versions 2.1–3.x), or the CAMF `WhiteBalance` index (Quattro: 1 Auto, 2 Sunlight,
@@ -133,7 +176,6 @@ Not applied: colour-mode compensations and tone curves (renders are colorimetric
 
 All 18 corpus X3F files decode and are covered by regression hashes (`tests/regression/sigma.tsv`).
 
-Performance (16 threads, decode only, `flashraw benchmark`): Merrill 4928x3264x3 ≈ 52 ms,
-sd Quattro H ≈ 97 ms, SD9/SD10 ≈ 5–15 ms.
-TRUE planes use a fused 14-bit table (prefix code + difference bits in one probe); the Quattro top
-plane (a single sequential stream of up to 30 M samples) bounds the wall time.
+Performance (decode of the developed frame input, `flashraw benchmark`, Apple M1 Ultra; before in brackets):
+Merrill 4928x3264x3 15 ms (60), sd Quattro 16 ms (127), sd Quattro H 20 ms (115), DP1 4 ms (17), SD9/SD10
+4 ms (4).

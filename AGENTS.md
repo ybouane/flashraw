@@ -98,7 +98,8 @@ fn main() -> flashraw::Result<()> {
 Other outputs: `RawF32`, `NormalizedF32`, `LinearRgb16`, `LinearRgbF16` (`as_f16_bits()`). Other entry points:
 `decode_tile(index, opts)`, `units()`, `thumbnail()`, `decode_preview_rgb(preview)`, `supports(bytes)`,
 `capabilities()`, `exif_bytes()` (every EXIF tag, maker note included, as a standalone TIFF stream for an EXIF
-parser such as `kamadak-exif`), `xmp_bytes()`. Arbitrary ICC output profile (feature `icc`, default): `DecodeOptions::output_profile`.
+parser such as `kamadak-exif`), `xmp_bytes()`; for Sigma X3F files `foveon_sensor()` (the three layers as stored)
+and `camf()` (the whole calibration block), with `open_with_options` to choose how much of the block is read. Arbitrary ICC output profile (feature `icc`, default): `DecodeOptions::output_profile`.
 Full API: <https://docs.rs/flashraw> (after release) or `cargo doc --open -p flashraw`.
 
 ### Errors and warnings

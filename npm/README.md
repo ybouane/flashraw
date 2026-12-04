@@ -362,6 +362,18 @@ process(f.data);                                 // re-read f.data after other f
 // freed at the end of the block (or call f.free(); f.detach() copies out and frees)
 ```
 
+## Sigma X3F: native planes and CAMF
+
+```js
+const raw = await FlashRaw.open(bytes, { camf: 'full' });   // 'essential' (default), 'none' or 'full'
+const sensor = await raw.foveonSensor();    // { coding, frameWidth, frameHeight, planes: [bottom, middle, top] }
+const top = sensor.planes[2];               // { layer, width, height, stride, data: Uint16Array | Int16Array }
+const camf = await raw.camf();              // { compression, version, header, data, warnings, entries } | null
+```
+
+The planes are as stored, without repairs, offsets, gains or replication; each CAMF entry has its name, kind,
+byte ranges and typed `value`. Other formats throw from `foveonSensor()` and give `null` from `camf()`.
+
 ## Preview extraction
 
 ```js

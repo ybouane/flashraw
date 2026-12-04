@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **Sigma X3F decodes several times faster.** Every compressed plane is now cut into pieces at token boundaries
+  found without decoding what precedes them, and each core decodes 8 pieces at once; the prediction runs on the
+  pieces' rows in parallel with SIMD, straight into the frame. On an Apple M1 Ultra: sd Quattro 127 to 16 ms,
+  sd Quattro H 115 to 20 ms, DP2 Merrill 70 to 15 ms. The decoded samples are unchanged. Classic Huffman
+  rows decode 4 per task, and CAMF types 4 and 5 decode in parallel.
+- **Native Foveon sensor planes** (`FlashRaw::foveon_sensor`, Python `foveon_sensor()`, JavaScript
+  `foveonSensor()`, C `flashraw_file_foveon_sensor`): the three layers as stored, without repairs, offsets,
+  gains, replication or colour conversion.
+- **The complete CAMF block** (`FlashRaw::camf`, Python/JavaScript `camf()`, C `flashraw_file_camf`): the
+  decompressed bytes and every entry with typed values, with `OpenOptions` (`camf` none, essential or full,
+  strict) to choose how much of it is read. `FlashRaw::open_with_options` is new;
+  `flashraw_open_options` gains `camf` and `strict_camf`. CAMF matrices of type 1 are now read as signed, up to
+  8 dimensions are accepted, and entries of unknown kinds no longer end the parse.
+  ([Sigma X3F](docs/formats/sigma.md))
+
 - **DNG gain table maps** (`ProfileGainTableMap`, and `ProfileGainTableMap2` of DNG 1.7) are now applied by
   `Tone::Standard`, with the file's own tone curve when it has one: the local tone mapping of Apple ProRAW,
   Google Pixel, Samsung and other phone DNGs. `rgba8` and `rgb16` output of those files changes, often a lot

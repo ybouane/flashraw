@@ -140,6 +140,22 @@ note keeps its offset from the TIFF header, so the vendor offsets inside it stay
 the EXIF of their embedded JPEG preview as it is.
 Decoded previews do not have their orientation applied (`p.info.orientation`).
 
+## Sigma X3F: native planes and CAMF
+
+```python
+with flashraw.open("photo.X3F", camf="full") as raw:   # "essential" (default), "none" or "full"
+    sensor = raw.foveon_sensor()                       # layers as stored: bottom, middle, top
+    top = sensor.planes[2]
+    print(sensor.coding, top.width, top.height, top.array.dtype)   # uint16 or int16, no repairs or gains
+    camf = raw.camf()                                  # the whole calibration block, or None
+    m = camf["AutoWBGain"].value if "AutoWBGain" in camf else None   # CamfMatrix: element, array
+    for e in camf.entries[:3]:
+        print(e.name, e.kind, type(e.value).__name__)
+```
+
+With `camf="full"` the CAMF block is decoded alongside the planes. `strict_camf=True` refuses a damaged block
+instead of returning what parses with `camf.warnings`.
+
 ## Decoding
 
 ```python

@@ -108,7 +108,7 @@ All functions are prefixed `flashraw_`. Handles are opaque (`flashraw_file`, `fl
 
 **Opening**: `open_path(utf8_path, opts, &file)` (memory-mapped), `open_memory(data, len, opts,
 &file)` (zero-copy, caller keeps the bytes alive), `open_memory_copy(...)` (copies),
-`open_options_init()` (safety limits: `max_dimension`, `max_samples`), `file_free()`.
+`open_options_init()` (safety limits: `max_dimension`, `max_samples`; X3F `camf`, `strict_camf`), `file_free()`.
 
 **Metadata** (no pixel decoding):
 
@@ -119,6 +119,7 @@ All functions are prefixed `flashraw_`. Handles are opaque (`flashraw_file`, `fl
 | calibration | `file_cfa`, `file_black_level`, `file_white_level`, `file_white_level_max`, `file_white_balance` (as-shot), `file_white_balance_applied` (true when the camera already applied it to the samples: Sony lossless YCbCr M/S, Nikon sNEF; RGB outputs then develop with unit multipliers, and raw-output consumers must not apply it again), `file_color_matrix_count/color_matrix` (colour, forward, calibration), `file_color_source` |
 | exposure | `file_iso`, `file_exposure_time`, `file_f_number`, `file_focal_length`, `file_focal_length_35mm`, `file_exposure_bias`, `file_lens_focal_range` (each returns `false` when not recorded) |
 | previews | `file_preview_count`, `file_largest_preview`, `file_smallest_preview`, `file_preview_info`, `file_preview_bytes` (zero-copy) |
+| Sigma X3F | `file_foveon_sensor`, `foveon_sensor_plane`, `foveon_sensor_free` (the layers as stored); `file_camf`, `camf_data`, `camf_compression`, `camf_entry_count`, `camf_get_entry`, `camf_property_count`, `camf_property`, `camf_free` (the whole calibration block). C++: `file::foveon()`, `file::camf()` |
 | EXIF, XMP | `file_exif_bytes` (EXIF as a standalone TIFF stream, built on the first call), `file_xmp_bytes` (zero-copy); NULL with `FLASHRAW_ERROR_NOT_AVAILABLE` when the file has none. C++: `file::exif_bytes()`, `file::xmp_bytes()` (empty spans when absent) |
 | tiles | `file_unit_count`, `file_unit` (rectangles to pass as decode regions) |
 | everything else | `file_metadata_json()` — the escape hatch: all metadata (EXIF, GPS, DNG tags, orientation records, opcode lists, capabilities) as JSON, so new fields need no ABI change |

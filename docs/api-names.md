@@ -54,6 +54,7 @@ aarch64, SIMD128 on WebAssembly); the rest of the develop pipeline is the same c
 | Crop RGB outputs | `crop: bool` | (always cropped) | `crop=True \| "active"` (`"active"` is Python/JS only) | `crop: true \| 'active'` |
 | DNG opcodes | `apply_opcodes` | `--no-opcodes` | `apply_opcodes` | `applyOpcodes` |
 | EXIF as a standalone TIFF stream, XMP packet | `FlashRaw::exif_bytes()`, `FlashRaw::xmp_bytes()` (`Option<&[u8]>`) | `flashraw exif FILE OUT`, `flashraw xmp FILE OUT` | `raw.exif_bytes`, `raw.xmp_bytes` (`bytes` or `None`) | `await raw.exifBytes()`, `await raw.xmpBytes()` (`Uint8Array` or `null`) |
+| X3F sensor planes as stored; whole CAMF block | `FlashRaw::foveon_sensor()`, `FlashRaw::camf()`; open option `camf` | - | `raw.foveon_sensor()`, `raw.camf()`; `open(camf=)` | `await raw.foveonSensor()`, `await raw.camf()`; `open(_, { camf })` |
 | Preview fallback | `preview_fallback` | `--preview-fallback` | `preview_fallback` | `previewFallback` |
 | Cancel a decode | `cancel: Option<CancelToken>`, `Error::Cancelled` | (none) | `cancel=CancelToken()`, `CancelledError` | `signal` (an `AbortSignal`, worker pool only) |
 | Colour space | `color_space: ColorSpace` | `--color-space` | `color_space` | `colorSpace` |
