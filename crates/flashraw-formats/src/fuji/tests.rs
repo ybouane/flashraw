@@ -125,7 +125,7 @@ fn raw_size_below_22_is_rejected() {
 #[test]
 fn limits_apply_to_the_raw_size() {
     let f = raf("FinePix S5600", &[size_record(0x100, 100, 100)], &words_le(10000));
-    let opts = OpenOptions { limits: Limits::default().with_max_dimension(50) };
+    let opts = OpenOptions { limits: Limits::default().with_max_dimension(50), ..Default::default() };
     assert_eq!(open(&f, &opts).err().map(|e| e.kind()), Some("LimitExceeded"));
 }
 

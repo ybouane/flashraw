@@ -13,7 +13,16 @@
 
 #[allow(dead_code)]
 pub(crate) mod camf;
+mod document;
 mod quattro;
+
+mod sensor;
+
+pub use document::{
+    CamfDim, CamfDocument, CamfElement, CamfEntry, CamfKind, CamfMatrix, CamfMode, CamfValue, MAX_DIMENSIONS,
+    camf_document,
+};
+pub use sensor::{FoveonCoding, FoveonLayer, FoveonPlane, FoveonSamples, FoveonSensor, sensor};
 
 use crate::common::{Known, OpenOptions, SimpleDecoder, apply_db, classify_previews, db_lookup, push_jpeg};
 use flashraw_codecs::x3f::{self, TrueHeader};
@@ -427,7 +436,7 @@ pub fn open<'a>(data: &'a [u8], opts: &OpenOptions) -> Result<Box<dyn RawDecoder
     let active = info.active_area;
 
     // Calibration block.
-    let camf_section = container.calibration.iter().find(|s| s.is_complete(data));
+    let camf_section = container.calibration.iter().find(|s| s.is_complete(data) && opts.camf != CamfMode::None);
     if let Some(mut camf) = camf_section.and_then(|s| camf::Camf::from_section(s.available(data))) {
         calibrate(&mut camf, &container, &mut meta, &mut info, coding, swap_rb);
     }
@@ -651,7 +660,7 @@ impl Job<'_> {
         let (wu, hu) = (w as usize, h as usize);
         match self.coding {
             Coding::Huffman10 => {
-                ctx.profiler.time(Stage::EntropyDecode, || self.decode_huffman10(payload, ctx, img.u16_mut()))?;
+                ctx.profiler.time(Stage::EntropyDecode, || self.decode_huffman10(payload, ctx, true, img.u16_mut()))?;
                 if self.swap_rb {
                     for px in img.u16_mut().chunks_exact_mut(3) {
                         px.swap(0, 2);
@@ -673,13 +682,17 @@ impl Job<'_> {
         Ok(img)
     }
 
-    fn decode_huffman10(&self, payload: &[u8], ctx: &DecodeContext, out: &mut [u16]) -> Result<()> {
+    /// The 10-bit Huffman codings into the interleaved `out`; with `clamp` the offset and the
+    /// clamp at 0 of the frame, without it the sums as stored.
+    fn decode_huffman10(&self, payload: &[u8], ctx: &DecodeContext, clamp: bool, out: &mut [u16]) -> Result<()> {
         let (w, h) = (self.image.columns as usize, self.image.rows as usize);
         let mapping_bytes = payload.get(..2048).ok_or_else(|| Error::corrupt("X3F: truncated mapping table"))?;
         let mapping: Vec<u16> = mapping_bytes.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
         let rest = &payload[2048..];
         if self.image.row_stride != 0 {
-            return x3f::decode_simple(rest, self.image.row_stride as usize, &mapping, 10, w, h, out, ctx.parallel);
+            let stride = self.image.row_stride as usize;
+            let decode = if clamp { x3f::decode_simple } else { x3f::decode_simple_sums };
+            return decode(rest, stride, &mapping, 10, w, h, out, ctx.parallel);
         }
         let table_bytes = rest.get(..4096).ok_or_else(|| Error::corrupt("X3F: truncated code table"))?;
         let table: Vec<u32> =
@@ -693,7 +706,11 @@ impl Job<'_> {
         let offsets: Vec<u32> =
             offset_bytes.chunks_exact(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
         let code = x3f::huffman_code(&table, &mapping)?;
-        x3f::decode_huffman(&code, coded, &offsets, w, h, out, ctx.parallel)
+        if clamp {
+            x3f::decode_huffman(&code, coded, &offsets, w, h, out, ctx.parallel)
+        } else {
+            x3f::decode_huffman_sums(&code, coded, &offsets, w, h, out, ctx.parallel)
+        }
     }
 
     /// Shapes of the three planes for this header, and how they assemble.
@@ -734,86 +751,104 @@ impl Job<'_> {
         Ok((shapes, assembly))
     }
 
-    /// Decode the three planes of a difference-coded image into `out`.
-    fn decode_true(&self, payload: &[u8], quattro: bool, ctx: &DecodeContext, out: &mut [u16]) -> Result<Assembly> {
+    /// The entropy-decoded differences of the three planes of a difference-coded image, their
+    /// shapes and how they assemble.
+    fn true_planes(
+        &self,
+        payload: &[u8],
+        quattro: bool,
+        ctx: &DecodeContext,
+    ) -> Result<([x3f::PlaneDiffs; 3], [PlaneShape; 3], Assembly)> {
         let header = TrueHeader::parse(payload, quattro)?;
         let code = header.table()?;
         let body = payload.get(header.data_offset..).ok_or_else(|| Error::corrupt("X3F: header beyond the section"))?;
         let ranges = header.plane_ranges(body.len())?;
         let (shapes, assembly) = self.plane_shapes(&header, quattro, ctx)?;
 
-        let decoded = ctx.profiler.time(Stage::EntropyDecode, || {
-            par::map(vec![0usize, 1, 2], ctx.parallel, |i| -> Result<Vec<u16>> {
-                let s = shapes[i];
-                let mut plane = alloc_zeroed::<u16>(s.kept.saturating_mul(s.rows))?;
-                let (start, end) = ranges[i];
-                let coded = body.get(start..end).unwrap_or(&[]);
-                x3f::decode_true_plane(&code, coded, header.seeds[i], s.cols, s.rows, s.kept, &mut plane)?;
-                Ok(plane)
-            })
+        let sources: [x3f::TruePlane; 3] = std::array::from_fn(|i| {
+            // Exactly the plane's declared bytes (not the padding or the planes after it).
+            let (start, available) = ranges[i];
+            let end = start.saturating_add(header.plane_sizes[i] as usize).min(available);
+            x3f::TruePlane {
+                data: body.get(start..end).unwrap_or(&[]),
+                seed: header.seeds[i],
+                cols: shapes[i].cols,
+                rows: shapes[i].rows,
+            }
         });
-        let mut planes = Vec::with_capacity(3);
-        for p in decoded {
-            planes.push(p?);
-        }
+        let planes =
+            ctx.profiler.time(Stage::EntropyDecode, || x3f::decode_true_planes(&code, &sources, ctx.parallel))?;
+        let planes: [x3f::PlaneDiffs; 3] = planes.try_into().map_err(|_| Error::corrupt("X3F: planes"))?;
+        Ok((planes, shapes, assembly))
+    }
+
+    /// Decode the three planes of a difference-coded image into `out`.
+    fn decode_true(&self, payload: &[u8], quattro: bool, ctx: &DecodeContext, out: &mut [u16]) -> Result<Assembly> {
+        let (planes, shapes, assembly) = self.true_planes(payload, quattro, ctx)?;
         let (w, h) = (self.image.columns as usize, self.image.rows as usize);
-        ctx.profiler.time(Stage::Calibration, || match assembly {
-            Assembly::Dense => interleave_dense(out, w, h, &planes, &shapes, ctx.parallel),
-            Assembly::Half => interleave_half(out, w, h, &planes, &shapes, ctx.parallel),
+        // Reconstruct rows from the differences straight into the interleaved frame.
+        ctx.profiler.time(Stage::Predictor, || {
+            assemble(out, w, h, &shapes, assembly, ctx.parallel, |k, y, row| planes[k].row(y, row));
         });
         Ok(assembly)
     }
 }
 
-/// Interleave full-size planes: sample `k` of pixel `(x, y)` is plane `k` at row `y`, column `x`.
-fn interleave_dense(
+/// Put the planes into the interleaved frame, `row(k, y, out)` giving the first `out.len()`
+/// samples of row `y` of plane `k` (at most the plane's stored width).
+///
+/// `Dense`: sample `k` of pixel `(x, y)` is plane `k` at row `y`, column `x`. `Half` (Quattro):
+/// the bottom and middle layers land on the even rows and columns, the top layer on every
+/// pixel.
+fn assemble(
     out: &mut [u16],
     w: usize,
     h: usize,
-    planes: &[Vec<u16>],
     shapes: &[PlaneShape; 3],
+    assembly: Assembly,
     parallel: bool,
+    row: impl Fn(usize, usize, &mut [u16]) + Sync,
 ) {
     let stride = w * 3;
+    let half_rows = shapes[0].rows.min(h / 2);
+    let half_cols = shapes[0].kept.min(w / 2);
     par::for_each_row_chunk(&mut out[..w * h * 3], stride, 32, parallel, |first, chunk| {
-        for (i, row) in chunk.chunks_exact_mut(stride).enumerate() {
+        let mut scratch: [Vec<u16>; 3] = std::array::from_fn(|k| vec![0u16; shapes[k].kept]);
+        for (i, line) in chunk.chunks_exact_mut(stride).enumerate() {
             let y = first + i;
-            for (k, (plane, shape)) in planes.iter().zip(shapes).enumerate() {
-                if y >= shape.rows {
-                    continue;
+            match assembly {
+                Assembly::Dense => {
+                    let present: [bool; 3] = std::array::from_fn(|k| y < shapes[k].rows);
+                    for (k, s) in scratch.iter_mut().enumerate().filter(|(k, _)| present[*k]) {
+                        row(k, y, s);
+                    }
+                    let [a, b, c] = &scratch;
+                    if present == [true; 3] && a.len() >= w && b.len() >= w && c.len() >= w {
+                        x3f::interleave3(&a[..w], &b[..w], &c[..w], line);
+                    } else {
+                        for (k, s) in scratch.iter().enumerate().filter(|(k, _)| present[*k]) {
+                            for (px, &v) in line.chunks_exact_mut(3).zip(s) {
+                                px[k] = v;
+                            }
+                        }
+                    }
                 }
-                let src = &plane[y * shape.kept..(y + 1) * shape.kept];
-                for (px, &v) in row.chunks_exact_mut(3).zip(src) {
-                    px[k] = v;
-                }
-            }
-        }
-    });
-}
-
-/// Assemble the Quattro half-resolution layout: the bottom and middle layers land on the
-/// even rows and columns, the top layer at full resolution.
-fn interleave_half(out: &mut [u16], w: usize, h: usize, planes: &[Vec<u16>], shapes: &[PlaneShape; 3], parallel: bool) {
-    let stride = w * 3;
-    let (low, mid, top) = (&planes[0], &planes[1], &planes[2]);
-    let (low_shape, top_shape) = (shapes[0], shapes[2]);
-    let low_rows = low_shape.rows.min(h / 2);
-    let low_cols = low_shape.kept.min(w / 2);
-    par::for_each_row_chunk(&mut out[..w * h * 3], stride, 32, parallel, |first, chunk| {
-        for (i, row) in chunk.chunks_exact_mut(stride).enumerate() {
-            let y = first + i;
-            if y < top_shape.rows {
-                let src = &top[y * top_shape.kept..(y + 1) * top_shape.kept];
-                for (px, &v) in row.chunks_exact_mut(3).zip(src) {
-                    px[2] = v;
-                }
-            }
-            if y % 2 == 0 && y / 2 < low_rows {
-                let base = (y / 2) * low_shape.kept;
-                let (lo, mi) = (&low[base..base + low_cols], &mid[base..base + low_cols]);
-                for ((px, &a), &b) in row.chunks_exact_mut(6).zip(lo).zip(mi) {
-                    px[0] = a;
-                    px[1] = b;
+                Assembly::Half => {
+                    if y < shapes[2].rows {
+                        row(2, y, &mut scratch[2]);
+                        for (px, &v) in line.chunks_exact_mut(3).zip(&scratch[2]) {
+                            px[2] = v;
+                        }
+                    }
+                    if y % 2 == 0 && y / 2 < half_rows {
+                        let [a, b, _] = &mut scratch;
+                        row(0, y / 2, &mut a[..half_cols]);
+                        row(1, y / 2, &mut b[..half_cols]);
+                        for ((px, &lo), &mid) in line.chunks_exact_mut(6).zip(&a[..half_cols]).zip(&b[..half_cols]) {
+                            px[0] = lo;
+                            px[1] = mid;
+                        }
+                    }
                 }
             }
         }
@@ -1327,13 +1362,20 @@ mod tests {
         let planes = vec![plane(24, 100), plane(24, 200), plane(24, 300)];
         let shapes = [shape(6, 4, 6); 3];
         let mut out = vec![0u16; 72];
-        interleave_dense(&mut out, w, h, &planes, &shapes, false);
+        let copy = |planes: &[Vec<u16>], shapes: [PlaneShape; 3]| {
+            let planes = planes.to_vec();
+            move |k: usize, y: usize, row: &mut [u16]| {
+                let at = y * shapes[k].kept;
+                row.copy_from_slice(&planes[k][at..at + row.len()]);
+            }
+        };
+        assemble(&mut out, w, h, &shapes, Assembly::Dense, false, copy(&planes, shapes));
         assert_eq!(&out[(2 * 6 + 3) * 3..][..3], &[115, 215, 315]);
         // Half: planes 0 and 1 are 3x2, the top plane is 8 columns wide of which 6 are used.
         let planes = vec![plane(6, 100), plane(6, 200), plane(32, 300)];
         let shapes = [shape(3, 2, 3), shape(3, 2, 3), shape(8, 4, 8)];
         let mut out = vec![0u16; 72];
-        interleave_half(&mut out, w, h, &planes, &shapes, true);
+        assemble(&mut out, w, h, &shapes, Assembly::Half, true, copy(&planes, shapes));
         for y in 0..4 {
             for x in 0..6 {
                 let px = &out[(y * 6 + x) * 3..][..3];

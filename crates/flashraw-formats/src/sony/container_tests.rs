@@ -157,12 +157,12 @@ fn unsupported_and_invalid_combinations() {
 #[test]
 fn limits_apply_to_the_buffer() {
     let file = Raw::new("ZZ-TEST", 4000, 4, 32767, 12, 16000).file();
-    let tight = OpenOptions { limits: Limits::default().with_max_dimension(3000) };
+    let tight = OpenOptions { limits: Limits::default().with_max_dimension(3000), ..Default::default() };
     assert_eq!(crate::open(&file, &tight).err().map(|e| e.kind()), Some("LimitExceeded"));
     // Four samples per pixel count for the composite.
     let mut arq = Raw::new("ZZ-TEST", 4000, 4, 1, 16, 8 * 16000);
     arq.samples = 4;
-    let few = OpenOptions { limits: Limits::default().with_max_samples(40_000) };
+    let few = OpenOptions { limits: Limits::default().with_max_samples(40_000), ..Default::default() };
     assert_eq!(crate::open(&arq.file(), &few).err().map(|e| e.kind()), Some("LimitExceeded"));
 }
 

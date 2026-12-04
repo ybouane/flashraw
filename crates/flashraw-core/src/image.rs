@@ -113,6 +113,8 @@ pub mod zeroable {
     unsafe impl Zeroable for u8 {}
     // SAFETY: `u16` is a primitive numeric type, not zero-sized; all-zero bytes are a valid value.
     unsafe impl Zeroable for u16 {}
+    // SAFETY: `i16` is a primitive numeric type, not zero-sized; all-zero bytes are a valid value.
+    unsafe impl Zeroable for i16 {}
     // SAFETY: `u32` is a primitive numeric type, not zero-sized; all-zero bytes are a valid value.
     unsafe impl Zeroable for u32 {}
     // SAFETY: `i32` is a primitive numeric type, not zero-sized; all-zero bytes are a valid value.

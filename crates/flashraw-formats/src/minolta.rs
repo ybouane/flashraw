@@ -642,7 +642,7 @@ mod tests {
         let file = mrw_file(order, &[prd_block(order, (8, 6), STORAGE_PACKED, (0, 0), 1)], &[0; 72]);
         assert_eq!(open(&file, &OpenOptions::default()).unwrap().frame_info().bits_per_sample, 12);
         let too_big = prd_block(order, (65535, 65535), STORAGE_PACKED, (12, 12), 1);
-        let limits = OpenOptions { limits: Limits::default().with_max_samples(1000) };
+        let limits = OpenOptions { limits: Limits::default().with_max_samples(1000), ..Default::default() };
         assert_eq!(open(&mrw_file(order, &[too_big], &[]), &limits).err().map(|e| e.kind()), Some("LimitExceeded"));
         // A plain TIFF is not an MRW structure, and the offset of a structure may follow other data.
         assert!(matches!(parse_blocks(b"II*\0\x08\0\0\0\0\0\0\0", 0), Err(Error::UnsupportedFormat(_))));

@@ -8,8 +8,31 @@ use flashraw_core::*;
 
 /// Options for opening a file.
 #[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
 pub struct OpenOptions {
     pub limits: Limits,
+    /// X3F only: how much of the CAMF calibration block to read.
+    pub camf: crate::sigma::CamfMode,
+    /// X3F only: with [`crate::sigma::CamfMode::Full`], and for the CAMF document asked of an
+    /// opened file, fail on a damaged block instead of keeping what parses with warnings.
+    pub strict_camf: bool,
+}
+
+impl OpenOptions {
+    pub fn with_limits(mut self, limits: Limits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    pub fn with_camf(mut self, camf: crate::sigma::CamfMode) -> Self {
+        self.camf = camf;
+        self
+    }
+
+    pub fn with_strict_camf(mut self, strict: bool) -> Self {
+        self.strict_camf = strict;
+        self
+    }
 }
 
 /// Look up the camera database for the file's make/model and decoder mode, and fill

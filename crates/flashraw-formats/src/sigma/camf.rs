@@ -6,8 +6,8 @@
 //! relative to the entry start, names NUL-terminated).
 //! - property list value: count, offset of the string area, then `count` pairs of
 //!   (name, value) string offsets relative to that area;
-//! - matrix value: element type (0 i16, 1/2 u32, 3 f32, 5 u8, 6 u16), number of
-//!   dimensions, data offset, then per dimension (size, name offset, index).
+//! - matrix value: element type (0 i16, 1 i32, 2 u32, 3 f32, 5 u8, 6 u16), number of
+//!   dimensions (at most 8), data offset, then per dimension (size, name offset, index).
 //!
 //! ## Colour calibration
 //! The as-shot white balance names one preset (`Auto`, `Sunlight`, ...) whose
@@ -21,6 +21,7 @@
 //!   `WhiteBalanceCorrections` an XYZ correction applied after it; the neutral is the
 //!   `<preset>RGBNeutral` vector when present, otherwise the camera response to D65.
 
+use super::document::matrix_in;
 use flashraw_codecs::x3f::CamfStream;
 use flashraw_core::{ColorMatrix, Illuminant, Rect};
 
@@ -110,13 +111,15 @@ impl<'a> Camf<'a> {
             if !self.ensure(p.checked_add(20)?) {
                 return None;
             }
+            // Entries of every kind are walked over (only text, property lists and matrices
+            // are looked up).
             let h = &self.bytes()[p..p + 20];
-            if &h[..3] != b"CMb" || !matches!(h[3], b'T' | b'P' | b'M') {
+            if &h[..2] != b"CM" {
                 return None;
             }
-            let kind = h[3];
+            let kind = if &h[..3] == b"CMb" { h[3] } else { 0 };
             let (size, no, vo) = (le32(h, 8)? as usize, le32(h, 12)? as usize, le32(h, 16)? as usize);
-            let end = p.checked_add(size).filter(|_| size >= 20 && vo < size)?;
+            let end = p.checked_add(size).filter(|_| size >= 20 && vo <= size)?;
             if !self.ensure(end) {
                 return None;
             }
@@ -196,35 +199,8 @@ impl<'a> Camf<'a> {
     /// Matrix `name` (at most 2^20 elements).
     pub(crate) fn matrix(&mut self, name: &str) -> Option<Matrix> {
         let (e, v) = self.entry(b'M', name)?;
-        let (typ, ndim, off) = (le32(e, v)?, le32(e, v + 4)? as usize, le32(e, v + 8)? as usize);
-        if ndim == 0 || ndim > 4 {
-            return None;
-        }
-        let mut dims = Vec::with_capacity(ndim);
-        let mut n = 1usize;
-        for i in 0..ndim {
-            let d = le32(e, v + 12 + 12 * i)?;
-            n = n.checked_mul(d as usize).filter(|&n| n <= 1 << 20)?;
-            dims.push(d);
-        }
-        let size = match typ {
-            0 | 6 => 2,
-            1..=3 => 4,
-            5 => 1,
-            _ => return None,
-        };
-        let raw = e.get(off..off.checked_add(n.checked_mul(size)?)?)?;
-        let values = raw
-            .chunks_exact(size)
-            .map(|c| match typ {
-                0 => i16::from_le_bytes([c[0], c[1]]) as f64,
-                6 => u16::from_le_bytes([c[0], c[1]]) as f64,
-                1 | 2 => u32::from_le_bytes([c[0], c[1], c[2], c[3]]) as f64,
-                3 => f32::from_le_bytes([c[0], c[1], c[2], c[3]]) as f64,
-                _ => c[0] as f64,
-            })
-            .collect();
-        Some(Matrix { dims, values })
+        let m = matrix_in(e, v)?.ok()?;
+        (m.len() <= 1 << 20).then(|| Matrix { dims: m.shape(), values: m.to_f64() })
     }
 
     /// Matrix `name` when it holds exactly `n` finite values.

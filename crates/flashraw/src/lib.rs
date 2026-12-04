@@ -146,6 +146,17 @@ pub use options::{
 };
 pub use source::Source;
 
+pub use flashraw_formats::OpenOptions;
+
+/// Sigma X3F (Foveon) specifics: the sensor planes as stored ([`FlashRaw::foveon_sensor`])
+/// and the CAMF calibration block ([`FlashRaw::camf`]).
+pub mod x3f {
+    pub use flashraw_formats::sigma::{
+        CamfDim, CamfDocument, CamfElement, CamfEntry, CamfKind, CamfMatrix, CamfMode, CamfValue, FoveonCoding,
+        FoveonLayer, FoveonPlane, FoveonSamples, FoveonSensor, MAX_DIMENSIONS, camf_document, sensor,
+    };
+}
+
 /// Low-level access for advanced users and tooling: the internal crates. Not covered
 /// by semver guarantees; may change in any release.
 #[doc(hidden)]
@@ -188,6 +199,10 @@ pub struct FlashRaw<'a> {
     limits: Limits,
     /// [`FlashRaw::exif_bytes`], built on first use.
     exif: std::sync::OnceLock<Option<Vec<u8>>>,
+    /// How the file was opened.
+    options: OpenOptions,
+    /// [`FlashRaw::camf`], decoded once.
+    camf: std::sync::OnceLock<Option<std::sync::Arc<x3f::CamfDocument>>>,
 }
 
 impl std::fmt::Debug for FlashRaw<'_> {
@@ -204,6 +219,15 @@ impl<'a> FlashRaw<'a> {
 
     /// Open with explicit safety limits.
     pub fn open_with(source: impl Into<Source<'a>>, limits: Limits) -> Result<Self> {
+        Self::open_with_options(source, OpenOptions::default().with_limits(limits))
+    }
+
+    /// Open with [`OpenOptions`]: limits and, for Sigma X3F files, how much of the CAMF
+    /// calibration block to read. Opening reads what the develop needs of it (nothing with
+    /// [`x3f::CamfMode::None`]); the whole block is decoded by [`FlashRaw::camf`], or with
+    /// [`x3f::CamfMode::Full`] alongside the sensor planes by [`FlashRaw::foveon_sensor`].
+    pub fn open_with_options(source: impl Into<Source<'a>>, options: OpenOptions) -> Result<Self> {
+        let limits = options.limits;
         let source = source.into();
         let t0 = flashraw_core::profile::now_ms();
         let bytes: &[u8] = source.bytes();
@@ -214,9 +238,55 @@ impl<'a> FlashRaw<'a> {
         // it so the decoder is dropped first, and no `&mut` access to `source` is ever
         // exposed. Extending the slice lifetime to 'a is therefore sound.
         let bytes: &'a [u8] = unsafe { std::slice::from_raw_parts(bytes.as_ptr(), bytes.len()) };
-        let decoder = flashraw_formats::open(bytes, &flashraw_formats::OpenOptions { limits })?;
+        let decoder = flashraw_formats::open(bytes, &options)?;
         let parse_ms = flashraw_core::profile::now_ms() - t0;
-        Ok(FlashRaw { decoder, source, parse_ms, limits, exif: std::sync::OnceLock::new() })
+        Ok(FlashRaw {
+            decoder,
+            source,
+            parse_ms,
+            limits,
+            options,
+            exif: std::sync::OnceLock::new(),
+            camf: std::sync::OnceLock::new(),
+        })
+    }
+
+    /// The sensor planes of a Sigma X3F file as stored: three layers at their own
+    /// resolutions and sample types, without the autofocus repair, offsets, gains,
+    /// replication or colour conversion of [`FlashRaw::decode`]. Lowest memory and fastest for
+    /// applications with their own Foveon processing. With [`x3f::CamfMode::Full`] the whole
+    /// CAMF block is decoded at the same time (then returned by [`FlashRaw::camf`]).
+    ///
+    /// # Errors
+    /// [`Error::UnsupportedFormat`] for other formats.
+    pub fn foveon_sensor(&self) -> Result<x3f::FoveonSensor> {
+        let sensor = || x3f::sensor(self.bytes(), &self.limits, true);
+        if self.options.camf != x3f::CamfMode::Full || self.camf.get().is_some() {
+            return sensor();
+        }
+        #[cfg(feature = "rayon")]
+        let (planes, camf) = rayon::join(sensor, || self.camf());
+        #[cfg(not(feature = "rayon"))]
+        let (planes, camf) = (sensor(), self.camf());
+        camf?;
+        planes
+    }
+
+    /// The complete CAMF calibration block of a Sigma X3F file: every entry with its typed
+    /// value, over one shared buffer. Decoded once, on the first call (or by
+    /// [`FlashRaw::foveon_sensor`] with [`x3f::CamfMode::Full`]). `Ok(None)` for other formats, for files without the block and
+    /// for a file opened with [`x3f::CamfMode::None`]. A damaged block gives what parses, with
+    /// [`x3f::CamfDocument::warnings`], or an error when the file was opened with
+    /// [`OpenOptions::strict_camf`].
+    pub fn camf(&self) -> Result<Option<std::sync::Arc<x3f::CamfDocument>>> {
+        if self.format() != RawFormat::X3f || self.options.camf == x3f::CamfMode::None {
+            return Ok(None);
+        }
+        if let Some(c) = self.camf.get() {
+            return Ok(c.clone());
+        }
+        let c = x3f::camf_document(self.bytes(), self.options.strict_camf)?.map(std::sync::Arc::new);
+        Ok(self.camf.get_or_init(|| c).clone())
     }
 
     /// Normalised metadata (no pixel decoding involved).
