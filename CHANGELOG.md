@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Fixed: the GPU backend left out the per-camera brightness offset of 0.5.3** for formats other than DNG: `rgba8`
+  and `rgb16` decodes of NEF, CR3, ARW and the other formats on the GPU (`Backend::Gpu`, or `Backend::Auto` when it
+  picked the GPU) were rendered as if the offset were 0, unlike the CPU. They now take `FlashRaw::tone_exposure()`
+  like the CPU.
+
 ## 0.5.3 (2026-11-26)
 
 - **The standard tone now applies a brightness offset per camera model to every format**, not only to DNG files:

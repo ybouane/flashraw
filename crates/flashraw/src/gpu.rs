@@ -446,9 +446,8 @@ async fn run(
                 levels: levels.map(|l| [l.scale, l.offset]),
                 tone: (opts.tone == crate::Tone::Standard && matches!(base, OutputFormat::Rgba8 | OutputFormat::Rgb16))
                     .then(|| {
-                        let ev = raw.metadata().dng.as_ref().and_then(|d| d.baseline_exposure).unwrap_or(0.0);
                         let setup = output.as_ref().expect("RGB output resolved");
-                        crate::tone::ToneMap::new(ev, &setup.matrix_from_srgb()).gpu()
+                        crate::tone::ToneMap::new(raw.tone_exposure(), &setup.matrix_from_srgb()).gpu()
                     }),
                 curve: match &params.curve {
                     crate::OutputCurve::Shared(t) => Some(flashraw_gpu::GpuCurve { lut8: &t.lut8, lut16: &t.lut16 }),

@@ -255,3 +255,55 @@ fn gpu_noise_reduction_end_to_end() {
     let direct = raw.decode(nr(Backend::Gpu, OutputFormat::Rgba8)).unwrap();
     assert_eq!(resident.download().unwrap().as_u8(), direct.as_u8());
 }
+
+/// The standard tone on the GPU takes the same brightness offset as on the CPU for formats other
+/// than DNG (the camera database's, `FlashRaw::tone_exposure`). Runs on up to three such files of
+/// the corpus (`$FLASHRAW_CORPUS` or `<workspace>/corpus`); skipped without a GPU or the corpus.
+#[test]
+fn gpu_tone_takes_the_camera_database_offset() {
+    if !flashraw::gpu_available() {
+        eprintln!("skipped: no GPU adapter");
+        return;
+    }
+    let root = std::env::var_os("FLASHRAW_CORPUS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus"));
+    let mut stack = vec![root];
+    let mut files = Vec::new();
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        let mut entries: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
+        entries.sort();
+        for p in entries {
+            if p.is_dir() {
+                stack.push(p);
+            } else if !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("dng")) {
+                files.push(p);
+            }
+        }
+    }
+    let mut checked = 0;
+    for path in files {
+        let Ok(raw) = FlashRaw::open_path(&path) else { continue };
+        let ev = raw.tone_exposure();
+        if ev.abs() < 0.2 || raw.metadata().dng.is_some() {
+            continue;
+        }
+        let o = DecodeOptions { demosaic: Demosaic::HalfSize, ..opts(Backend::Cpu, OutputFormat::Rgb16) };
+        let Ok(cpu) = raw.decode(o.clone()) else { continue };
+        let gpu = raw.decode(DecodeOptions { backend: Backend::Gpu, ..o }).unwrap();
+        let (a, b) = (cpu.as_u16().unwrap(), gpu.as_u16().unwrap());
+        assert_eq!(a.len(), b.len());
+        let mean = a.iter().zip(b).map(|(x, y)| x.abs_diff(*y) as f64).sum::<f64>() / a.len() as f64;
+        eprintln!("  {} (offset {ev:+.2}): mean |Δ| {mean:.2} codes", path.display());
+        // Rounding is about a code; an offset of 0.2 stops left out moves the mid-tones by thousands.
+        assert!(mean <= 16.0, "{}: mean {mean}", path.display());
+        checked += 1;
+        if checked == 3 {
+            break;
+        }
+    }
+    if checked == 0 {
+        eprintln!("skipped: no corpus file with a database offset");
+    }
+}
