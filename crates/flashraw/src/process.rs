@@ -656,11 +656,27 @@ pub(crate) fn auto_white_balance(
     Some([wb[0], 1.0, wb[2], start[3]])
 }
 
-/// White balance, clip at sensor saturation, camera → linear sRGB, levels.
+/// White balance, clip at sensor saturation, camera → linear sRGB, levels. `rgb` is the pixel
+/// as measured, before white balance.
 #[inline(always)]
 pub(crate) fn finish_rgb(
     rgb: [f32; 3],
     wb: &[f32; 4],
+    m: &[[f32; 3]; 3],
+    levels: Option<Levels>,
+    highlights: Highlights,
+    recon: &ReconModel,
+) -> [f32; 3] {
+    finish_pixel([rgb[0] * wb[0], rgb[1] * wb[1], rgb[2] * wb[2]], rgb, m, levels, highlights, recon)
+}
+
+/// [`finish_rgb`] of a pixel given both white balanced (`balanced`) and as measured before it
+/// (`measured`, which only the highlight modes read: sensor saturation shows there, not in the
+/// balanced values).
+#[inline(always)]
+fn finish_pixel(
+    balanced: [f32; 3],
+    measured: [f32; 3],
     m: &[[f32; 3]; 3],
     levels: Option<Levels>,
     highlights: Highlights,
@@ -671,25 +687,25 @@ pub(crate) fn finish_rgb(
         // Scale the balanced pixel down together when a channel exceeds the white level, so the
         // ratios between the channels (the colour) survive; below it nothing changes. Clipped
         // channels are first replaced by the model's prediction (`Reconstruct`).
-        let mut u = [(rgb[0] * wb[0]).max(0.0), (rgb[1] * wb[1]).max(0.0), (rgb[2] * wb[2]).max(0.0)];
+        let mut u = balanced.map(|v| v.max(0.0));
         if highlights == Highlights::Reconstruct {
-            recon.apply(&mut u, rgb.map(|v| v >= CLIP_LEVEL));
+            recon.apply(&mut u, measured.map(|v| v >= CLIP_LEVEL));
         }
         let k = 1.0 / u[0].max(u[1]).max(u[2]).max(1.0);
         (r, g, b) = (u[0] * k, u[1] * k, u[2] * k);
     } else {
-        r = (rgb[0] * wb[0]).clamp(0.0, 1.0);
-        g = (rgb[1] * wb[1]).clamp(0.0, 1.0);
-        b = (rgb[2] * wb[2]).clamp(0.0, 1.0);
+        r = balanced[0].clamp(0.0, 1.0);
+        g = balanced[1].clamp(0.0, 1.0);
+        b = balanced[2].clamp(0.0, 1.0);
     }
     if highlights != Highlights::Clip {
         // The brightest channel (as measured, before white balance) tells how close the pixel
         // is to clipping: fade the others up to the brightest balanced one.
         // `Reconstruct` fades only pixels that are near saturation in every channel.
         let s = if highlights == Highlights::Reconstruct {
-            rgb[0].min(rgb[1]).min(rgb[2])
+            measured[0].min(measured[1]).min(measured[2])
         } else {
-            rgb[0].max(rgb[1]).max(rgb[2])
+            measured[0].max(measured[1]).max(measured[2])
         };
         if s > NEUTRAL_START {
             let x = ((s - NEUTRAL_START) / (1.0 - NEUTRAL_START)).min(1.0);
@@ -713,13 +729,14 @@ pub(crate) fn finish_rgb(
     o
 }
 
-/// [`finish_rgb`] of `src` (each pixel scaled by `k` first, unit white balance) into `dst`.
+/// [`finish_pixel`] of `src` into `dst`, for demosaics that work on a white balanced mosaic:
+/// `src` times `k` is the balanced pixel, `src` times `measured` the pixel as measured.
 /// Compiled a second time for AVX2 on x86-64 (no FMA: the same operations in the same order, so
 /// the same result).
 fn finish_run(
     src: &[[f32; 3]],
     dst: &mut [[f32; 3]],
-    k: [f32; 3],
+    (k, measured): ([f32; 3], [f32; 3]),
     m: &[[f32; 3]; 3],
     levels: Option<Levels>,
     highlights: Highlights,
@@ -728,9 +745,9 @@ fn finish_run(
     #[cfg(all(feature = "simd", target_arch = "x86_64"))]
     if std::arch::is_x86_feature_detected!("avx2") {
         // SAFETY: the CPU supports AVX2 (checked above).
-        return unsafe { finish_run_avx2(src, dst, k, m, levels, highlights, recon) };
+        return unsafe { finish_run_avx2(src, dst, (k, measured), m, levels, highlights, recon) };
     }
-    finish_run_impl(src, dst, k, m, levels, highlights, recon)
+    finish_run_impl(src, dst, (k, measured), m, levels, highlights, recon)
 }
 
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
@@ -738,20 +755,20 @@ fn finish_run(
 unsafe fn finish_run_avx2(
     src: &[[f32; 3]],
     dst: &mut [[f32; 3]],
-    k: [f32; 3],
+    scales: ([f32; 3], [f32; 3]),
     m: &[[f32; 3]; 3],
     levels: Option<Levels>,
     highlights: Highlights,
     recon: &ReconModel,
 ) {
-    finish_run_impl(src, dst, k, m, levels, highlights, recon)
+    finish_run_impl(src, dst, scales, m, levels, highlights, recon)
 }
 
 #[inline(always)]
 fn finish_run_impl(
     src: &[[f32; 3]],
     dst: &mut [[f32; 3]],
-    k: [f32; 3],
+    (k, measured): ([f32; 3], [f32; 3]),
     m: &[[f32; 3]; 3],
     levels: Option<Levels>,
     highlights: Highlights,
@@ -762,12 +779,15 @@ fn finish_run_impl(
     macro_rules! run {
         ($h:expr, $l:expr) => {
             for (d, s) in dst.iter_mut().zip(src) {
-                *d = finish_rgb([s[0] * k[0], s[1] * k[1], s[2] * k[2]], &[1.0; 4], m, $l, $h, recon);
+                let balanced = [s[0] * k[0], s[1] * k[1], s[2] * k[2]];
+                let seen = [s[0] * measured[0], s[1] * measured[1], s[2] * measured[2]];
+                *d = finish_pixel(balanced, seen, m, $l, $h, recon);
             }
         };
     }
     match (highlights, levels) {
         (Highlights::Clip, None) => run!(Highlights::Clip, None),
+        (Highlights::Neutral, None) => run!(Highlights::Neutral, None),
         _ => run!(highlights, levels),
     }
 }
@@ -1214,10 +1234,12 @@ impl Kernel<'_> {
             };
             // Back to this kernel's balance (1 unless it develops unbalanced camera RGB).
             let k = [0, 1, 2].map(|c| self.wb[c] / self.dm_wb[c]);
+            // And back to the values as measured, for the highlight modes.
+            let measured = [0, 1, 2].map(|c| 1.0 / self.dm_wb[c]);
             let mut fin: Vec<[f32; 3]> = Vec::new();
             let mut emit = |c0: usize, cw: usize, px: &[[f32; 3]]| {
                 fin.resize(px.len(), [0.0; 3]);
-                finish_run(px, &mut fin, k, &self.m, self.levels, self.highlights, &self.recon);
+                finish_run(px, &mut fin, (k, measured), &self.m, self.levels, self.highlights, &self.recon);
                 for (n, r) in fin.chunks_exact(cw).enumerate() {
                     sink(lo - first + n, ia + c0, r);
                 }
