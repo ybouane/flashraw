@@ -2,36 +2,26 @@
 //! sensor buffer, a damaged stream fails the decode (no partial image) while the file still
 //! opens, and the corpus files report the metadata the container supplies.
 //!
-//! The corpus is optional (`FLASHRAW_CORPUS`); without it the corpus tests print a note and pass.
+//! The corpus is optional (`FLASHRAW_CORPUS`); absent files are reported as missing.
 
+#[path = "common/fixtures.rs"]
+mod fixtures;
+
+use fixtures::Fixtures;
 use flashraw::{CorruptionPolicy, DecodeOptions, Error, FlashRaw, OutputFormat};
 use std::path::{Path, PathBuf};
 
-fn corpus() -> Option<PathBuf> {
-    let p = std::env::var("FLASHRAW_CORPUS")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus"));
-    p.exists().then_some(p)
-}
-
 /// The corpus files listed as High Efficiency in the regression table.
-fn he_files(corpus: &Path) -> Vec<PathBuf> {
+fn he_files(fx: &mut Fixtures) -> Vec<PathBuf> {
     let tsv = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/regression/nikon.tsv");
     let text = std::fs::read_to_string(tsv).unwrap();
-    text.lines()
-        .filter(|l| l.ends_with("\tnikon-he"))
-        .map(|l| corpus.join(l.split('\t').next().unwrap()))
-        .filter(|p| p.exists())
-        .collect()
+    text.lines().filter(|l| l.ends_with("\tnikon-he")).filter_map(|l| fx.get(l.split('\t').next().unwrap())).collect()
 }
 
 #[test]
 fn one_thread_and_many_give_the_same_buffer() {
-    let Some(corpus) = corpus() else {
-        eprintln!("corpus not present; skipping");
-        return;
-    };
-    let files = he_files(&corpus);
+    let mut fx = Fixtures::new("nikon_he threads");
+    let files = he_files(&mut fx);
     for path in files.iter().step_by(3) {
         let raw = FlashRaw::open_path(path).unwrap();
         let one = raw.decode(DecodeOptions { threads: Some(1), ..DecodeOptions::new(OutputFormat::RawU16) }).unwrap();
@@ -46,8 +36,8 @@ fn one_thread_and_many_give_the_same_buffer() {
 
 #[test]
 fn metadata_of_the_container() {
-    let Some(corpus) = corpus() else { return };
-    for path in he_files(&corpus) {
+    let mut fx = Fixtures::new("nikon_he metadata");
+    for path in he_files(&mut fx) {
         let raw = FlashRaw::open_path(&path).unwrap();
         let info = raw.frame_info();
         let f = path.display();
@@ -66,9 +56,9 @@ fn metadata_of_the_container() {
 /// its previews and metadata stay available.
 #[test]
 fn damaged_streams_fail_the_decode_but_not_the_open() {
-    let Some(corpus) = corpus() else { return };
-    let path = corpus.join("NIKON CORPORATION/NIKON Z5_2/High_Efficiency_DX.NEF");
-    let Ok(data) = std::fs::read(&path) else { return };
+    let mut fx = Fixtures::new("nikon_he damaged");
+    let Some(path) = fx.get("NIKON CORPORATION/NIKON Z5_2/High_Efficiency_DX.NEF") else { return };
+    let data = std::fs::read(&path).unwrap();
     let strip = FlashRaw::open(&data[..]).unwrap().units().first().map(|u| u.offset as usize).unwrap();
     let mut cases: Vec<(&str, Vec<u8>)> = Vec::new();
     // Truncated in the middle of the codestream.

@@ -1,6 +1,10 @@
 //! Tests of the C ABI through the exported `extern "C"` functions, used exactly as C code
 //! would: raw pointers, out-parameters, status codes and the thread-local last error.
 
+#[path = "../../flashraw/tests/common/fixtures.rs"]
+mod fixtures;
+
+use fixtures::Fixtures;
 use flashraw_capi::*;
 use std::ffi::{CStr, CString, c_char};
 use std::path::PathBuf;
@@ -751,19 +755,13 @@ fn malformed_inputs_never_crash() {
 /// file and the frame, and keep the as-shot multipliers (skipped without `FLASHRAW_CORPUS`).
 #[test]
 fn camera_applied_white_balance() {
-    let Some(root) = std::env::var_os("FLASHRAW_CORPUS").map(PathBuf::from).filter(|p| p.is_dir()) else {
-        eprintln!("FLASHRAW_CORPUS not set: skipping");
-        return;
-    };
+    let mut fx = Fixtures::new("capi white balance");
     for (rel, applied) in [
         ("Sony/ILCE-7RM5/7RM5-LosslessCompressedMedium.ARW", true),
         ("Nikon/D810/DSC_1888.NEF", true),
         ("Nikon/D810/DSC_1887.NEF", false),
     ] {
-        let p = root.join(rel);
-        if !p.exists() {
-            continue;
-        }
+        let Some(p) = fx.get(rel) else { continue };
         let f = open_path(&p);
         // SAFETY: live handles, freed below.
         unsafe {
@@ -789,12 +787,9 @@ fn camera_applied_white_balance() {
 /// the Rust API (skipped without `FLASHRAW_CORPUS`).
 #[test]
 fn corpus_sample_matches_rust_api() {
-    let Some(root) = std::env::var_os("FLASHRAW_CORPUS").map(PathBuf::from).filter(|p| p.is_dir()) else {
-        eprintln!("FLASHRAW_CORPUS not set: skipping");
-        return;
-    };
+    let mut fx = Fixtures::new("capi against rust");
     let mut files = Vec::new();
-    let mut stack = vec![root];
+    let mut stack = vec![fx.root().to_path_buf()];
     while let Some(d) = stack.pop() {
         for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
             let p = e.path();
@@ -806,6 +801,7 @@ fn corpus_sample_matches_rust_api() {
         }
     }
     files.sort();
+    fx.scanned("any corpus file (C API)", files.len());
     let step = (files.len() / 40).max(1);
     for p in files.iter().step_by(step) {
         let Ok(rust) = flashraw::FlashRaw::open_path(p) else { continue };

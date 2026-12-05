@@ -5,6 +5,10 @@
 
 #![cfg(unix)]
 
+#[path = "../../flashraw/tests/common/fixtures.rs"]
+mod fixtures;
+
+use fixtures::Fixtures;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -167,10 +171,12 @@ fn cpp_client_class_interface() {
 /// wherever FlashRaw decodes the file, and the raw data must be FlashRaw's.
 #[test]
 fn c_client_on_corpus_sample() {
-    let Some(corpus) = std::env::var_os("FLASHRAW_CORPUS").map(PathBuf::from).filter(|p| p.is_dir()) else {
-        eprintln!("FLASHRAW_CORPUS not set: skipping");
+    let mut fx = Fixtures::new("libraw-compat C client");
+    let corpus = fx.root().to_path_buf();
+    fx.scanned("any corpus file (C client)", usize::from(corpus.is_dir()));
+    if !corpus.is_dir() {
         return;
-    };
+    }
     let dir = out_dir("corpus");
     let Some(exe) = build_c_client(&dir) else { return };
     let mut files = vec![];

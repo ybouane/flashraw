@@ -2,6 +2,10 @@
 //! developed frame. Runs on every X3F file under the corpus (`$FLASHRAW_CORPUS` or
 //! `<repo>/corpus`); skipped without one.
 
+#[path = "common/fixtures.rs"]
+mod fixtures;
+
+use fixtures::Fixtures;
 use flashraw::x3f::{CamfMode, CamfValue, FoveonCoding, FoveonSamples};
 use flashraw::{DecodeOptions, FlashRaw, OpenOptions, OutputFormat, RawFormat};
 use std::path::PathBuf;
@@ -28,11 +32,9 @@ fn x3f_files() -> Vec<PathBuf> {
 
 #[test]
 fn native_planes_are_what_the_frame_is_made_of() {
+    let mut fx = Fixtures::new("foveon");
     let files = x3f_files();
-    if files.is_empty() {
-        eprintln!("no X3F files in the corpus; skipping");
-        return;
-    }
+    fx.scanned("X3F files", files.len());
     for path in files {
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
         let raw = FlashRaw::open_path(&path).unwrap();

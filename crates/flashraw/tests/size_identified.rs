@@ -3,24 +3,19 @@
 //!
 //! Runs on corpus files (`$FLASHRAW_CORPUS` or `<repo>/corpus`); skipped when absent.
 
-use flashraw::{CfaPattern, DecodeOptions, FlashRaw, OutputFormat, SensorLayout};
-use std::path::PathBuf;
+#[path = "common/fixtures.rs"]
+mod fixtures;
 
-fn corpus() -> PathBuf {
-    std::env::var_os("FLASHRAW_CORPUS")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus"))
-}
+use fixtures::Fixtures;
+use flashraw::{CfaPattern, DecodeOptions, FlashRaw, OutputFormat, SensorLayout};
 
 /// SJCam 5000X Elite dumps have the size of the Kodak "12MP" YCbCr dump (18,000,000 bytes)
 /// but hold 12-bit packed RGGB rows.
 #[test]
 fn sjcam_5000x_is_packed_bayer() {
-    let dir = corpus().join("SJCam/5000X Elite");
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        eprintln!("SJCam 5000X: corpus not found, skipped");
-        return;
-    };
+    let mut fx = Fixtures::new("size_identified");
+    let Some(dir) = fx.get("SJCam/5000X Elite") else { return };
+    let entries = std::fs::read_dir(&dir).unwrap();
     let mut seen = 0;
     for f in entries.flatten() {
         let path = f.path();

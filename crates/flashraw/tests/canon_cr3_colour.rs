@@ -4,15 +4,11 @@
 //!
 //! Runs on the CC0 corpus (`$FLASHRAW_CORPUS` or `<repo>/corpus`); skipped when absent.
 
-use flashraw::{DecodeOptions, Demosaic, FlashRaw, OutputFormat, PreviewEncoding};
-use std::path::PathBuf;
+#[path = "common/fixtures.rs"]
+mod fixtures;
 
-fn corpus() -> Option<PathBuf> {
-    let c = std::env::var_os("FLASHRAW_CORPUS")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus"));
-    c.exists().then_some(c)
-}
+use fixtures::Fixtures;
+use flashraw::{DecodeOptions, Demosaic, FlashRaw, OutputFormat, PreviewEncoding};
 
 /// `(R/G, B/G)` of the channel means over interleaved pixels of `stride` bytes.
 fn ratios(px: &[u8], stride: usize) -> (f64, f64) {
@@ -41,17 +37,10 @@ const FILES: &[&str] = &[
 
 #[test]
 fn recent_cr3_bodies_match_their_preview_balance() {
-    let Some(corpus) = corpus() else {
-        eprintln!("canon cr3 colour: corpus not found, skipped");
-        return;
-    };
+    let mut fx = Fixtures::new("canon_cr3_colour");
     let mut failures = Vec::new();
     for rel in FILES {
-        let path = corpus.join(rel);
-        if !path.exists() {
-            eprintln!("missing {rel}");
-            continue;
-        }
+        let Some(path) = fx.get(rel) else { continue };
         let raw = FlashRaw::open_path(&path).unwrap();
         let fi = raw.frame_info();
         let black = fi.black_level.values.iter().copied().fold(f32::INFINITY, f32::min);

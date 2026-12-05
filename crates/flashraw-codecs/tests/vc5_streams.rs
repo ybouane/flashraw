@@ -8,6 +8,9 @@
 //! identical output; mutated and truncated streams must give the same Ok/Err outcome and, when Ok,
 //! identical output. (The contents of `out` after an Err are unspecified and not compared.)
 
+#[path = "../../flashraw/tests/common/fixtures.rs"]
+mod fixtures;
+
 use flashraw_codecs::vc5 as new;
 use new::CfaPhase;
 
@@ -624,7 +627,6 @@ fn stream_structure_errors() {
 
 // ---------------------------------------------------------------- real files
 
-const CORPUS: &str = "/var/projects/flashraw-corpus-small/corpus";
 /// (path, width, height, phase, white level) as reported by `flashraw info` for the pinned rows.
 const FILES: &[(&str, usize, usize, CfaPhase, u32)] = &[
     ("GoPro/FUSION/GPBK1322.GPR", 3104, 3000, CfaPhase::Rggb, 16383),
@@ -636,7 +638,7 @@ const FILES: &[(&str, usize, usize, CfaPhase, u32)] = &[
 ];
 
 fn stream_of(path: &str) -> Option<Vec<u8>> {
-    let bytes = std::fs::read(format!("{CORPUS}/{path}")).ok()?;
+    let bytes = std::fs::read(fixtures::corpus_dir().join(path)).ok()?;
     let i = bytes.windows(4).position(|w| w == b"VC-5")?;
     Some(bytes[i..].to_vec())
 }

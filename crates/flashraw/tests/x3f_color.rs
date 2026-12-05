@@ -5,14 +5,12 @@
 //! Runs on the X3F files of the CC0 corpus (`$FLASHRAW_CORPUS` or `<repo>/corpus`);
 //! skipped when it is absent.
 
+#[path = "common/fixtures.rs"]
+mod fixtures;
+
+use fixtures::Fixtures;
 use flashraw::{ColorSource, DecodeOptions, Demosaic, FlashRaw, OutputFormat};
 use std::path::{Path, PathBuf};
-
-fn corpus() -> PathBuf {
-    std::env::var_os("FLASHRAW_CORPUS")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus"))
-}
 
 fn x3f_files(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
@@ -58,11 +56,9 @@ fn luminance(px: &[u8], step: usize) -> f64 {
 
 #[test]
 fn renders_follow_the_preview_colour_balance() {
-    let files = x3f_files(&corpus());
-    if files.is_empty() {
-        eprintln!("x3f colour: corpus not found, skipped");
-        return;
-    }
+    let mut fx = Fixtures::new("x3f colour");
+    let files = x3f_files(fx.root());
+    fx.scanned("X3F files", files.len());
     let mut failures = Vec::new();
     for path in &files {
         let raw = FlashRaw::open_path(path).unwrap();
@@ -110,11 +106,8 @@ fn renders_follow_the_preview_colour_balance() {
 /// light source (its blue multiplier is below 1).
 #[test]
 fn clipped_highlights_are_neutral() {
-    let path = corpus().join("Sigma/SIGMA SD1 Merrill/SDIM0042.X3F");
-    if !path.exists() {
-        eprintln!("x3f highlights: corpus file not found, skipped");
-        return;
-    }
+    let mut fx = Fixtures::new("x3f highlights");
+    let Some(path) = fx.get("Sigma/SIGMA SD1 Merrill/SDIM0042.X3F") else { return };
     let raw = FlashRaw::open_path(&path).unwrap();
     let opts = DecodeOptions {
         output: OutputFormat::Rgba8,

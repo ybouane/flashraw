@@ -13,16 +13,10 @@
 mod common;
 
 use common::error_style::{check_decode, check_error};
+use common::fixtures::Fixtures;
 use flashraw::{CorruptionPolicy, DecodeOptions, Error, FlashRaw, OutputFormat};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-
-fn corpus() -> Option<PathBuf> {
-    let p = std::env::var("FLASHRAW_CORPUS")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus"));
-    p.exists().then_some(p)
-}
 
 fn opts(policy: CorruptionPolicy) -> DecodeOptions {
     DecodeOptions {
@@ -179,11 +173,9 @@ fn sample(root: &Path) -> Vec<PathBuf> {
 
 #[test]
 fn truncated_corpus_files_never_decode_previews() {
-    let Some(root) = corpus() else {
-        eprintln!("corpus not present; skipping");
-        return;
-    };
-    let files = sample(&root);
+    let mut fx = Fixtures::new("truncated_files");
+    let files = sample(fx.root());
+    fx.scanned("any corpus file (truncation)", files.len());
     // Files are checked on a few threads (each decode is parallel as well).
     let next = std::sync::atomic::AtomicUsize::new(0);
     let workers = std::thread::available_parallelism().map_or(2, |n| n.get().div_ceil(4));

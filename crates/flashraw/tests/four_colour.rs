@@ -7,8 +7,12 @@
 //! - extra local files (`$FLASHRAW_FOUR_COLOUR_SAMPLES`, a directory laid out as listed
 //!   in `SAMPLES`; these files are not redistributable).
 
+#[path = "common/fixtures.rs"]
+mod fixtures;
+
+use fixtures::Fixtures;
 use flashraw::{DecodeOptions, Demosaic, FlashRaw, OutputFormat, SensorLayout};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Corpus files with a four-colour CFA.
 const CORPUS: &[&str] = &[
@@ -36,10 +40,6 @@ const TOLERANCE: f64 = 0.2;
 
 /// Plausible mean R/G and B/G of a render of a file without a preview.
 const NEUTRAL: std::ops::RangeInclusive<f64> = 0.6..=1.5;
-
-fn repo() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
 
 /// Mean R/G and B/G of interleaved 8-bit pixels (`stride` bytes per pixel).
 fn balance(px: &[u8], stride: usize) -> (f64, f64) {
@@ -75,14 +75,10 @@ fn measure(path: &Path, demosaic: Demosaic) -> ((f64, f64), Option<(f64, f64)>) 
     (render, preview)
 }
 
-fn check(root: &Path, files: &[&str]) -> usize {
-    let mut tested = 0;
+fn check(fx: &mut Fixtures, root: &Path, files: &[&str]) {
     let mut failures = Vec::new();
     for f in files {
-        let path = root.join(f);
-        if !path.exists() {
-            continue;
-        }
+        let Some(path) = fx.check(f, root.join(f)) else { continue };
         for demosaic in [Demosaic::Bilinear, Demosaic::HalfSize] {
             let ((rr, rb), preview) = measure(&path, demosaic);
             let f = format!("{f} ({demosaic:?})");
@@ -103,17 +99,15 @@ fn check(root: &Path, files: &[&str]) -> usize {
                 }
             }
         }
-        tested += 1;
     }
     assert!(failures.is_empty(), "colour balance differs from the preview:\n{}", failures.join("\n"));
-    tested
 }
 
 #[test]
 fn corpus_four_colour_renders_match_previews() {
-    let root = std::env::var("FLASHRAW_CORPUS").map(PathBuf::from).unwrap_or_else(|_| repo().join("corpus"));
-    let n = check(&root, CORPUS);
-    eprintln!("four-colour corpus files checked: {n}");
+    let mut fx = Fixtures::new("four_colour");
+    let root = fx.root().to_path_buf();
+    check(&mut fx, &root, CORPUS);
 }
 
 #[test]
@@ -122,8 +116,8 @@ fn sample_four_colour_renders_match_previews() {
         eprintln!("FLASHRAW_FOUR_COLOUR_SAMPLES not set; skipped");
         return;
     };
-    let n = check(Path::new(&root), SAMPLES);
-    eprintln!("four-colour sample files checked: {n}");
+    let mut fx = Fixtures::new("four_colour samples");
+    check(&mut fx, Path::new(&root), SAMPLES);
 }
 
 // ---- Synthetic frames ----

@@ -19,8 +19,7 @@ export const fixture = (name) => join(fixturesDir, name);
 
 /** Corpus root, or null when unavailable (corpus tests are skipped then). */
 export const corpusRoot = (() => {
-  const c = process.env.FLASHRAW_CORPUS ?? join(repoRoot, '..', '..', '..', 'corpus');
-  for (const p of [process.env.FLASHRAW_CORPUS, c, '/var/projects/flashraw/corpus']) {
+  for (const p of [process.env.FLASHRAW_CORPUS, join(repoRoot, 'corpus')]) {
     if (p && existsSync(p) && statSync(p).isDirectory()) return p;
   }
   return null;
@@ -34,7 +33,7 @@ export function corpusFile(rel) {
 
 /** Real-world samples outside the corpus ($FLASHRAW_REALWORLD), or null when unavailable. */
 export const realworldRoot = (() => {
-  for (const p of [process.env.FLASHRAW_REALWORLD, join(repoRoot, '..', 'flashraw-corpus-small'), '/var/projects/flashraw-corpus-small']) {
+  for (const p of [process.env.FLASHRAW_REALWORLD, join(repoRoot, '..', 'flashraw-corpus-small')]) {
     if (p && existsSync(p) && statSync(p).isDirectory()) return p;
   }
   return null;

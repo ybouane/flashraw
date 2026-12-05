@@ -2,6 +2,9 @@
 //! properties, and golden digests of the other codecs on synthetic input (the digests were
 //! produced by the pre-rewrite implementation and by this one; they agree).
 
+#[path = "../../flashraw/tests/common/fixtures.rs"]
+mod fixtures;
+
 use flashraw_codecs::kodak as k;
 
 struct Rng(u64);
@@ -293,8 +296,9 @@ fn radc_geometry_and_truncation() {
 
 #[test]
 fn radc_real_file() {
-    let Ok(base) = std::env::var("FLASHRAW_CORPUS") else { return };
-    let Ok(file) = std::fs::read(std::path::Path::new(&base).join("Kodak/DC50/RAW_KODAK_DC50.KDC")) else { return };
+    let mut fx = fixtures::Fixtures::new("kodak radc");
+    let Some(path) = fx.get("Kodak/DC50/RAW_KODAK_DC50.KDC") else { return };
+    let file = std::fs::read(path).unwrap();
     let mut out = vec![0u16; 768 * 512];
     k::decode_radc(&file[19712..], 768, 512, 0, &mut out).unwrap();
     assert!(out.iter().all(|&v| v <= 16383));

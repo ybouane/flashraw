@@ -15,7 +15,7 @@ Rust 1.85 or newer ([rustup](https://rustup.rs)).
 
 ```sh
 cargo build --release                  # library and CLI (default workspace members)
-cargo test                             # unit and integration tests (corpus tests skip without a corpus)
+FLASHRAW_CORPUS_MODE=partial cargo test  # unit and integration tests; corpus files are reported as missing
 cargo build --release -p flashraw-cli --features gpu,jpegxl   # GPU backend and JPEG XL DNG
 ```
 

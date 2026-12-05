@@ -36,11 +36,22 @@ with a clear error (unsupported codecs, mislabelled files).
 
 `tests/regression/*.tsv` lists 1,993 corpus files with the hash of their full decoded
 buffer (sensor data as stored, without DNG opcode lists). The test decodes each listed
-file and fails on any change. It also fails when the corpus is absent or a listed file is
-missing (a green run must mean the hashes were checked); `FLASHRAW_ALLOW_NO_CORPUS=1` skips
-deliberately (`tools/ci/local.sh` sets it when there is no corpus directory). The real-file mutations of
-the malformed suite follow the same rule. A listed file that
-decodes with a recovery warning (see below) also fails: complete files never warn.
+file and fails on any change. A listed file that decodes with a recovery warning (see below)
+also fails: complete files never warn.
+
+Every fixture ends up **passed**, **failed** or **missing**, and a missing one never counts as
+passed. `FLASHRAW_CORPUS_MODE` chooses what a missing file means:
+
+| mode | regression and mutation suites | other tests that read corpus files |
+|---|---|---|
+| unset | fail | report it |
+| `strict` (a machine with the whole corpus) | fail | fail |
+| `partial` (or `FLASHRAW_ALLOW_NO_CORPUS=1`) | report it | report it |
+
+Cargo cannot mark a test skipped at run time, so a test with missing files still prints
+`ok`: read the counts. Each test prints its own, and with `FLASHRAW_FIXTURE_REPORT=<absolute
+path>` all of them are collected; `tools/ci/fixtures.sh <path>` totals them (`--missing` lists
+what was not checked). `tools/ci/local.sh` does both and ends with the totals.
 
 `crates/flashraw/tests/orientation.rs` checks orientation records (standard tag, vendor
 record, Auto Rotate setting), the resolved orientation, its source and each preview's

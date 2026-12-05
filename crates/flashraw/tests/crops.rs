@@ -5,8 +5,11 @@
 //! Runs when the CC0 corpus is present (`$FLASHRAW_CORPUS` or `<repo>/corpus`, fetched
 //! with `tools/corpus/fetch.py`); skipped otherwise.
 
+#[path = "common/fixtures.rs"]
+mod fixtures;
+
+use fixtures::Fixtures;
 use flashraw::{DecodeOptions, Demosaic, FlashRaw, OutputFormat, Rect};
-use std::path::PathBuf;
 
 /// `(corpus path, crop x, y, width, height, crop source)`.
 type Row = (&'static str, u32, u32, u32, u32, &'static str);
@@ -41,27 +44,13 @@ const CORPUS: &[Row] = &[
     ("Fujifilm/X-T5/DSCF0021.RAF", 12, 21, 7728, 5152, "file"),
 ];
 
-fn corpus() -> Option<PathBuf> {
-    let c = std::env::var("FLASHRAW_CORPUS")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus"));
-    c.exists().then_some(c)
-}
-
 #[test]
 fn corpus_default_crops() {
-    let Some(corpus) = corpus() else {
-        eprintln!("corpus not found; skipping (see tools/corpus/fetch.py)");
-        return;
-    };
+    let mut fx = Fixtures::new("crops");
     let mut failures = Vec::new();
     let mut checked = 0;
     for &(rel, x, y, w, h, source) in CORPUS {
-        let p = corpus.join(rel);
-        if !p.exists() {
-            eprintln!("missing {rel}");
-            continue;
-        }
+        let Some(p) = fx.get(rel) else { continue };
         let raw = FlashRaw::open_path(&p).unwrap_or_else(|e| panic!("{rel}: {e}"));
         let info = raw.frame_info();
         let m = raw.metadata();
@@ -86,13 +75,10 @@ fn corpus_default_crops() {
 /// outputs keep the full buffer and report the crop.
 #[test]
 fn corpus_outputs_follow_crop() {
-    let Some(corpus) = corpus() else { return };
+    let mut fx = Fixtures::new("crops outputs");
     for rel in ["Nikon/D850/Nikon-D850-14bit-compressed.NEF", "Canon/EOS R6/Canon_EOS_R6_RAW_ISO_100_nocrop_nodual.CR3"]
     {
-        let p = corpus.join(rel);
-        if !p.exists() {
-            continue;
-        }
+        let Some(p) = fx.get(rel) else { continue };
         let raw = FlashRaw::open_path(&p).unwrap();
         let info = raw.frame_info().clone();
         let jpeg = raw

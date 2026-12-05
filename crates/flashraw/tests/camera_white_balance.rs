@@ -4,15 +4,11 @@
 //!
 //! Runs on the CC0 corpus (`$FLASHRAW_CORPUS` or `<repo>/corpus`); skipped when absent.
 
-use flashraw::{DecodeOptions, Demosaic, FlashRaw, OutputFormat};
-use std::path::PathBuf;
+#[path = "common/fixtures.rs"]
+mod fixtures;
 
-fn corpus() -> Option<PathBuf> {
-    let c = std::env::var_os("FLASHRAW_CORPUS")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus"));
-    c.exists().then_some(c)
-}
+use fixtures::Fixtures;
+use flashraw::{DecodeOptions, Demosaic, FlashRaw, OutputFormat};
 
 /// Mean R, G, B of the central 20% of an RGBA8 development.
 fn centre_mean(raw: &FlashRaw) -> [f64; 3] {
@@ -51,17 +47,10 @@ const PAIRS: &[(&str, &str, f64)] = &[
 
 #[test]
 fn camera_balanced_images_develop_like_full_size() {
-    let Some(corpus) = corpus() else {
-        eprintln!("camera white balance: corpus not found, skipped");
-        return;
-    };
+    let mut fx = Fixtures::new("camera_white_balance");
     let mut failures = Vec::new();
     for &(small, full, tol) in PAIRS {
-        let (ps, pf) = (corpus.join(small), corpus.join(full));
-        if !ps.exists() || !pf.exists() {
-            eprintln!("missing {small} or {full}");
-            continue;
-        }
+        let (Some(ps), Some(pf)) = (fx.get(small), fx.get(full)) else { continue };
         let rs = FlashRaw::open_path(&ps).unwrap();
         let rf = FlashRaw::open_path(&pf).unwrap();
         assert!(rs.frame_info().white_balance_applied, "{small}: white balance not marked as applied");

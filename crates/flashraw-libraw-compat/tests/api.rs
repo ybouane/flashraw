@@ -1,6 +1,10 @@
 //! The `libraw_*` functions called the way C clients call them: call order, error codes,
 //! NULL handles, malformed input, and the values a typical client reads.
 
+#[path = "../../flashraw/tests/common/fixtures.rs"]
+mod fixtures;
+
+use fixtures::Fixtures;
 use raw::*;
 use std::ffi::{CStr, CString, c_int};
 use std::path::PathBuf;
@@ -203,19 +207,13 @@ fn typical_client_sequence() {
 /// (`$FLASHRAW_CORPUS`), skipped when absent.
 #[test]
 fn camera_applied_white_balance() {
-    let Some(root) = std::env::var_os("FLASHRAW_CORPUS").map(PathBuf::from).filter(|p| p.is_dir()) else {
-        eprintln!("FLASHRAW_CORPUS not set: skipping");
-        return;
-    };
+    let mut fx = Fixtures::new("libraw-compat white balance");
     for (rel, code) in [
         ("Sony/ILCE-7RM5/7RM5-LosslessCompressedSmall.ARW", 0x21),
         ("Nikon/D810/DSC_1888.NEF", 0x9),
         ("Nikon/D810/DSC_1887.NEF", 0),
     ] {
-        let p = root.join(rel);
-        if !p.exists() {
-            continue;
-        }
+        let Some(p) = fx.get(rel) else { continue };
         let mut h = Handle::new();
         assert_eq!(h.open(&p), 0, "{rel}");
         assert_eq!(h.d().color.as_shot_wb_applied, code, "{rel}");

@@ -2,6 +2,10 @@
 //! XMP packet. The bundled DNGs cover the API; every corpus file, when the corpus is present,
 //! checks that the stream parses as TIFF and names the camera FlashRaw reports.
 
+#[path = "common/fixtures.rs"]
+mod fixtures;
+
+use fixtures::Fixtures;
 use flashraw::FlashRaw;
 use flashraw_core::tiff::{Tiff, tags};
 use std::path::PathBuf;
@@ -60,9 +64,10 @@ fn files_without_exif_or_xmp() {
 
 #[test]
 fn corpus_exif_names_the_camera() {
+    let mut fx = Fixtures::new("exif");
     let files = corpus_files();
+    fx.scanned("any corpus file (EXIF)", files.len());
     if files.is_empty() {
-        eprintln!("corpus not present: skipped");
         return;
     }
     let (mut with, mut checked) = (0, 0);

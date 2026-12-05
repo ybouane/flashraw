@@ -10,6 +10,7 @@
 mod common;
 
 use common::error_style::{check_decode, check_error, error_violation, violation};
+use common::fixtures::Fixtures;
 use flashraw::{CorruptionPolicy, DecodeOptions, Error, FlashRaw, Limits, OutputFormat};
 use std::path::{Path, PathBuf};
 
@@ -454,11 +455,10 @@ fn hostile_inputs_produce_styled_errors() {
 /// Truncated copies of corpus files (one per extension) when the corpus is present.
 #[test]
 fn truncated_corpus_files_produce_styled_errors() {
-    let corpus = std::env::var("FLASHRAW_CORPUS")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus"));
-    if !corpus.exists() {
-        eprintln!("corpus not present; skipping");
+    let mut fx = Fixtures::new("error_style truncated");
+    let corpus = fx.root().to_path_buf();
+    fx.scanned("any corpus file (error text)", usize::from(corpus.is_dir()));
+    if !corpus.is_dir() {
         return;
     }
     let mut by_ext: std::collections::BTreeMap<String, (u64, PathBuf)> = Default::default();

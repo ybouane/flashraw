@@ -5,14 +5,11 @@
 //!
 //! Runs on corpus files (`$FLASHRAW_CORPUS` or `<repo>/corpus`); skipped when absent.
 
-use flashraw::{ColorSource, DecodeOptions, Demosaic, FlashRaw, OutputFormat};
-use std::path::PathBuf;
+#[path = "common/fixtures.rs"]
+mod fixtures;
 
-fn corpus() -> PathBuf {
-    std::env::var_os("FLASHRAW_CORPUS")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus"))
-}
+use fixtures::Fixtures;
+use flashraw::{ColorSource, DecodeOptions, Demosaic, FlashRaw, OutputFormat};
 
 fn ratios(px: &[u8], step: usize) -> (f64, f64) {
     let mut s = [0u64; 3];
@@ -34,14 +31,9 @@ fn medium_format_file_matrices() {
         "Phase One AS/iXU-RS1000 NIR/RGB_791813.IIQ",
         "Leaf/AFi-II 12/L_000859.mos",
     ];
-    let root = corpus();
-    let mut seen = 0;
+    let mut fx = Fixtures::new("file_matrices");
     for rel in FILES {
-        let path = root.join(rel);
-        if !path.exists() {
-            continue;
-        }
-        seen += 1;
+        let Some(path) = fx.get(rel) else { continue };
         let raw = FlashRaw::open_path(&path).unwrap();
         let cm = &raw.frame_info().color_matrices;
         assert_eq!(cm.source, ColorSource::File, "{rel}");
@@ -57,8 +49,5 @@ fn medium_format_file_matrices() {
         let (prg, pbg) = ratios(&p.rgb, 3);
         eprintln!("{rel}: R/G {rg:.3} B/G {bg:.3}, preview R/G {prg:.3} B/G {pbg:.3}");
         assert!((rg - prg).abs() < 0.2 && (bg - pbg).abs() < 0.2, "{rel}: colour balance off");
-    }
-    if seen == 0 {
-        eprintln!("file matrices: corpus not found, skipped");
     }
 }

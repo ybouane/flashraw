@@ -7,8 +7,12 @@
 //! - a local collection of files with disagreeing records (`$FLASHRAW_ORIENTATION_SAMPLES`,
 //!   a directory laid out as listed in `SAMPLES`; these files are not redistributable).
 
+#[path = "common/fixtures.rs"]
+mod fixtures;
+
+use fixtures::Fixtures;
 use flashraw::{FlashRaw, Orientation, OrientationSource};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// `(relative path, exif, maker_note, auto_rotate, resolved, source, preview orientations)`;
 /// orientations as EXIF codes, `None` = not recorded / invalid. An empty preview list
@@ -76,25 +80,15 @@ const SAMPLES: &[Row] = &[
     ("ir/canon-t4i/YIMG_1131.CR2", Some(1), Some(8), None, 1, Exif, &[]),
 ];
 
-fn repo() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
 fn code(o: Orientation) -> u32 {
     o.exif()
 }
 
-/// Check `rows` under `root`; returns (checked, missing).
-fn check(root: &Path, rows: &[Row]) -> (usize, usize) {
-    let (mut checked, mut missing) = (0, 0);
+/// Check the `rows` whose file is there.
+fn check(fx: &mut Fixtures, root: &Path, rows: &[Row]) {
     let mut failures = Vec::new();
     for &(rel, exif, mn, auto_rotate, resolved, source, previews) in rows {
-        let p = root.join(rel);
-        if !p.exists() {
-            missing += 1;
-            continue;
-        }
-        checked += 1;
+        let Some(p) = fx.check(rel, root.join(rel)) else { continue };
         let raw = match FlashRaw::open_path(&p) {
             Ok(r) => r,
             Err(e) => {
@@ -118,18 +112,13 @@ fn check(root: &Path, rows: &[Row]) -> (usize, usize) {
         }
     }
     assert!(failures.is_empty(), "orientation mismatches:\n{}", failures.join("\n"));
-    (checked, missing)
 }
 
 #[test]
 fn corpus_orientation_records() {
-    let corpus = std::env::var("FLASHRAW_CORPUS").map(PathBuf::from).unwrap_or_else(|_| repo().join("corpus"));
-    if !corpus.exists() {
-        eprintln!("corpus not found at {}; skipping (see tools/corpus/fetch.py)", corpus.display());
-        return;
-    }
-    let (checked, missing) = check(&corpus, CORPUS);
-    eprintln!("{checked} corpus files checked, {missing} missing");
+    let mut fx = Fixtures::new("orientation");
+    let corpus = fx.root().to_path_buf();
+    check(&mut fx, &corpus, CORPUS);
 }
 
 #[test]
@@ -138,6 +127,7 @@ fn disagreeing_orientation_records() {
         eprintln!("FLASHRAW_ORIENTATION_SAMPLES not set; skipping");
         return;
     };
-    let (checked, missing) = check(Path::new(&root), SAMPLES);
-    eprintln!("{checked} sample files checked, {missing} missing");
+    // Private samples: asked for by their own variable, so absent files are only reported.
+    let mut fx = Fixtures::new("orientation samples");
+    check(&mut fx, Path::new(&root), SAMPLES);
 }

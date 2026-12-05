@@ -6,6 +6,10 @@
 //! valid one (full-size RGB preview in IFD0) covers the rules. The corpus High Efficiency files
 //! decode, so they must never fall back, with the option or without.
 
+#[path = "common/fixtures.rs"]
+mod fixtures;
+
+use fixtures::Fixtures;
 use flashraw::{CorruptReason, DecodeOptions, Error, FlashRaw, FrameSource, Orientation, OutputFormat, RawPixelData};
 
 const W: u32 = 64;
@@ -213,19 +217,12 @@ fn decodable_files_never_report_the_preview_source() {
     let raw = FlashRaw::open(&data[..]).unwrap();
     let e = raw.decode(DecodeOptions { output: OutputFormat::Rgba8, ..DecodeOptions::new(OutputFormat::Rgba8) });
     assert!(e.is_err());
-    let Some(corpus) = corpus() else { return };
-    let nef = corpus.join("Nikon/D3/JD1_8207.NEF");
-    let Ok(raw) = FlashRaw::open_path(&nef) else { return };
+    let mut fx = Fixtures::new("preview_fallback uncompressed");
+    let Some(nef) = fx.get("Nikon/D3/JD1_8207.NEF") else { return };
+    let raw = FlashRaw::open_path(&nef).unwrap();
     let f = raw.decode(fallback(OutputFormat::Rgba8)).unwrap();
     assert_eq!(f.source, FrameSource::Sensor);
     assert!(f.warnings.is_empty());
-}
-
-fn corpus() -> Option<std::path::PathBuf> {
-    let p = std::env::var("FLASHRAW_CORPUS")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|_| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus"));
-    p.exists().then_some(p)
 }
 
 /// Every NEF under `dir`, recursively.
@@ -244,14 +241,12 @@ fn nefs(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
 /// `preview_fallback`, which only applies to sensor data that cannot be decoded.
 #[test]
 fn corpus_high_efficiency_nefs_decode_with_and_without_the_fallback() {
-    let Some(corpus) = corpus() else {
-        eprintln!("corpus not present; skipping");
-        return;
-    };
+    let mut fx = Fixtures::new("preview_fallback high efficiency");
     let mut files = vec![];
     for make in ["Nikon", "NIKON CORPORATION"] {
-        nefs(&corpus.join(make), &mut files);
+        nefs(&fx.root().join(make), &mut files);
     }
+    fx.scanned("Nikon NEF files", files.len());
     let mut checked = 0;
     for path in files {
         let Ok(raw) = FlashRaw::open_path(&path) else { continue };

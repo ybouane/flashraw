@@ -5,14 +5,11 @@
 //! The SuperCCD part runs on corpus files (`$FLASHRAW_CORPUS` or `<repo>/corpus`) and is
 //! skipped when they are absent; the DNG part is synthetic.
 
-use flashraw::{DecodeOptions, Demosaic, FlashRaw, OutputFormat, SensorLayout};
-use std::path::PathBuf;
+#[path = "common/fixtures.rs"]
+mod fixtures;
 
-fn corpus() -> PathBuf {
-    std::env::var_os("FLASHRAW_CORPUS")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus"))
-}
+use fixtures::Fixtures;
+use flashraw::{DecodeOptions, Demosaic, FlashRaw, OutputFormat, SensorLayout};
 
 /// Grey levels of `px` (`step` bytes per pixel) on an `n x m` grid of box averages,
 /// normalised to zero mean and unit norm.
@@ -52,14 +49,9 @@ fn superccd_renders_match_the_previews() {
         "FinePix S9500/20170430_0041.RAF",
         "FinePix S9600/2007-11-10--16-32-45-original.raf",
     ];
-    let root = corpus().join("Fujifilm");
-    let mut seen = 0;
+    let mut fx = Fixtures::new("staggered superccd");
     for rel in FILES {
-        let path = root.join(rel);
-        if !path.exists() {
-            continue;
-        }
-        seen += 1;
+        let Some(path) = fx.get(&format!("Fujifilm/{rel}")) else { continue };
         let raw = FlashRaw::open_path(&path).unwrap();
         let info = raw.frame_info().clone();
         assert_eq!(info.layout, SensorLayout::OtherCfa, "{rel}");
@@ -84,9 +76,6 @@ fn superccd_renders_match_the_previews() {
         let ncc: f64 = a.iter().zip(&b).map(|(x, y)| x * y).sum();
         eprintln!("{rel}: {}x{} aspect {ar:.3} (preview {ap:.3}), correlation {ncc:.3}", f.width, f.height);
         assert!(ncc > 0.85, "{rel}: render does not match the preview ({ncc:.3})");
-    }
-    if seen == 0 {
-        eprintln!("SuperCCD: corpus not found, skipped");
     }
 }
 
@@ -186,11 +175,8 @@ fn staggered_dng_rgb_has_square_pixels() {
 /// renders 4:3 like its thumbnail; its raw output keeps the stored 848x976.
 #[test]
 fn non_square_pixels_are_stretched() {
-    let path = corpus().join("Kodak/DC120/RAW_KODAK_DC120.KDC");
-    if !path.exists() {
-        eprintln!("DC120: corpus file not found, skipped");
-        return;
-    }
+    let mut fx = Fixtures::new("staggered dc120");
+    let Some(path) = fx.get("Kodak/DC120/RAW_KODAK_DC120.KDC") else { return };
     let raw = FlashRaw::open_path(&path).unwrap();
     let r = raw.decode(DecodeOptions::new(OutputFormat::RawU16)).unwrap();
     assert_eq!((r.width, r.height), (raw.frame_info().width, raw.frame_info().height));

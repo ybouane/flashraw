@@ -15,8 +15,12 @@
 # non-zero if any step failed. A step whose tools are missing is reported as SKIP (never as
 # a pass). Environment:
 #   FLASHRAW_CORPUS  corpus root for the regression/malformed suites (default: ./corpus)
-#   FLASHRAW_ALLOW_NO_CORPUS  set to 1 automatically when there is no corpus directory, so the
-#                    corpus tests skip instead of failing
+#   FLASHRAW_CORPUS_MODE  strict: any missing corpus fixture fails (a full-corpus machine);
+#                    partial: missing fixtures are only reported. Unset: the regression and
+#                    mutation suites are strict, other tests partial. Either way the summary
+#                    counts passed, failed and missing fixtures; missing never counts as passed
+#   FLASHRAW_ALLOW_NO_CORPUS  1 is the same as partial; set automatically when there is no
+#                    corpus directory
 #   CMAKE, CTEST     CMake binaries (default: cmake / ctest on PATH)
 #   PYTHON_VENV      virtualenv for the Python bindings (default: target/ci-venv, created)
 
@@ -44,7 +48,7 @@ while [ $# -gt 0 ]; do
     --only) ONLY=",$2,"; shift ;;
     --skip) SKIP=",$2,"; shift ;;
     --list) LIST=1 ;;
-    -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
   shift
@@ -106,6 +110,7 @@ RESULTS=()
 FAILED=0
 LOG_DIR="$ROOT/target/ci-logs"
 mkdir -p "$LOG_DIR"
+export FLASHRAW_FIXTURE_REPORT="$LOG_DIR/fixtures.tsv"
 
 have() { command -v "$1" >/dev/null 2>&1; }
 wanted() {
@@ -136,6 +141,8 @@ step() {
 OS="$(uname -s)"
 T_START=$SECONDS
 echo "=== mode: $MODE$([ "$MODE" = changed ] && echo " (since $BASE)"); steps:$STEPS"
+
+[ "$LIST" = 1 ] || rm -f "$FLASHRAW_FIXTURE_REPORT"
 
 # --- Rust: format, lints, tests ----------------------------------------------------------
 step licenses "tools/ci/check-licenses.sh"
@@ -258,4 +265,5 @@ step benches "cargo bench --workspace --no-run"
 echo
 echo "=== local CI summary ($OS, $(git rev-parse --short HEAD 2>/dev/null || echo '?'), mode $MODE, $((SECONDS - T_START)) s)"
 printf '%s\n' "${RESULTS[@]}"
+tools/ci/fixtures.sh "$FLASHRAW_FIXTURE_REPORT" || true
 exit $FAILED

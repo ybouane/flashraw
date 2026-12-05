@@ -3,15 +3,11 @@
 //!
 //! Runs when the CC0 corpus is present (`$FLASHRAW_CORPUS` or `<repo>/corpus`); skipped otherwise.
 
-use flashraw::{CfaColor, CfaPattern, DecodeOptions, Demosaic, FlashRaw, NoiseReduction, OutputFormat, Rect};
-use std::path::PathBuf;
+#[path = "common/fixtures.rs"]
+mod fixtures;
 
-fn corpus() -> Option<PathBuf> {
-    let c = std::env::var("FLASHRAW_CORPUS")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus"));
-    c.exists().then_some(c)
-}
+use fixtures::Fixtures;
+use flashraw::{CfaColor, CfaPattern, DecodeOptions, Demosaic, FlashRaw, NoiseReduction, OutputFormat, Rect};
 
 #[test]
 fn auto_resolves_by_pattern() {
@@ -40,18 +36,11 @@ fn auto_resolves_by_pattern() {
 
 #[test]
 fn auto_decodes_like_ahd_on_bayer_and_edge_aware_on_x_trans() {
-    let Some(corpus) = corpus() else {
-        eprintln!("corpus not found; skipping (see tools/corpus/fetch.py)");
-        return;
-    };
+    let mut fx = Fixtures::new("auto_demosaic");
     for (rel, same) in
         [("Canon/EOS 40D/_MG_0153.CR2", Demosaic::Ahd), ("Fujifilm/X-T5/DSCF0021.RAF", Demosaic::EdgeAware)]
     {
-        let path = corpus.join(rel);
-        if !path.exists() {
-            eprintln!("missing {rel}");
-            continue;
-        }
+        let Some(path) = fx.get(rel) else { continue };
         let raw = FlashRaw::open_path(&path).unwrap();
         let region = Rect { x: 400, y: 300, width: 600, height: 400 };
         let run = |demosaic| {

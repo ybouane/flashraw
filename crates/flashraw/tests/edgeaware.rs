@@ -5,18 +5,14 @@
 //! Runs when the CC0 corpus is present (`$FLASHRAW_CORPUS` or `<repo>/corpus`, fetched with
 //! `tools/corpus/fetch.py`); skipped otherwise.
 
+#[path = "common/fixtures.rs"]
+mod fixtures;
+
+use fixtures::Fixtures;
 use flashraw::{Backend, DecodeOptions, Demosaic, FlashRaw, OutputFormat, Rect};
-use std::path::PathBuf;
 
 /// A Bayer and an X-Trans file of the corpus.
 const FILES: &[&str] = &["Canon/EOS 40D/_MG_0153.CR2", "Fujifilm/X-T5/DSCF0021.RAF"];
-
-fn corpus() -> Option<PathBuf> {
-    let c = std::env::var("FLASHRAW_CORPUS")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus"));
-    c.exists().then_some(c)
-}
 
 fn opts(output: OutputFormat, demosaic: Demosaic) -> DecodeOptions {
     DecodeOptions { output, demosaic, ..DecodeOptions::new(output) }
@@ -24,18 +20,9 @@ fn opts(output: OutputFormat, demosaic: Demosaic) -> DecodeOptions {
 
 #[test]
 fn edge_aware_is_deterministic_and_differs_from_bilinear() {
-    let Some(corpus) = corpus() else {
-        eprintln!("corpus not found; skipping (see tools/corpus/fetch.py)");
-        return;
-    };
-    let mut ran = 0;
+    let mut fx = Fixtures::new("edgeaware");
     for rel in FILES {
-        let path = corpus.join(rel);
-        if !path.exists() {
-            eprintln!("missing {rel}");
-            continue;
-        }
-        ran += 1;
+        let Some(path) = fx.get(rel) else { continue };
         let raw = FlashRaw::open_path(&path).unwrap();
         let region = Rect { x: 400, y: 300, width: 700, height: 500 };
         for output in [OutputFormat::Rgba8, OutputFormat::LinearRgbF32] {
@@ -61,9 +48,6 @@ fn edge_aware_is_deterministic_and_differs_from_bilinear() {
             / a.len() as f64;
         assert!(mad > 0.05 && mad < 12.0, "{rel}: mean absolute difference to bilinear {mad}");
     }
-    if ran == 0 {
-        eprintln!("none of the files is in the corpus; skipping");
-    }
 }
 
 /// GPU requests: `Backend::Gpu` runs the edge-aware kernels when there is an adapter (the result is
@@ -71,12 +55,9 @@ fn edge_aware_is_deterministic_and_differs_from_bilinear() {
 /// `GpuUnavailable` otherwise (also without the `gpu` feature); `Backend::Auto` gives either.
 #[test]
 fn edge_aware_gpu_requests_agree_with_the_cpu() {
-    let Some(corpus) = corpus() else { return };
+    let mut fx = Fixtures::new("edgeaware gpu");
     for rel in FILES {
-        let path = corpus.join(rel);
-        if !path.exists() {
-            continue;
-        }
+        let Some(path) = fx.get(rel) else { continue };
         let raw = FlashRaw::open_path(&path).unwrap();
         let want = raw
             .decode(DecodeOptions { backend: Backend::Cpu, ..opts(OutputFormat::Rgba8, Demosaic::EdgeAware) })
@@ -95,7 +76,9 @@ fn edge_aware_gpu_requests_agree_with_the_cpu() {
             assert!(off * 500 < got.len(), "{rel} {backend:?}: {off} of {} samples differ", got.len());
         }
         // GPU-resident output: a result with an adapter, `GpuUnavailable` without.
-        match raw.decode(opts(OutputFormat::GpuRgba8, Demosaic::EdgeAware)) {
+        match raw
+            .decode(DecodeOptions { ..opts(OutputFormat::GpuRgba8, Demosaic::EdgeAware) })
+        {
             Ok(_) | Err(flashraw::Error::GpuUnavailable(_)) => {}
             Err(e) => panic!("{rel} GpuRgba8: {e}"),
         }

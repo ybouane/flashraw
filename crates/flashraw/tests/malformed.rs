@@ -6,12 +6,13 @@
 //! invalid offsets, recursive IFDs, huge dimensions, invalid bit depth, bad Huffman
 //! tables, corrupted strip offsets, overlapping data, BMFF size errors, integer
 //! overflow, dangling maker-note pointers). Part 2 mutates real corpus files of every
-//! format (this part fails without the corpus unless `FLASHRAW_ALLOW_NO_CORPUS=1`). The DNG opcode-list test also checks that
+//! format (this part fails without the corpus unless `FLASHRAW_CORPUS_MODE=partial`). The DNG opcode-list test also checks that
 //! lists apply in their stages and that unparsable lists are reported and ignored.
 
 mod common;
 
 use common::error_style::{check_decode, check_error};
+use common::fixtures::Mode;
 use flashraw::{CorruptionPolicy, DecodeOptions, FlashRaw, Limits, OutputFormat, RawPixelData};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::{Duration, Instant};
@@ -405,18 +406,18 @@ fn random_garbage_and_magic_prefixes() {
 /// Mutations of real files (all formats) when the corpus is present.
 #[test]
 fn corpus_mutations() {
-    let corpus = std::env::var("FLASHRAW_CORPUS")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|_| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus"));
-    if !corpus.exists() {
-        // Same rule as the regression test: a green run must mean something was checked.
+    // Strict unless told otherwise, like the regression suite.
+    let corpus = common::fixtures::corpus_dir();
+    let strict = common::fixtures::mode(Mode::Strict) == Mode::Strict;
+    if !corpus.is_dir() {
+        common::fixtures::report("mutations", [("missing", "any corpus file (mutations)")]);
         assert!(
-            std::env::var("FLASHRAW_ALLOW_NO_CORPUS").is_ok_and(|v| !v.is_empty() && v != "0"),
+            !strict,
             "corpus not found at {}: no real-file mutations were run. Fetch it with tools/corpus/fetch.py, \
-             set FLASHRAW_CORPUS, or set FLASHRAW_ALLOW_NO_CORPUS=1 to skip this test deliberately",
+             set FLASHRAW_CORPUS, or set FLASHRAW_CORPUS_MODE=partial to skip this test deliberately",
             corpus.display()
         );
-        eprintln!("corpus not present; skipping (FLASHRAW_ALLOW_NO_CORPUS is set)");
+        eprintln!("corpus not present: mutations of real files not run");
         return;
     }
     // One small-ish file per extension.
@@ -441,6 +442,8 @@ fn corpus_mutations() {
             }
         }
     }
+    assert!(!strict || !by_ext.is_empty(), "no usable file in the corpus: no mutations were run");
+    eprintln!("mutating {} corpus files, one per extension", by_ext.len());
     let mut failures = vec![];
     for (ext, p) in &by_ext {
         let data = std::fs::read(p).unwrap();
@@ -473,6 +476,9 @@ fn corpus_mutations() {
             }
         }
     }
+    let status = if failures.is_empty() { "passed" } else { "failed" };
+    let files: Vec<String> = by_ext.values().map(|p| p.display().to_string()).collect();
+    common::fixtures::report("mutations", files.iter().map(|f| (status, f.as_str())));
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 

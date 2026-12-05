@@ -4,18 +4,14 @@
 //! Runs when the CC0 corpus is present (`$FLASHRAW_CORPUS` or `<repo>/corpus`, fetched with
 //! `tools/corpus/fetch.py`); skipped otherwise.
 
+#[path = "common/fixtures.rs"]
+mod fixtures;
+
+use fixtures::Fixtures;
 use flashraw::{Backend, DecodeOptions, Demosaic, FlashRaw, OutputFormat, Rect};
-use std::path::PathBuf;
 
 const BAYER: &str = "Canon/EOS 40D/_MG_0153.CR2";
 const XTRANS: &str = "Fujifilm/X-T5/DSCF0021.RAF";
-
-fn corpus() -> Option<PathBuf> {
-    let c = std::env::var("FLASHRAW_CORPUS")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus"));
-    c.exists().then_some(c)
-}
 
 fn opts(output: OutputFormat, demosaic: Demosaic) -> DecodeOptions {
     DecodeOptions { output, demosaic, ..DecodeOptions::new(output) }
@@ -23,15 +19,8 @@ fn opts(output: OutputFormat, demosaic: Demosaic) -> DecodeOptions {
 
 #[test]
 fn ahd_is_deterministic_and_differs_from_the_other_demosaics() {
-    let Some(corpus) = corpus() else {
-        eprintln!("corpus not found; skipping (see tools/corpus/fetch.py)");
-        return;
-    };
-    let path = corpus.join(BAYER);
-    if !path.exists() {
-        eprintln!("missing {BAYER}");
-        return;
-    }
+    let mut fx = Fixtures::new("ahd");
+    let Some(path) = fx.get(BAYER) else { return };
     let raw = FlashRaw::open_path(&path).unwrap();
     let region = Rect { x: 400, y: 300, width: 700, height: 500 };
     for output in [OutputFormat::Rgba8, OutputFormat::LinearRgbF32] {
@@ -70,11 +59,8 @@ fn ahd_is_deterministic_and_differs_from_the_other_demosaics() {
 
 #[test]
 fn ahd_uses_the_edge_aware_demosaic_on_x_trans() {
-    let Some(corpus) = corpus() else { return };
-    let path = corpus.join(XTRANS);
-    if !path.exists() {
-        return;
-    }
+    let mut fx = Fixtures::new("ahd x-trans");
+    let Some(path) = fx.get(XTRANS) else { return };
     let raw = FlashRaw::open_path(&path).unwrap();
     let region = Rect { x: 400, y: 300, width: 300, height: 200 };
     let with = |d| DecodeOptions { region: Some(region), ..opts(OutputFormat::Rgba8, d) };
