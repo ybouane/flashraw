@@ -16,8 +16,8 @@ const TAG_KEY: u16 = 0x7221;
 const MAX_BLOCK: usize = 10_240_000;
 /// Directories with more entries than this are not read.
 const MAX_ENTRIES: usize = 1000;
-/// Values kept per entry (only the first four are ever used).
-const MAX_VALUES: usize = 16;
+/// Values kept per entry: levels use four, the lens tables up to a count and 32 knots.
+const MAX_VALUES: usize = 64;
 
 /// A decrypted directory entry: its tag and the leading 16-bit words of its value.
 pub(super) type Entry = (u16, Vec<u16>);

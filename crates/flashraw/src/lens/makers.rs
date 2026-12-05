@@ -144,6 +144,15 @@ fn sony(data: &SonyLensData, g: &Geometry) -> Calibration {
         setting(data.chromatic_aberration_setting, 0, 255),
         setting(data.vignetting_setting, 256, 511),
     ];
+    // Where the raw directory says nothing (older bodies), the maker note does: 0 off, 2
+    // automatic.
+    for (own, noted) in c.camera.iter_mut().zip(data.maker_note_settings) {
+        *own = own.or(match noted {
+            Some(0) => Some(false),
+            Some(2) => Some(true),
+            _ => None,
+        });
+    }
     // The radii refer to the 3:2 image even when the camera was set to another aspect.
     c.radius = g.width.max(g.height * 1.5).hypot(g.height.max(g.width / 1.5)) / 2.0;
     c.distortion = match sony_table(&data.distortion, 1) {
@@ -814,6 +823,17 @@ mod tests {
             assert_eq!(c.camera[0], want, "sony {setting}");
             ready(&c.distortion);
         }
+        // The maker note speaks only where the raw directory says nothing.
+        let mut old = SonyLensData::default();
+        old.distortion = d.distortion.clone();
+        for (noted, want) in [(0, Some(false)), (2, Some(true)), (u32::MAX, None)] {
+            old.maker_note_settings = [Some(noted), None, None];
+            assert_eq!(sony(&old, &G).camera, [want, None, None], "sony maker note {noted}");
+        }
+        d.distortion_setting = Some(17);
+        d.maker_note_settings = [Some(0), None, None];
+        assert_eq!(sony(&d, &G).camera[0], Some(true));
+        d.maker_note_settings = [None; 3];
         for (setting, want) in [(256, Some(false)), (257, Some(true)), (272, Some(true)), (511, None)] {
             d.vignetting_setting = Some(setting);
             assert_eq!(sony(&d, &G).camera[2], want, "sony shading {setting}");

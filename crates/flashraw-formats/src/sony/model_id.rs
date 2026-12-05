@@ -117,6 +117,13 @@ const MODEL_IDS: &[(u16, &str)] = &[
     (407, "ILCE-7M5"),
 ];
 
+/// The correction settings of the maker note: tags 0x2011 (shading), 0x2012 (lateral
+/// aberration) and 0x2013 (distortion), as `[distortion, aberration, shading]`.
+pub(crate) fn makernote_corrections(data: &[u8], tiff: &Tiff) -> [Option<u32>; 3] {
+    let ifd = makernote_ifd(data, tiff);
+    [0x2013, 0x2012, 0x2011].map(|tag| ifd.as_ref().and_then(|i| i.u32(tag)))
+}
+
 /// Production IFD0 Model for a maker-note model id.
 pub(crate) fn model_for_id(id: u16) -> Option<&'static str> {
     MODEL_IDS.binary_search_by_key(&id, |&(i, _)| i).ok().map(|k| MODEL_IDS[k].1)

@@ -51,6 +51,7 @@ Also:
   Lanczos-3 resampling. Off by default; existing decodes do not change. No lens database is used.
   - DNG: `WarpRectilinear`, `WarpFisheye`, `WarpRectilinear2` and `FixVignetteRadial`, with the
     specification's rule for optional fallbacks.
+  - Older Sony bodies (NEX, SLT, first RX models) from the tables of their encrypted SR2 directory.
   - Sony ARW, Panasonic RW2 and Leica RWL, Olympus / OM System ORF, Fujifilm RAF and Nikon Z NEF from the
     makers' own records. Sony and Nikon vignetting are experimental (`allow_experimental`).
   - Canon CR3 from the R5 Mark II, R6 Mark III and R50 V generation: distortion from the record the

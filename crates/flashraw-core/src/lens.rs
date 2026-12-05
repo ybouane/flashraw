@@ -57,6 +57,12 @@ pub struct SonyLensData {
     pub chromatic_aberration_setting: Option<u16>,
     /// Tag 0x7031: the camera's shading correction setting.
     pub vignetting_setting: Option<u16>,
+    /// Tables taken from the encrypted SR2 directory (0x7982, 0x7980, 0x797D) because the
+    /// raw directory has none: older bodies.
+    pub from_sr2: bool,
+    /// Maker note tags 0x2013, 0x2012 and 0x2011: the camera's distortion, aberration and
+    /// shading settings (0 off, 2 automatic, `0xFFFF_FFFF` not applicable).
+    pub maker_note_settings: [Option<u32>; 3],
 }
 
 /// Panasonic and Leica: two blocks of the first directory.

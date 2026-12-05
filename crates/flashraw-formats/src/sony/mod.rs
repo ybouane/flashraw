@@ -69,10 +69,14 @@ pub fn open_tiff<'a>(data: &'a [u8], tiff: Tiff<'a>, opts: &OpenOptions) -> Resu
     opts.limits.check_dims(width, height, if kind.four_samples() { 4 } else { 1 })?;
 
     let model = meta.model.clone();
-    let mut levels = Levels::from_tags(raw, &sr2::entries(data, &tiff));
+    let sr2 = sr2::entries(data, &tiff);
+    let mut levels = Levels::from_tags(raw, &sr2);
     levels.fill_defaults(width, kind.bits, matches!(kind.payload, Payload::Arw2 { .. }));
     db_lookup(&mut meta, kind.mode);
-    meta.lens_calibration = crate::lens::sony(raw);
+    meta.lens_calibration = crate::lens::sony(raw, &sr2);
+    if let Some(flashraw_core::EmbeddedLensData::Sony(lens)) = &mut meta.lens_calibration {
+        lens.maker_note_settings = model_id::makernote_corrections(data, &tiff);
+    }
 
     let entry = table::lookup("Sony", table_model(&model));
     let (mut black, mut cblack, mut white) = (levels.black.unwrap_or(0), levels.cblack, levels.white);

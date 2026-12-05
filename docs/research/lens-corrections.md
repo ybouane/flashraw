@@ -106,6 +106,19 @@ when the camera was set to another aspect: with default crop `w x h`, `W = max(w
   likewise.
 * Shading (experimental): gain `2^(2^(v / 8192 - 1) - 0.5)`.
 
+**SR2 fallback.** The encrypted SR2 directory (through `DNGPrivateData` 0xC634, tags 0x7200
+offset, 0x7201 length, 0x7221 key; decrypted with the stream FlashRaw already uses for black levels)
+holds the same tables as 0x7982 (distortion), 0x7980 (aberration) and 0x797D (shading). In 309
+sample files with both, all three are identical; 42 older files (NEX, SLT, first RX1 and RX100,
+Hasselblad Lunar) have them only there. FlashRaw uses the raw directory's and falls back to SR2
+(`SonyLensData::from_sr2`).
+
+**Settings of older bodies.** Where the raw directory has no setting, maker note tags 0x2013
+(distortion), 0x2012 (aberration) and 0x2011 (shading) give it: 0 off, 2 automatic, 0xFFFFFFFF not
+applicable. On the 33 SR2-only files with tables, 0x2013 matched the camera JPEG every time: 19 with
+0 had uncorrected JPEGs, 9 with 2 corrected ones, and 5 RX100 files with 0xFFFFFFFF corrected ones.
+Where the camera corrected, the tables bring the median residual from 2.57 to 0.15 pixels.
+
 **Limitations.** The settings tags describe what the camera did to its JPEG, not to the raw;
 FlashRaw applies the tables on request whatever they say. The camera JPEGs do not show the
 shading gain (best strength near 0), so shading is experimental. One body's JPEG was not

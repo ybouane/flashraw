@@ -36,13 +36,28 @@ fn rationals(e: Option<&Entry>) -> Vec<(i32, i32)> {
         .collect()
 }
 
-/// Sony ARW: the correction tables of the raw image directory.
-pub(crate) fn sony(raw: &Ifd) -> Option<EmbeddedLensData> {
+/// Sony ARW: the correction tables of the raw image directory, else those of the decrypted
+/// SR2 directory (`sr2`: tag and 16-bit words), which hold the same values where a file has
+/// both.
+pub(crate) fn sony(raw: &Ifd, sr2: &[(u16, Vec<u16>)]) -> Option<EmbeddedLensData> {
     let setting = |tag| raw.get(tag).and_then(|e| e.u16(0));
     let mut data = SonyLensData::default();
-    data.distortion = words(raw.get(0x7037));
-    data.chromatic_aberration = words(raw.get(0x7035));
-    data.vignetting = words(raw.get(0x7032));
+    let mut from_sr2 = false;
+    let mut table = |tag, fallback| {
+        let own = words(raw.get(tag));
+        if !own.is_empty() {
+            return own;
+        }
+        let Some((_, v)) = sr2.iter().find(|e| e.0 == fallback) else { return own };
+        // The count says how many of the words are used: the rest is padding.
+        let used = v.first().map_or(0, |&n| usize::from(n) + 1).min(v.len());
+        from_sr2 = true;
+        v[..used].iter().map(|&w| w as i16).collect()
+    };
+    data.distortion = table(0x7037, 0x7982);
+    data.chromatic_aberration = table(0x7035, 0x7980);
+    data.vignetting = table(0x7032, 0x797D);
+    data.from_sr2 = from_sr2;
     data.distortion_setting = setting(0x7036);
     data.chromatic_aberration_setting = setting(0x7034);
     data.vignetting_setting = setting(0x7031);
@@ -165,11 +180,21 @@ mod tests {
     fn sony_keeps_the_stored_tables() {
         let d = directory(&[(0x7036, 3, 1, le16(&[17])), (0x7037, 8, 4, le16(&[3, 5, -7, 9]))]);
         let ifd = parse_ifd_at(&d, ByteOrder::Little, 0, TiffOptions::default()).unwrap();
-        let Some(EmbeddedLensData::Sony(s)) = sony(&ifd) else { panic!("no data") };
+        let Some(EmbeddedLensData::Sony(s)) = sony(&ifd, &[]) else { panic!("no data") };
+        assert!(!s.from_sr2);
         assert_eq!(s.distortion, [3, 5, -7, 9]);
         assert_eq!((s.distortion_setting, s.vignetting.len()), (Some(17), 0));
         let none = directory(&[(0x100, 3, 1, le16(&[1]))]);
-        assert!(sony(&parse_ifd_at(&none, ByteOrder::Little, 0, TiffOptions::default()).unwrap()).is_none());
+        let none = parse_ifd_at(&none, ByteOrder::Little, 0, TiffOptions::default()).unwrap();
+        assert!(sony(&none, &[]).is_none());
+        // The SR2 tables stand in where the raw directory has none, cut to their count.
+        let sr2 = [(0x7982, vec![3, 5, 0xFFF9, 9, 0, 0]), (0x797D, vec![2, 0, 8192])];
+        let Some(EmbeddedLensData::Sony(s)) = sony(&none, &sr2) else { panic!("no data") };
+        assert_eq!((s.distortion, s.vignetting, s.from_sr2), (vec![3, 5, -7, 9], vec![2, 0, 8192], true));
+        assert!(s.chromatic_aberration.is_empty());
+        // The raw directory's own tables come first.
+        let Some(EmbeddedLensData::Sony(s)) = sony(&ifd, &sr2) else { panic!("no data") };
+        assert_eq!(s.distortion, [3, 5, -7, 9]);
     }
 
     #[test]
@@ -194,6 +219,6 @@ mod tests {
     fn oversized_tables_are_dropped() {
         let d = directory(&[(0x7037, 8, 600, le16(&vec![1; 600]))]);
         let ifd = parse_ifd_at(&d, ByteOrder::Little, 0, TiffOptions::default()).unwrap();
-        assert!(sony(&ifd).is_none());
+        assert!(sony(&ifd, &[]).is_none());
     }
 }
