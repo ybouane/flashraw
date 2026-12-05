@@ -510,14 +510,21 @@ fn dng_opcode_lists() {
     d.entries[n].2 = d.entries[n].3.len() as u32;
     let bytes = d.build();
     let raw = FlashRaw::open(&bytes[..]).unwrap();
-    let on = raw.decode(DecodeOptions::new(OutputFormat::RawU16)).unwrap();
-    let off = raw.decode(DecodeOptions { apply_opcodes: false, ..DecodeOptions::new(OutputFormat::RawU16) }).unwrap();
-    let (a, b) = (on.as_u16().unwrap(), off.as_u16().unwrap());
-    assert!(a.iter().zip(b).all(|(x, y)| *x == *y * 2)); // samples stay below 32768
-    assert!(on.stats.opcodes.iter().any(|n| n.contains("applied MapTable")), "{:?}", on.stats.opcodes);
-    // Region decodes use whole-buffer coordinates.
-    let r = raw.decode_region(flashraw::Rect::new(3, 2, 5, 4), DecodeOptions::new(OutputFormat::RawU16)).unwrap();
-    assert_eq!(r.as_u16().unwrap()[0], b[2 * W as usize + 3] * 2);
+    let norm = |apply_opcodes| {
+        let f = raw.decode(DecodeOptions { apply_opcodes, ..DecodeOptions::new(OutputFormat::NormalizedF32) }).unwrap();
+        (f.as_f32().unwrap().to_vec(), f.stats.opcodes.clone())
+    };
+    let ((a, notes), (b, _)) = (norm(true), norm(false));
+    // Samples and white level stay far below the table's top: doubling is exact.
+    assert!(a.iter().zip(&b).all(|(x, y)| *x >= *y));
+    assert!(a.iter().zip(&b).any(|(x, y)| *x > *y));
+    assert!(notes.iter().any(|n| n.contains("applied MapTable")), "{notes:?}");
+    // Sensor outputs are as stored, and regions use whole-buffer coordinates.
+    let stored = raw.decode(DecodeOptions::new(OutputFormat::RawU16)).unwrap();
+    assert_eq!(stored.as_u16().unwrap(), &samples()[..]);
+    let region = flashraw::Rect::new(3, 2, 5, 4);
+    let r = raw.decode_region(region, DecodeOptions::new(OutputFormat::NormalizedF32)).unwrap();
+    assert_eq!(r.as_f32().unwrap()[0], a[2 * W as usize + 3]);
 
     // List 2: rows scaled by 0.5 on normalised output; raw output untouched.
     let mut body = whole_region();

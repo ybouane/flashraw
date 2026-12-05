@@ -3,24 +3,96 @@
 //!
 //! Each list is applied in the domain the DNG specification defines for it:
 //!
-//! | list | applied to | outputs affected |
+//! | list | applied to | outputs |
 //! |---|---|---|
-//! | OpcodeList1 | stored sample values, whole-buffer coordinates | all |
+//! | OpcodeList1 | stored sample values, whole-buffer coordinates | normalized, RGB |
 //! | OpcodeList2 | linear reference values (black 0, white 1), active-area coordinates | normalized, RGB |
 //! | OpcodeList3 | demosaiced camera RGB, active-area coordinates | RGB |
 //!
-//! Geometric opcodes (warps, trims) and unknown ones are not applied here (warps are applied
-//! by [`crate::lens`] on request);
-//! they are listed in [`crate::DecodeStatistics::opcodes`] like everything that was.
+//! Sensor outputs hold the samples as the file stores them. An opcode the file marks as
+//! required is applied or the decode fails; an optional one may be left out, and every one is
+//! reported ([`OpcodeStatus`]). Warps are run by [`crate::lens`]: required ones always,
+//! optional ones when lens correction asks for them.
 
 use crate::process::{self, DevelopParams, Developed, RgbEncoding};
-use crate::{Demosaic, OutputFormat, RawPixelData};
-use flashraw_codecs::dng_opcodes::{self, Opcode, PlaneImage};
-use flashraw_core::{BlackLevel, FrameInfo, PixelData, RawImage, Rect, Result, WhiteLevel, par};
+use crate::{CorruptionPolicy, Demosaic, OpcodeState, OpcodeStatus, OutputFormat, RawPixelData};
+use flashraw_codecs::dng_opcodes::{self, Opcode, OpcodeEntry, PlaneImage};
+use flashraw_core::{BlackLevel, Error, FrameInfo, PixelData, RawImage, Rect, Result, WhiteLevel, par};
 
-/// Parsed opcode lists of a frame plus notes for the statistics.
+const WARP_RECTILINEAR2: u32 = 14;
+
+/// One opcode of a list.
+#[derive(Debug, Clone)]
+pub(crate) struct Entry {
+    pub entry: OpcodeEntry,
+    /// The decode may leave it out. For a `WarpRectilinear2` that stands in for a legacy
+    /// warp, only when both are optional.
+    pub optional: bool,
+    /// A legacy warp that the `WarpRectilinear2` before it replaces.
+    pub replaced: bool,
+}
+
+/// The entries of a list with the pairing rule of the DNG specification: an optional
+/// `WarpRectilinear2` replaces a `WarpRectilinear` or `WarpFisheye` that directly follows
+/// it. A `WarpRectilinear2` that cannot be read leaves its stand-in in place.
+pub(crate) fn pair(entries: Vec<OpcodeEntry>) -> Vec<Entry> {
+    let mut out: Vec<Entry> =
+        entries.into_iter().map(|e| Entry { optional: e.optional, entry: e, replaced: false }).collect();
+    for i in 1..out.len() {
+        let (before, after) = out.split_at_mut(i);
+        let (first, next) = (&mut before[i - 1], &mut after[0]);
+        let readable = matches!(&first.entry.op, Opcode::WarpRectilinear2 { planes, .. } if !planes.is_empty());
+        if first.entry.id == WARP_RECTILINEAR2
+            && first.entry.optional
+            && !first.replaced
+            && readable
+            && matches!(next.entry.id, 1 | 2)
+        {
+            next.replaced = true;
+            first.optional &= next.optional;
+        }
+    }
+    out
+}
+
+/// What a decode does with the opcode lists.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Request<'a> {
+    /// [`crate::DecodeOptions::apply_opcodes`].
+    pub apply: bool,
+    /// The output, or the host output with the same content as a GPU-resident one.
+    pub output: OutputFormat,
+    /// The result stays on the GPU, where no pixel opcode runs.
+    pub resident: bool,
+    pub half_size: bool,
+    pub policy: CorruptionPolicy,
+    /// Entries of list 3 that the lens correction runs, by position.
+    pub lens: &'a [usize],
+    /// The lens correction runs list 3 (so it decides about its gains).
+    pub lens_runs: bool,
+    pub lens_requested: bool,
+}
+
+impl Request<'_> {
+    /// How many of the three lists the output's stage includes.
+    fn stages(&self) -> usize {
+        match self.output {
+            OutputFormat::RawU16 | OutputFormat::RawF32 => 0,
+            OutputFormat::NormalizedF32 => 2,
+            _ => 3,
+        }
+    }
+}
+
+/// The opcode lists of a frame: what a decode applies of them and what became of each entry.
+#[derive(Default)]
 pub(crate) struct Lists {
+    entries: [Vec<Entry>; 3],
+    /// Why a list could not be read.
+    damaged: [Option<String>; 3],
+    /// The pixel opcodes the decode applies in each list's own stage.
     ops: [Vec<Opcode>; 3],
+    status: Vec<OpcodeStatus>,
     pub notes: Vec<String>,
 }
 
@@ -28,27 +100,145 @@ pub(crate) struct Lists {
 /// that scaling is exact).
 const REBUILT_HEADROOM: f32 = 16.0;
 
+fn name(op: &OpcodeEntry) -> String {
+    match &op.op {
+        Opcode::Other { id, .. } => format!("Opcode{id}"),
+        op => op.name().to_string(),
+    }
+}
+
 impl Lists {
-    /// Parse the lists of `info`; `None` when the frame carries none.
+    /// Parse the lists of `info`; `None` when the frame carries none. Nothing is applied
+    /// until [`Lists::resolve`].
     pub fn of(info: &FrameInfo) -> Option<Lists> {
         let raw = info.opcodes.as_ref()?;
-        let mut notes = Vec::new();
-        let ops = std::array::from_fn(|i| {
-            let b = &raw.lists[i];
-            if b.len() <= 4 {
-                return Vec::new();
+        let mut lists = Lists::default();
+        for (i, bytes) in raw.lists.iter().enumerate() {
+            if bytes.len() <= 4 {
+                continue;
             }
-            dng_opcodes::parse(b).unwrap_or_else(|e| {
-                notes.push(format!("OpcodeList{}: not applied ({e})", i + 1));
-                Vec::new()
-            })
-        });
-        Some(Lists { ops, notes })
+            match dng_opcodes::parse_entries(bytes) {
+                Ok(entries) => lists.entries[i] = pair(entries),
+                Err(e) => lists.damaged[i] = Some(e.to_string()),
+            }
+        }
+        Some(lists)
+    }
+
+    /// Choose what this decode applies. Fails when it would have to leave out an opcode the
+    /// file requires at a stage the output includes.
+    pub fn resolve(&mut self, request: &Request<'_>) -> Result<()> {
+        self.ops = Default::default();
+        self.status.clear();
+        self.notes.clear();
+        let stages = request.stages();
+        for i in 0..3 {
+            if let Some(why) = &self.damaged[i] {
+                if request.apply && i < stages && request.policy == CorruptionPolicy::Strict {
+                    return Err(Error::corrupt(format!("DNG OpcodeList{} cannot be read: {why}", i + 1)));
+                }
+                self.notes.push(format!("OpcodeList{}: not applied ({why})", i + 1));
+            }
+            for (k, e) in self.entries[i].iter().enumerate() {
+                let (state, reason) = self.fate(i, k, e, request).map_err(|why| {
+                    let message = format!(
+                        "DNG OpcodeList{} requires {}, which {why}; `apply_opcodes = false` develops without \
+                         the opcode lists",
+                        i + 1,
+                        name(&e.entry)
+                    );
+                    Error::NotAvailable(message)
+                })?;
+                if state == OpcodeState::Applied && e.entry.op.is_pixel_opcode() && !(i == 2 && request.lens_runs) {
+                    self.ops[i].push(e.entry.op.clone());
+                }
+                self.status.push(OpcodeStatus {
+                    list: i as u8 + 1,
+                    index: k as u32,
+                    id: e.entry.id,
+                    name: name(&e.entry),
+                    optional: e.optional,
+                    preview_skippable: e.entry.preview_only,
+                    state,
+                    reason,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// What happens to entry `k` of list `i`; an error says why a required one cannot be
+    /// applied.
+    fn fate(
+        &self,
+        i: usize,
+        k: usize,
+        e: &Entry,
+        r: &Request<'_>,
+    ) -> Result<(OpcodeState, &'static str), &'static str> {
+        use OpcodeState::{Applied, Pending, Skipped};
+        let op = &e.entry.op;
+        let skip = |why: &'static str| Ok((Skipped, why));
+        // Leaving it out is only allowed for an optional opcode.
+        let miss = |why: &'static str| if e.optional { Ok((Skipped, why)) } else { Err(why) };
+        if e.replaced {
+            return skip("replaced by the WarpRectilinear2 before it");
+        }
+        if i == 2 && r.lens.contains(&k) {
+            return Ok((Applied, ""));
+        }
+        if !r.apply {
+            return Ok((Pending, "opcode lists are switched off"));
+        }
+        if i >= r.stages() {
+            return Ok((
+                Pending,
+                if r.stages() == 0 { "the sensor data is as stored" } else { "applies after demosaicing" },
+            ));
+        }
+        if e.entry.preview_only && r.half_size {
+            return skip("may be skipped for previews");
+        }
+        if op.is_pixel_opcode() {
+            if i == 2 && r.lens_runs && matches!(op, Opcode::FixVignetteRadial { .. }) {
+                // The lens correction runs every other pixel opcode of list 3 it is given.
+                return skip("vignetting correction is off");
+            }
+            if r.resident {
+                return if e.optional {
+                    Ok((Pending, "not run on a GPU-resident output"))
+                } else {
+                    Err("does not run on a GPU-resident output")
+                };
+            }
+            if i == 2 && r.half_size && !binnable(op) {
+                return miss("does not run on half-size output");
+            }
+            return Ok((Applied, ""));
+        }
+        if i == 2 && op.is_warp() {
+            if !e.optional {
+                return Err("cannot be applied to this file (damaged, or an unsupported sensor layout)");
+            }
+            return skip(if r.lens_requested { "left out by the lens options" } else { "applied by lens correction" });
+        }
+        miss("FlashRaw does not implement here")
+    }
+
+    /// The statuses of the last [`Lists::resolve`].
+    pub fn into_status(self) -> Vec<OpcodeStatus> {
+        self.status
     }
 
     /// Lists 1 and 2 alone, for a develop whose list 3 is run by the lens correction.
     pub(crate) fn without_list3(&self) -> Lists {
-        Lists { ops: [self.ops[0].clone(), self.ops[1].clone(), Vec::new()], notes: Vec::new() }
+        Lists { ops: [self.ops[0].clone(), self.ops[1].clone(), Vec::new()], ..Lists::default() }
+    }
+
+    /// Lists applying `ops` as they are.
+    #[cfg(test)]
+    pub(crate) fn from_ops(ops: [Vec<Opcode>; 3]) -> Lists {
+        Lists { ops, ..Lists::default() }
     }
 
     /// Whether list 2 works row by row, so that the develop can run on any part of the frame
@@ -57,42 +247,14 @@ impl Lists {
         self.ops[1].iter().all(|o| o.is_row_local())
     }
 
-    /// Whether list `i` (0-based) holds an opcode that would change pixels.
+    /// Whether list `i` (0-based) changes pixels in this decode.
     pub fn has_pixel_ops(&self, i: usize) -> bool {
-        self.ops[i].iter().any(|o| o.is_pixel_opcode())
+        !self.ops[i].is_empty()
     }
 
-    /// Whether any list changes the given output.
-    #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
-    pub fn affects(&self, output: OutputFormat) -> bool {
-        match output.host_equivalent() {
-            OutputFormat::RawU16 | OutputFormat::RawF32 => self.has_pixel_ops(0),
-            OutputFormat::NormalizedF32 => self.has_pixel_ops(0) || self.has_pixel_ops(1),
-            _ => (0..3).any(|i| self.has_pixel_ops(i)),
-        }
-    }
-
-    fn record(&mut self, i: usize, skipped: &[&str]) {
-        let mut applied: Vec<&str> = Vec::new();
-        for op in &self.ops[i] {
-            if op.is_pixel_opcode() {
-                applied.push(op.name());
-            }
-        }
-        if !applied.is_empty() {
-            self.notes.push(format!("OpcodeList{}: applied {}", i + 1, summarize(&applied)));
-        }
-        if !skipped.is_empty() {
-            self.notes.push(format!("OpcodeList{}: not applied {}", i + 1, summarize(skipped)));
-        }
-    }
-
-    /// Note list `i` as not applied to this output.
-    pub(crate) fn record_unused(&mut self, i: usize, why: &str) {
-        let names: Vec<&str> = self.ops[i].iter().map(|o| o.name()).collect();
-        if !names.is_empty() {
-            self.notes.push(format!("OpcodeList{}: not applied {} ({why})", i + 1, summarize(&names)));
-        }
+    /// Whether the decode applies any pixel opcode (outside the lens correction).
+    pub fn any_pixel_ops(&self) -> bool {
+        (0..3).any(|i| self.has_pixel_ops(i))
     }
 
     /// OpcodeList1 on the decoded sensor buffer (stored values). `origin` is the
@@ -118,11 +280,7 @@ impl Lists {
             };
             dng_opcodes::apply(ops, &mut pi, period, scale, parallel)
         };
-        if !self.has_pixel_ops(0) {
-            self.record_unused(0, "no pixel opcodes");
-            return;
-        }
-        let skipped = match &mut img.data {
+        match &mut img.data {
             PixelData::U16(v) if dng_opcodes::u16_exact(ops) => {
                 // Tables and bad-pixel repairs work on the stored integers directly.
                 let mut pi = PlaneImage {
@@ -136,7 +294,7 @@ impl Lists {
                     full_width: info.width as usize,
                     full_height: info.height as usize,
                 };
-                dng_opcodes::apply_u16(ops, &mut pi, period, parallel).unwrap_or_default()
+                dng_opcodes::apply_u16(ops, &mut pi, period, parallel);
             }
             PixelData::U16(v) => {
                 let mut f = vec![0f32; v.len()];
@@ -146,21 +304,21 @@ impl Lists {
                         *d = s as f32;
                     }
                 });
-                let skipped = window(&mut f, 1.0);
+                window(&mut f, 1.0);
                 par::for_each_row_chunk(v, w * cpp, 64, parallel, |y0, rows| {
                     let src = &f[y0 * w * cpp..y0 * w * cpp + rows.len()];
                     for (d, &s) in rows.iter_mut().zip(src) {
                         *d = s.round().clamp(0.0, 65535.0) as u16;
                     }
                 });
-                skipped
             }
             // Float samples: tables and constants address the 16-bit range of [0, white].
-            PixelData::F32(v) => window(v, 65535.0 / info.white_level.max().max(1) as f32),
+            PixelData::F32(v) => {
+                window(v, 65535.0 / info.white_level.max().max(1) as f32);
+            }
         };
         // The samples changed: a maximum measured during decoding no longer holds.
         img.float_max = None;
-        self.record(0, &skipped);
     }
 
     /// OpcodeList2 on normalised samples (`data`: the frame buffer, `width` pixels of
@@ -178,25 +336,21 @@ impl Lists {
             return;
         }
         let height = (data.len() / (width as usize * cpp as usize).max(1)) as u32;
-        let skipped = match active_window(info, origin, width, height) {
-            Some((local, x0, y0)) => {
-                let start = (local.y as usize * width as usize + local.x as usize) * cpp as usize;
-                let mut pi = PlaneImage {
-                    data: &mut data[start..],
-                    width: local.width as usize,
-                    height: local.height as usize,
-                    planes: cpp as usize,
-                    stride: width as usize,
-                    x0,
-                    y0,
-                    full_width: info.active_area.width as usize,
-                    full_height: info.active_area.height as usize,
-                };
-                dng_opcodes::apply(&self.ops[1], &mut pi, cfa_period(info), 65535.0, parallel)
-            }
-            None => Vec::new(),
-        };
-        self.record(1, &skipped);
+        if let Some((local, x0, y0)) = active_window(info, origin, width, height) {
+            let start = (local.y as usize * width as usize + local.x as usize) * cpp as usize;
+            let mut pi = PlaneImage {
+                data: &mut data[start..],
+                width: local.width as usize,
+                height: local.height as usize,
+                planes: cpp as usize,
+                stride: width as usize,
+                x0,
+                y0,
+                full_width: info.active_area.width as usize,
+                full_height: info.active_area.height as usize,
+            };
+            dng_opcodes::apply(&self.ops[1], &mut pi, cfa_period(info), 65535.0, parallel);
+        }
     }
 
     /// OpcodeList3 on demosaiced camera RGB covering the active-area window returned by
@@ -223,8 +377,7 @@ impl Lists {
             full_width: info.active_area.width as usize,
             full_height: info.active_area.height as usize,
         };
-        let skipped = dng_opcodes::apply(&self.ops[2], &mut pi, 1, 65535.0, parallel);
-        self.record(2, &skipped);
+        dng_opcodes::apply(&self.ops[2], &mut pi, 1, 65535.0, parallel);
     }
 }
 
@@ -259,13 +412,6 @@ impl Lists {
         // ---- Stage 1: normalised samples with OpcodeList2 ----
         let streamed2 = self.ops[1].iter().all(|o| o.is_row_local());
         let full: Option<Vec<f32>> = if streamed2 {
-            if !self.ops[1].is_empty() {
-                let skipped: Vec<&str> = match window {
-                    Some(_) => self.ops[1].iter().filter(|o| !o.is_pixel_opcode()).map(|o| o.name()).collect(),
-                    None => Vec::new(),
-                };
-                self.record(1, &skipped);
-            }
             None
         } else {
             let mut norm = process::normalize(img, info, origin, parallel);
@@ -311,11 +457,7 @@ impl Lists {
             }
         };
         let mut lparams = params.clone();
-        let staged3 = self.has_pixel_ops(2) && params.demosaic != Demosaic::HalfSize && window.is_some();
-        if !staged3 {
-            if self.has_pixel_ops(2) {
-                self.record_unused(2, "half-size output");
-            }
+        if !self.has_pixel_ops(2) || window.is_none() {
             return process::develop_staged(img, &linfo, origin, &lparams, enc, parallel, Some(&rows), None);
         }
         // ---- Stage 2: OpcodeList3 on camera RGB of the active-area window ----
@@ -323,11 +465,13 @@ impl Lists {
         // The output is the requested crop inside the window.
         let c = params.crop.intersect(&win).unwrap_or(win);
         lparams.crop = c;
-        let ops3 = self.ops[2].clone();
-        let skipped3: Vec<&'static str> = ops3.iter().filter(|o| !o.is_pixel_opcode()).map(|o| o.name()).collect();
+        let binning = if params.demosaic == Demosaic::HalfSize { 2 } else { 1 };
+        let ops3: Vec<Opcode> = self.ops[2].iter().filter(|o| binning == 1 || binnable(o)).cloned().collect();
         let (bx, by) = (x0 + (c.x - win.x) as usize, y0 + (c.y - win.y) as usize);
-        let cw = c.width as usize;
-        if let Some(ops) = dng_opcodes::RowOps::new(&ops3, cw, 3, bx, full_w, full_h, 65535.0) {
+        let cw = c.width as usize / binning;
+        if let Some(ops) =
+            dng_opcodes::RowOps::binned(&ops3, cw, 3, bx, full_w, full_h, 65535.0, binning).filter(|_| cw > 0)
+        {
             // Opcodes clip their results at white, which would cut rebuilt channels back.
             // Gains are multiplications, so with only those they run on values scaled down
             // (and back up), with room above white.
@@ -345,15 +489,17 @@ impl Lists {
                     if headroom != 1.0 {
                         row.iter_mut().for_each(|v| *v *= 1.0 / headroom);
                     }
-                    ops.apply(by + first + j, row);
+                    ops.apply(by + (first + j) * binning, row);
                     if headroom != 1.0 {
                         row.iter_mut().for_each(|v| *v *= headroom);
                     }
                 }
             };
-            let r = process::develop_staged(img, &linfo, origin, &lparams, enc, parallel, Some(&rows), Some(&list3));
-            self.record(2, &skipped3);
-            return r;
+            return process::develop_staged(img, &linfo, origin, &lparams, enc, parallel, Some(&rows), Some(&list3));
+        }
+        if binning > 1 {
+            // `resolve` leaves repairs and pitched areas out of half-size decodes.
+            return process::develop_staged(img, &linfo, origin, &lparams, enc, parallel, Some(&rows), None);
         }
         // Bad-pixel repairs in list 3: camera RGB of the whole window, list 3, then the rest.
         let cam = DevelopParams { crop: win, ..lparams.camera_rgb() };
@@ -400,8 +546,26 @@ impl Lists {
         Ok(process::encode_image(out, enc, &params.curve, params.tone.as_deref(), params.orientation, parallel))
     }
 
-    pub fn into_notes(self) -> Vec<String> {
-        self.notes
+    /// The statuses as sentences, one per list and outcome, after the other notes.
+    pub fn notes(&self) -> Vec<String> {
+        let mut notes = self.notes.clone();
+        for list in 1..=3u8 {
+            let of = |state_applied: bool| {
+                self.status.iter().filter(move |s| s.list == list && (s.state == OpcodeState::Applied) == state_applied)
+            };
+            let applied: Vec<&str> = of(true).map(|s| s.name.as_str()).collect();
+            if !applied.is_empty() {
+                notes.push(format!("OpcodeList{list}: applied {}", summarize(&applied)));
+            }
+            let mut reasons: Vec<&str> = of(false).map(|s| s.reason).collect();
+            reasons.sort_unstable();
+            reasons.dedup();
+            for why in reasons {
+                let names: Vec<&str> = of(false).filter(|s| s.reason == why).map(|s| s.name.as_str()).collect();
+                notes.push(format!("OpcodeList{list}: not applied {} ({why})", summarize(&names)));
+            }
+        }
+        notes
     }
 }
 
@@ -417,6 +581,11 @@ pub(crate) fn active_window(
     let a = info.active_area;
     let i = a.intersect(&frame)?;
     Some((Rect::new(i.x - origin.0, i.y - origin.1, i.width, i.height), (i.x - a.x) as usize, (i.y - a.y) as usize))
+}
+
+/// Whether a list-3 opcode can work on the binned pixels of a half-size develop.
+pub(crate) fn binnable(op: &Opcode) -> bool {
+    op.is_row_local() && op.region().is_none_or(|r| r.row_pitch <= 1 && r.col_pitch <= 1)
 }
 
 fn cfa_period(info: &FrameInfo) -> usize {
@@ -471,7 +640,7 @@ mod tests {
         params: &DevelopParams,
         enc: RgbEncoding,
     ) -> (u32, u32, u32, RawPixelData) {
-        let mut l = Lists { ops: ops.clone(), notes: Vec::new() };
+        let mut l = Lists::from_ops(ops.clone());
         let mut norm = process::normalize(img, info, origin, false);
         l.apply_list2(&mut norm, img.width, img.cpp, info, origin, false);
         norm.iter_mut().for_each(|v| *v *= 65535.0);
@@ -486,11 +655,33 @@ mod tests {
         linfo.black_level = BlackLevel::uniform(0.0);
         linfo.white_level = WhiteLevel::uniform(65535);
         let window = active_window(info, origin, img.width, img.height);
-        if !l.has_pixel_ops(2) || params.demosaic == Demosaic::HalfSize || window.is_none() {
+        let half = params.demosaic == Demosaic::HalfSize;
+        if !l.has_pixel_ops(2) || window.is_none() {
             let d = process::develop(&lin, &linfo, origin, params, false).unwrap();
             return process::encode_image(d, enc, &params.curve, params.tone.as_deref(), params.orientation, false);
         }
         let (win, x0, y0) = window.unwrap();
+        if half {
+            // The binned camera RGB of the output area, the row-local opcodes at the full
+            // resolution positions, then colour.
+            let c = params.crop.intersect(&win).unwrap_or(win);
+            let cam = DevelopParams { crop: c, ..params.camera_rgb() };
+            let mut dev = process::develop(&lin, &linfo, origin, &cam, false).unwrap();
+            let ops3: Vec<Opcode> = ops[2].iter().filter(|o| o.is_row_local()).cloned().collect();
+            let (full_w, full_h) = (info.active_area.width as usize, info.active_area.height as usize);
+            let bx = x0 + (c.x - win.x) as usize;
+            let rows =
+                dng_opcodes::RowOps::binned(&ops3, dev.width as usize, 3, bx, full_w, full_h, 65535.0, 2).unwrap();
+            for (j, row) in dev.rgb.chunks_exact_mut(dev.width as usize * 3).enumerate() {
+                rows.apply(y0 + (c.y - win.y) as usize + 2 * j, row);
+            }
+            let finish = |p: &[f32]| {
+                let p = [p[0], p[1], p[2]];
+                process::finish_rgb(p, &params.wb, &params.cam_to_rgb, params.levels, params.highlights, &params.recon)
+            };
+            dev.rgb = dev.rgb.chunks_exact(3).flat_map(finish).collect();
+            return process::encode_image(dev, enc, &params.curve, params.tone.as_deref(), params.orientation, false);
+        }
         let cam = DevelopParams { crop: win, ..params.camera_rgb() };
         let mut dev = process::develop(&lin, &linfo, origin, &cam, false).unwrap();
         l.apply_list3(&mut dev.rgb, dev.width, dev.height, info, x0, y0, false);
@@ -590,7 +781,7 @@ mod tests {
                     ] {
                         let want = reference(ops, &img, &info, origin, &params, enc);
                         for parallel in [false, true] {
-                            let mut l = Lists { ops: ops.clone(), notes: Vec::new() };
+                            let mut l = Lists::from_ops(ops.clone());
                             let got = l.develop(&img, &info, origin, &params, enc, parallel).unwrap();
                             assert_eq!(got, want, "{enc:?} orientation {o} {demosaic:?} origin {origin:?}");
                         }

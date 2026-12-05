@@ -508,7 +508,7 @@ fn error_json(path: &Path, e: &flashraw::Error) -> Value {
     v
 }
 
-pub fn verify(path: &Path, dump_dir: Option<&Path>, apply_opcodes: bool, policy: CorruptionPolicy) -> Value {
+pub fn verify(path: &Path, dump_dir: Option<&Path>, policy: CorruptionPolicy) -> Value {
     let t0 = std::time::Instant::now();
     let raw =
         match FlashRaw::open_path_with_options(path, flashraw::OpenOptions::default().with_limits(crate::limits())) {
@@ -519,10 +519,8 @@ pub fn verify(path: &Path, dump_dir: Option<&Path>, apply_opcodes: bool, policy:
     let m = raw.metadata().clone();
     let info = raw.frame_info().clone();
     let t1 = std::time::Instant::now();
-    // By default sensor data as stored, without DNG opcode lists applied, so the hashes
-    // describe the payload decode alone.
+    // Sensor data as stored, so the hashes describe the payload decode alone.
     let opts = DecodeOptions {
-        apply_opcodes,
         corruption_policy: policy,
         limits: crate::limits(),
         ..DecodeOptions::new(OutputFormat::RawU16)
@@ -752,7 +750,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("float.dng");
         std::fs::write(&path, float_dng()).unwrap();
-        let v = verify(&path, None, false, CorruptionPolicy::default());
+        let v = verify(&path, None, CorruptionPolicy::default());
         let _ = std::fs::remove_dir_all(&dir);
         assert!(v.get("error").is_none(), "{v}");
         // Floats in [0, 1] are scaled to 16383 for the integer output; white and black follow.

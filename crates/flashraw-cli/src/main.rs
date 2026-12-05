@@ -208,10 +208,6 @@ enum Cmd {
         /// Also write raw u16 samples to `<file>.flashraw.u16` next to the output dir.
         #[arg(long)]
         dump_dir: Option<PathBuf>,
-        /// Hash the samples with DNG opcode lists applied (the default decode). Without
-        /// it, samples are hashed as stored (the payload decode alone).
-        #[arg(long)]
-        apply_opcodes: bool,
         /// Fail on truncated or corrupt sensor data instead of recovering it (recovered
         /// files report `incomplete` and `warnings`).
         #[arg(long)]
@@ -542,10 +538,10 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        Cmd::Verify { files, json, dump_dir, apply_opcodes, strict } => {
+        Cmd::Verify { files, json, dump_dir, strict } => {
             let mut failed = false;
             for f in &files {
-                let r = output::verify(f, dump_dir.as_deref(), apply_opcodes, policy(strict));
+                let r = output::verify(f, dump_dir.as_deref(), policy(strict));
                 if r.get("error").is_some() {
                     failed = true;
                 }

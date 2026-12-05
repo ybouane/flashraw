@@ -260,14 +260,10 @@ fn lens_gains(tables: &[crate::lens::GainTable]) -> Vec<flashraw_gpu::LensGain<'
         .collect()
 }
 
-/// The lens correction asked for, when it changes pixels of this file (four-colour and
-/// staggered sensors are not covered, see the CPU path).
+/// The lens correction of a decode, when it changes pixels of this file.
 fn active_lens(raw: &FlashRaw<'_>, opts: &DecodeOptions) -> Option<crate::lens::Plan> {
-    let plan = crate::lens::plan(raw, opts.lens_correction.as_ref()?);
-    let info = raw.frame_info();
-    let blocked =
-        info.cfa.and_then(|c| c.four_colour_order()).is_some() || crate::stagger::of(raw.metadata(), info).is_some();
-    (plan.is_active() && !blocked).then_some(plan)
+    let c = raw.corrections(opts).ok()?;
+    c.plan.filter(|p| c.run && p.is_active())
 }
 
 /// A lens correction the GPU kernel does not do: several passes, a region (which is cut from the
@@ -287,6 +283,8 @@ fn lens_needs_cpu(raw: &FlashRaw<'_>, opts: &DecodeOptions) -> bool {
 /// there, so that is an error. Every way into the GPU path asks this: the settings of a decode
 /// are never dropped to keep it on the GPU.
 fn needs_cpu(raw: &FlashRaw<'_>, opts: &DecodeOptions) -> Result<bool> {
+    // Fails for a required opcode that neither path (or, for a resident result, the GPU) runs.
+    let lists = raw.corrections(opts)?.lists;
     let resident = opts.output.is_gpu_resident();
     let base = opts.output.host_equivalent();
     // The PPG and RCD demosaics, the `blend` and `reconstruct` highlight modes, the white balance
@@ -320,10 +318,7 @@ fn needs_cpu(raw: &FlashRaw<'_>, opts: &DecodeOptions) -> Result<bool> {
         return Ok(true);
     }
     // DNG opcode lists that change this output are applied by the CPU pipeline.
-    if !resident
-        && opts.apply_opcodes
-        && crate::opcodes::Lists::of(raw.frame_info()).is_some_and(|l| l.affects(base))
-        && !matches!(opts.backend, Backend::Cpu | Backend::CpuSimd)
+    if !resident && lists.is_some_and(|l| l.any_pixel_ops()) && !matches!(opts.backend, Backend::Cpu | Backend::CpuSimd)
     {
         return Ok(true);
     }
@@ -457,14 +452,6 @@ pub(crate) fn decode(raw: &FlashRaw<'_>, opts: &DecodeOptions, t0: f64, profiler
     }
 }
 
-/// The GPU pipeline only runs when no opcode list changes the output (see [`select`]),
-/// or for GPU-resident outputs, which do not apply them.
-fn gpu_opcode_notes(raw: &FlashRaw<'_>) -> Vec<String> {
-    let Some(mut l) = crate::opcodes::Lists::of(raw.frame_info()) else { return Vec::new() };
-    (0..3).for_each(|i| l.record_unused(i, "GPU pipeline"));
-    l.into_notes()
-}
-
 impl FlashRaw<'_> {
     /// Asynchronous GPU decode (required in the browser, where the GPU cannot be
     /// waited on synchronously; also usable on native). Uses the GPU path (call
@@ -532,6 +519,7 @@ async fn run(
     let info = raw.decoder.frame_info();
     let base = opts.output.host_equivalent();
     let resident = opts.output.is_gpu_resident();
+    let lists = raw.corrections(opts)?.lists;
     let full = Rect::full(info.width, info.height);
     let win = match opts.region {
         Some(r) => r.intersect(&full).ok_or_else(|| Error::InvalidArgument(format!("region {r} outside {full}")))?,
@@ -697,8 +685,8 @@ async fn run(
         }
         (_, None) => {
             // Nothing to correct (or nothing that applies): say so, as the CPU path does.
-            if let Some(o) = &opts.lens_correction {
-                let mut report = crate::lens::plan(raw, o).report();
+            if let Some(plan) = raw.corrections(opts)?.plan {
+                let mut report = plan.report();
                 (report.distortion, report.chromatic_aberration, report.vignetting) = (false, false, false);
                 let area = translate(info.active_area);
                 report.area = [
@@ -828,7 +816,7 @@ async fn run(
         total_ms: flashraw_core::profile::now_ms() - t0 + raw.parse_ms,
         input_bytes: raw.bytes().len() as u64,
         output_bytes: data.byte_len() as u64,
-        opcodes: gpu_opcode_notes(raw),
+        opcodes: lists.as_ref().map(|l| l.notes()).unwrap_or_default(),
     };
     Ok(RawFrame {
         width,
@@ -857,6 +845,7 @@ async fn run(
         stats,
         warnings: dctx.take_warnings(),
         source: crate::FrameSource::Sensor,
+        opcodes: lists.map(|l| l.into_status()).unwrap_or_default(),
         color_space: output.as_ref().map_or(crate::ColorSpace::Srgb, |o| o.color_space),
         icc: output.as_ref().and_then(|o| o.profile_for(opts.output)),
         tone_hint: raw.tone_hint(opts),

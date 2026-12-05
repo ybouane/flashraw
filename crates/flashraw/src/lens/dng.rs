@@ -1,11 +1,24 @@
 //! The lens operations of DNG opcode list 3 (DNG specification, "Opcode List Processing").
 
 use super::model::{ChannelWarp, GainFn, RadialFn, RadialGain, Warp};
-use super::{CorrectionInfo, CorrectionStatus, LensCorrections, LensSource, Plan, PlanStep, info};
+use super::{CorrectionInfo, CorrectionStatus, LensCorrections, LensSource, Plan, PlanStep, WarpStep, info};
 use crate::FlashRaw;
-use flashraw_codecs::dng_opcodes::{self, Opcode, OpcodeEntry};
+use crate::opcodes::{Entry, binnable, pair};
+use flashraw_codecs::dng_opcodes::{self, Opcode};
 
-const WARP_RECTILINEAR2: u32 = 14;
+/// What a plan takes from list 3 besides what the lens options ask for.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Mode {
+    /// Required opcodes are applied whatever the options say.
+    pub required: bool,
+    /// There are no lens options: a plan only when the file requires one.
+    pub only_required: bool,
+    pub half_size: bool,
+    /// The result stays on the GPU, so only the lens kernel can apply a required gain.
+    pub resident: bool,
+    /// The plan runs the pixel opcodes of list 3 at their places.
+    pub pixel_ops: bool,
+}
 
 /// The image the opcodes of list 3 work on.
 #[derive(Debug, Clone, Copy)]
@@ -92,31 +105,30 @@ fn lens_op(op: &Opcode, image: Image) -> Option<Lens> {
     })
 }
 
-/// The entries of list 3 after the skip rule: an optional WarpRectilinear2 replaces a
-/// WarpRectilinear or WarpFisheye that directly follows it.
-fn entries(list: &[u8]) -> Option<Vec<OpcodeEntry>> {
-    let all = dng_opcodes::parse_entries(list).ok()?;
-    let mut skip = false;
-    Some(
-        all.into_iter()
-            .filter(|e| {
-                let skipped = skip && matches!(e.id, 1 | 2);
-                skip = !skipped && e.id == WARP_RECTILINEAR2 && e.optional;
-                !skipped
-            })
-            .collect(),
-    )
+/// The entries of list 3 that take part, with their positions (see [`pair`]).
+fn entries(list: &[u8]) -> Option<Vec<(usize, Entry)>> {
+    let all = pair(dng_opcodes::parse_entries(list).ok()?);
+    Some(all.into_iter().enumerate().filter(|(_, e)| !e.replaced).collect())
 }
 
 /// The plan of a DNG with lens opcodes; `None` for other files.
-pub(super) fn plan(raw: &FlashRaw<'_>, (distortion, aberration, vignetting): (f64, f64, f64)) -> Option<Plan> {
+pub(super) fn plan(
+    raw: &FlashRaw<'_>,
+    (distortion, aberration, vignetting): (f64, f64, f64),
+    mode: Mode,
+) -> Option<Plan> {
     let frame = raw.frame_info();
     let list = &frame.opcodes.as_ref()?.lists[2];
     if list.len() <= 4 {
         return None;
     }
     let entries = entries(list)?;
-    if !entries.iter().any(|e| matches!(e.id, 1 | 2 | 3 | WARP_RECTILINEAR2)) {
+    let skipped = |e: &Entry| mode.half_size && e.entry.preview_only;
+    if !entries.iter().any(|(_, e)| e.entry.op.is_warp() || e.entry.id == 3) {
+        return None;
+    }
+    let needed = |e: &Entry| !e.optional && !skipped(e) && (e.entry.op.is_warp() || (mode.resident && e.entry.id == 3));
+    if mode.only_required && !entries.iter().any(|(_, e)| needed(e)) {
         return None;
     }
     let scale = raw.metadata().dng.as_ref().and_then(|d| d.default_scale);
@@ -135,8 +147,9 @@ pub(super) fn plan(raw: &FlashRaw<'_>, (distortion, aberration, vignetting): (f6
     let damaged = || info(CorrectionStatus::InvalidMetadata, "a warp opcode is damaged");
     let mut plan = Plan::default();
     let mut ops: Vec<Opcode> = Vec::new();
-    for e in &entries {
-        match lens_op(&e.op, image) {
+    for (index, e) in entries.iter().filter(|(_, e)| !skipped(e)) {
+        let forced = mode.required && !e.optional;
+        match lens_op(&e.entry.op, image) {
             Some(Lens::Warp(Some(w))) => {
                 let (moves, splits) = (w.distorts(), w.has_aberration());
                 if moves {
@@ -145,35 +158,59 @@ pub(super) fn plan(raw: &FlashRaw<'_>, (distortion, aberration, vignetting): (f6
                 if splits {
                     found.chromatic_aberration = available();
                 }
-                let d = if moves { distortion } else { 0.0 };
-                let a = if splits { aberration } else { 0.0 };
+                let strength = |part: bool, asked: f64| match (part, forced) {
+                    (false, _) => 0.0,
+                    (true, true) => 1.0,
+                    (true, false) => asked,
+                };
+                let (d, a) = (strength(moves, distortion), strength(splits, aberration));
                 if d > 0.0 || a > 0.0 {
                     flush(&mut ops, &mut plan.steps);
                     plan.distortion = plan.distortion.max(d);
                     plan.aberration = plan.aberration.max(a);
-                    plan.steps.push(PlanStep::Warp(w));
+                    plan.steps.push(PlanStep::Warp(WarpStep { warp: w, distortion: d, aberration: a }));
+                }
+                if d > 0.0 || a > 0.0 || forced {
+                    plan.used.push(*index);
                 }
             }
             // A damaged warp does not hide a good one.
             Some(Lens::Warp(None)) if found.distortion.status == CorrectionStatus::Available => {}
             Some(Lens::Warp(None)) => found.distortion = damaged(),
             Some(Lens::Gain(g)) => {
-                if g.is_plausible(1.0) {
-                    found.vignetting = available();
-                    if vignetting > 0.0 {
-                        flush(&mut ops, &mut plan.steps);
-                        plan.vignetting = vignetting;
-                        plan.steps.push(PlanStep::Gain(g, true));
-                    }
+                // Without lens options the gain is applied as written, like any pixel opcode.
+                let as_written = forced || mode.only_required;
+                let plausible = g.is_plausible(1.0);
+                found.vignetting = if plausible || as_written {
+                    available()
                 } else {
-                    found.vignetting = info(CorrectionStatus::InvalidMetadata, "implausible gains");
+                    info(CorrectionStatus::InvalidMetadata, "implausible gains")
+                };
+                let strength = match (as_written, plausible) {
+                    (true, _) if forced || mode.pixel_ops => 1.0,
+                    (false, true) => vignetting,
+                    _ => 0.0,
+                };
+                if strength > 0.0 {
+                    flush(&mut ops, &mut plan.steps);
+                    plan.vignetting = plan.vignetting.max(strength);
+                    plan.steps.push(PlanStep::Gain(g, true, strength));
+                    plan.used.push(*index);
                 }
             }
-            None if e.op.is_pixel_opcode() => ops.push(e.op.clone()),
+            None if e.entry.op.is_pixel_opcode() && (!mode.half_size || binnable(&e.entry.op)) => {
+                ops.push(e.entry.op.clone());
+                if mode.pixel_ops {
+                    plan.used.push(*index);
+                }
+            }
             None => {}
         }
     }
     flush(&mut ops, &mut plan.steps);
+    if !mode.pixel_ops {
+        plan.steps.retain(|s| !matches!(s, PlanStep::Opcodes(_)));
+    }
     plan.found = found;
     Some(plan)
 }
@@ -209,7 +246,7 @@ mod tests {
 
     fn first_warp(bytes: &[u8]) -> Warp {
         let e = entries(bytes).unwrap();
-        match lens_op(&e[0].op, IMAGE) {
+        match lens_op(&e[0].1.entry.op, IMAGE) {
             Some(Lens::Warp(Some(w))) => w,
             _ => panic!("not a warp"),
         }
@@ -256,7 +293,7 @@ mod tests {
         two.extend([0.0; 16]);
         two.extend([0.0, 1.0, 0.5, 0.5]);
         let vignette = vec![0.1, 0.0, 0.0, 0.0, 0.0, 0.5, 0.5];
-        let ids = |bytes: Vec<u8>| entries(&bytes).unwrap().iter().map(|e| e.id).collect::<Vec<_>>();
+        let ids = |bytes: Vec<u8>| entries(&bytes).unwrap().iter().map(|(_, e)| e.entry.id).collect::<Vec<_>>();
         let wr2 = |optional| (14, optional, two.clone(), Some(0));
         assert_eq!(ids(list(&[wr2(1), (1, 0, rect.clone(), None)])), [14]);
         assert_eq!(ids(list(&[wr2(0), (1, 0, rect.clone(), None)])), [14, 1]);
@@ -266,11 +303,25 @@ mod tests {
     }
 
     #[test]
+    fn a_required_legacy_warp_makes_its_replacement_required() {
+        let rect = vec![1.0, 0.01, 0.0, 0.0, 0.0, 0.0, 0.5, 0.5];
+        let mut two = vec![1.0];
+        two.extend([0.0; 16]);
+        two.extend([0.0, 1.0, 0.5, 0.5]);
+        // (WarpRectilinear2 flags, legacy flags) -> whether the replacement may be left out.
+        for (legacy, optional) in [(0, false), (1, true)] {
+            let e = entries(&list(&[(14, 1, two.clone(), Some(0)), (1, legacy, rect.clone(), None)])).unwrap();
+            assert_eq!(e.len(), 1);
+            assert_eq!(e[0].1.optional, optional);
+        }
+    }
+
+    #[test]
     fn damaged_warps_are_reported_not_applied() {
         let bytes = list(&[(1, 0, vec![1.0, 0.0], None)]);
-        assert!(matches!(lens_op(&entries(&bytes).unwrap()[0].op, IMAGE), Some(Lens::Warp(None))));
+        assert!(matches!(lens_op(&entries(&bytes).unwrap()[0].1.entry.op, IMAGE), Some(Lens::Warp(None))));
         let nan = list(&[(2, 0, vec![f64::NAN, 0.0, 0.0, 0.0, 0.5, 0.5], None)]);
-        assert!(matches!(lens_op(&entries(&nan).unwrap()[0].op, IMAGE), Some(Lens::Warp(None))));
+        assert!(matches!(lens_op(&entries(&nan).unwrap()[0].1.entry.op, IMAGE), Some(Lens::Warp(None))));
         for cut in 0..bytes.len() {
             entries(&bytes[..cut]);
         }

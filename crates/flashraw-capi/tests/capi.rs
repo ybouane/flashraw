@@ -195,7 +195,8 @@ fn metadata_and_raw_decode_match_expected() {
         assert_eq!(flashraw_frame_sample_count(fr), 2144 * 1560);
         assert_eq!(flashraw_frame_data_len(fr), 2144 * 1560 * 2);
         let data = std::slice::from_raw_parts(flashraw_frame_data(fr) as *const u16, flashraw_frame_sample_count(fr));
-        assert_eq!(format!("{:016x}", fnv_u16(data)), "b2dd16c3b6c17497");
+        // As stored: the file's bad-pixel opcode (list 1) is left to developed outputs.
+        assert_eq!(format!("{:016x}", fnv_u16(data)), "437b0ba5c16a94b6");
         assert!(!flashraw_frame_is_incomplete(fr));
         assert!(!flashraw_frame_white_balance_applied(fr));
         assert_eq!(flashraw_frame_warning_count(fr), 0);

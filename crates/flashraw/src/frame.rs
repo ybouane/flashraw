@@ -176,6 +176,58 @@ pub struct ToneHint {
     pub curve: Vec<[f32; 2]>,
 }
 
+/// What a decode did with one DNG opcode ([`RawFrame::opcodes`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[non_exhaustive]
+pub enum OpcodeState {
+    /// Applied to the samples of this frame.
+    Applied,
+    /// Not applied, and still to be applied by whoever continues from this frame: the output
+    /// stops before the opcode's stage, the opcode lists were switched off, or the result
+    /// stayed on the GPU.
+    Pending,
+    /// Not applied and not expected: an optional opcode that was not asked for or cannot be
+    /// applied, one marked as skippable for previews in a half-size decode, or a warp that
+    /// another entry replaces.
+    Skipped,
+}
+
+impl OpcodeState {
+    /// `"applied"`, `"pending"` or `"skipped"`.
+    pub fn name(self) -> &'static str {
+        match self {
+            OpcodeState::Applied => "applied",
+            OpcodeState::Pending => "pending",
+            OpcodeState::Skipped => "skipped",
+        }
+    }
+}
+
+/// One entry of a DNG opcode list and what became of it. The parameters are in the file's
+/// lists ([`crate::FrameInfo::opcodes`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[non_exhaustive]
+pub struct OpcodeStatus {
+    /// 1, 2 or 3: stored samples, linear samples, demosaiced camera RGB.
+    pub list: u8,
+    /// Position in the list.
+    pub index: u32,
+    /// Opcode id of the DNG specification.
+    pub id: u32,
+    /// Its name, `"Opcode<id>"` for unknown ids.
+    pub name: String,
+    /// Whether a reader may leave it out.
+    pub optional: bool,
+    /// Whether a reader may leave it out of previews.
+    pub preview_skippable: bool,
+    /// What the decode did.
+    pub state: OpcodeState,
+    /// Why it was not applied; empty when it was.
+    pub reason: &'static str,
+}
+
 /// A decoded frame: sensor-domain samples plus everything needed to interpret them.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -253,8 +305,11 @@ pub struct RawFrame {
     /// curve.
     pub tone_hint: Option<ToneHint>,
     /// What the lens correction did; `None` unless
-    /// [`crate::DecodeOptions::lens_correction`] was set.
+    /// [`crate::DecodeOptions::lens_correction`] was set or the file requires a warp.
     pub lens_correction: Option<crate::lens::LensReport>,
+    /// The file's DNG opcodes, list by list, and what this decode did with each; empty for
+    /// files without opcode lists.
+    pub opcodes: Vec<OpcodeStatus>,
 }
 
 impl RawFrame {

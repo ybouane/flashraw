@@ -1,7 +1,8 @@
 //! Lens correction from the calibration cameras embed in their files: geometric distortion,
 //! lateral chromatic aberration and vignetting. No lens database is involved.
 //!
-//! Nothing is corrected unless asked: set [`DecodeOptions::lens_correction`](crate::DecodeOptions::lens_correction)
+//! Nothing is corrected unless asked, except the warps a DNG file requires of a developed
+//! image: set [`DecodeOptions::lens_correction`](crate::DecodeOptions::lens_correction)
 //! for the RGB outputs, or take the models from [`FlashRaw::lens_corrections`] and apply them
 //! yourself ([`LensModel`], [`correct_image`]).
 //!
@@ -37,13 +38,14 @@ pub(crate) use engine::GainTable;
 pub(crate) use pipeline::{OnGpu, on_gpu};
 #[cfg(feature = "gpu")]
 pub(crate) fn is_one_pass(plan: &Plan) -> bool {
-    engine::one_pass(plan).is_some()
+    // The GPU kernel has no opcodes after the warp.
+    engine::one_pass(plan).is_some_and(|p| p.after.is_empty())
 }
 
 pub use engine::{CorrectedImage, SamplingGrid, correct_image};
 pub use model::{ChannelWarp, ChromaFn, GainFn, RadialFn, RadialGain, Warp};
 
-use crate::FlashRaw;
+use crate::{DecodeOptions, Demosaic, FlashRaw};
 use flashraw_core::EmbeddedLensData;
 use makers::{Geometry, Part};
 
@@ -336,13 +338,22 @@ pub struct LensReport {
     pub notes: Vec<String>,
 }
 
+/// A warp with the strengths it is applied at.
+#[derive(Debug, Clone)]
+pub(crate) struct WarpStep {
+    pub warp: Warp,
+    pub distortion: f64,
+    pub aberration: f64,
+}
+
 /// A step of the plan: what the engine executes.
 #[derive(Debug, Clone)]
 #[allow(clippy::large_enum_variant)]
 pub(crate) enum PlanStep {
-    Warp(Warp),
-    /// `(gain, clamp)`: DNG clips to white after each opcode, the makers' gains do not.
-    Gain(RadialGain, bool),
+    Warp(WarpStep),
+    /// `(gain, clamp, strength)`: DNG clips to white after each opcode, the makers' gains do
+    /// not.
+    Gain(RadialGain, bool, f64),
     /// DNG pixel opcodes of list 3 that keep their place between the lens operations.
     Opcodes(Vec<flashraw_codecs::dng_opcodes::Opcode>),
 }
@@ -352,7 +363,11 @@ pub(crate) enum PlanStep {
 pub(crate) struct Plan {
     pub found: LensCorrections,
     pub steps: Vec<PlanStep>,
-    /// Strengths (0 where a part is switched off or unavailable).
+    /// Reconstructed highlights lie above white, so DNG gains must not clip.
+    pub keeps_above_white: bool,
+    /// Entries of DNG opcode list 3 the plan runs, by position.
+    pub used: Vec<usize>,
+    /// The largest strength applied (0 where a part is switched off or unavailable).
     pub distortion: f64,
     pub aberration: f64,
     pub vignetting: f64,
@@ -413,8 +428,45 @@ fn usable<T>(part: Part<T>, experimental: bool) -> Option<T> {
     }
 }
 
-/// The corrections of `raw` for `options`.
+/// The corrections of `raw` for `options`, as a standard decode applies them: what a DNG
+/// requires is included whatever the options say.
 pub(crate) fn plan(raw: &FlashRaw<'_>, options: &LensCorrectionOptions) -> Plan {
+    let mode = dng::Mode { required: true, only_required: false, half_size: false, resident: false, pixel_ops: true };
+    plan_for(raw, options, mode)
+}
+
+/// The lens plan of a decode: what the lens options ask for and what the file requires of a
+/// developed image. `None` when neither applies.
+pub(crate) fn decode_plan(raw: &FlashRaw<'_>, opts: &DecodeOptions) -> Option<Plan> {
+    let resident = opts.output.is_gpu_resident();
+    let half_size = opts.demosaic == Demosaic::HalfSize;
+    let developed = opts.output.host_equivalent().is_rgb();
+    let mode = dng::Mode {
+        required: opts.apply_opcodes && developed,
+        only_required: opts.lens_correction.is_none(),
+        half_size,
+        resident,
+        pixel_ops: opts.apply_opcodes && !resident,
+    };
+    match &opts.lens_correction {
+        Some(options) => Some(plan_for(raw, options, mode)),
+        None if mode.required => {
+            let mut plan = dng::plan(raw, (0.0, 0.0, 0.0), mode)?;
+            // The canvas of the specification: the default crop is chosen to fit it.
+            plan.options = LensCorrectionOptions {
+                distortion: false,
+                chromatic_aberration: false,
+                vignetting: false,
+                crop: LensCrop::PreserveCanvas,
+                ..LensCorrectionOptions::default()
+            };
+            Some(plan)
+        }
+        None => None,
+    }
+}
+
+fn plan_for(raw: &FlashRaw<'_>, options: &LensCorrectionOptions, mode: dng::Mode) -> Plan {
     let info = raw.frame_info();
     let strength = |on: bool, s: f32| if on { f64::from(s) } else { 0.0 };
     let on = options.policy != LensPolicy::Off;
@@ -423,7 +475,7 @@ pub(crate) fn plan(raw: &FlashRaw<'_>, options: &LensCorrectionOptions) -> Plan 
         strength(on && options.chromatic_aberration, options.chromatic_aberration_strength),
         strength(on && options.vignetting, options.vignetting_strength),
     );
-    let mut plan = dng::plan(raw, wanted).unwrap_or_else(|| match &raw.metadata().lens_calibration {
+    let mut plan = dng::plan(raw, wanted, mode).unwrap_or_else(|| match &raw.metadata().lens_calibration {
         Some(data) => maker_plan(data, info, wanted, options),
         None => Plan::default(),
     });
@@ -433,8 +485,8 @@ pub(crate) fn plan(raw: &FlashRaw<'_>, options: &LensCorrectionOptions) -> Plan 
             .steps
             .iter()
             .filter_map(|s| match s {
-                PlanStep::Warp(w) => Some(LensStep::Warp(w.clone())),
-                PlanStep::Gain(g, _) => Some(LensStep::Gain(g.clone())),
+                PlanStep::Warp(w) => Some(LensStep::Warp(w.warp.clone())),
+                PlanStep::Gain(g, ..) => Some(LensStep::Gain(g.clone())),
                 PlanStep::Opcodes(_) => None,
             })
             .collect(),
@@ -494,7 +546,7 @@ fn maker_plan(
     };
     // Vignetting describes the image as captured, so it applies before the geometry.
     if let Some(g) = gain {
-        plan.steps.push(PlanStep::Gain(g, false));
+        plan.steps.push(PlanStep::Gain(g, false, vignetting));
     }
     if radial.is_some() || chroma.is_some() {
         let green = radial.unwrap_or(RadialFn::Identity);
@@ -503,7 +555,9 @@ fn maker_plan(
             channels[0].chroma = Some(red);
             channels[2].chroma = Some(blue);
         }
-        plan.steps.push(PlanStep::Warp(Warp { center: cal.center, radius: cal.radius, pixel_aspect: 1.0, channels }));
+        let warp = Warp { center: cal.center, radius: cal.radius, pixel_aspect: 1.0, channels };
+        let (distortion, aberration) = (plan.distortion, plan.aberration);
+        plan.steps.push(PlanStep::Warp(WarpStep { warp, distortion, aberration }));
     }
     plan
 }

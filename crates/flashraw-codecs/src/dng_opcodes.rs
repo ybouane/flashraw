@@ -174,6 +174,25 @@ impl Opcode {
         )
     }
 
+    /// True for the geometric warps (`WarpRectilinear`, `WarpFisheye`, `WarpRectilinear2`).
+    pub fn is_warp(&self) -> bool {
+        matches!(self, Opcode::WarpRectilinear { .. } | Opcode::WarpFisheye { .. } | Opcode::WarpRectilinear2 { .. })
+    }
+
+    /// The area of an opcode that has one.
+    pub fn region(&self) -> Option<&Region> {
+        match self {
+            Opcode::MapTable { region, .. }
+            | Opcode::MapPolynomial { region, .. }
+            | Opcode::GainMap { region, .. }
+            | Opcode::DeltaPerRow { region, .. }
+            | Opcode::DeltaPerColumn { region, .. }
+            | Opcode::ScalePerRow { region, .. }
+            | Opcode::ScalePerColumn { region, .. } => Some(region),
+            _ => None,
+        }
+    }
+
     fn is_repair(&self) -> bool {
         matches!(self, Opcode::FixBadPixelsConstant { .. } | Opcode::FixBadPixelsList { .. })
     }
@@ -493,6 +512,8 @@ struct Columns {
     count: usize,
     /// Index of the first selected column within the area (`(x - left) / pitch`).
     index0: usize,
+    /// How far that index moves per selected column (1 at full resolution).
+    index_step: usize,
 }
 
 /// The rows an area selects, in whole-image coordinates.
@@ -527,21 +548,37 @@ struct Selection {
 }
 
 impl Selection {
-    fn new(r: &Region, x0: usize, width: usize, planes: usize) -> Self {
+    /// The selection for a window of `width` columns, each `binning` image columns wide,
+    /// from image column `x0` (a binned column is selected by its first image column).
+    fn new(r: &Region, x0: usize, width: usize, planes: usize, binning: usize) -> Self {
         let (left, right, step) = (r.left as usize, r.right as usize, r.col_pitch.max(1) as usize);
-        let start = x0.max(left);
-        let rem = (start - left) % step;
-        let first_x = if rem == 0 { start } else { start.saturating_add(step - rem) };
-        let end_x = x0.saturating_add(width).min(right);
-        let cols = if first_x < end_x {
-            Columns {
-                first: first_x - x0,
-                step,
-                count: (end_x - first_x).div_ceil(step),
-                index0: (first_x - left) / step,
+        let cols = if binning == 1 {
+            let start = x0.max(left);
+            let rem = (start - left) % step;
+            let first_x = if rem == 0 { start } else { start.saturating_add(step - rem) };
+            let end_x = x0.saturating_add(width).min(right);
+            if first_x < end_x {
+                Columns {
+                    first: first_x - x0,
+                    step,
+                    count: (end_x - first_x).div_ceil(step),
+                    index0: (first_x - left) / step,
+                    index_step: 1,
+                }
+            } else {
+                Columns { first: 0, step, count: 0, index0: 0, index_step: 1 }
             }
         } else {
-            Columns { first: 0, step, count: 0, index0: 0 }
+            // Column pitches have no meaning on binned pixels (see `RowOps::binned`).
+            let first = left.saturating_sub(x0).div_ceil(binning);
+            let end = right.saturating_sub(x0).div_ceil(binning).min(width);
+            Columns {
+                first,
+                step: 1,
+                count: end.saturating_sub(first),
+                index0: (x0 + first * binning).saturating_sub(left),
+                index_step: binning,
+            }
         };
         let lo = r.plane as usize;
         let hi = lo.saturating_add(r.planes as usize).min(planes).max(lo);
@@ -591,9 +628,9 @@ struct MapPos {
 }
 
 /// Map position of pixel coordinate `p` on an axis of an image `extent` pixels long.
-fn map_pos(p: usize, extent: usize, origin: f64, spacing: f64, points: u32) -> MapPos {
+fn map_pos(p: f64, extent: usize, origin: f64, spacing: f64, points: u32) -> MapPos {
     let last = (points - 1) as usize;
-    let rel = p as f64 / extent.max(1) as f64;
+    let rel = p / extent.max(1) as f64;
     let f = if spacing > 0.0 { ((rel - origin) / spacing).clamp(0.0, last as f64) } else { 0.0 };
     let lower = (f.floor() as usize).min(last);
     MapPos { lower, upper: (lower + 1).min(last), t: (f - lower as f64) as f32 }
@@ -606,6 +643,8 @@ struct Radial {
     m2: f64,
     /// `(x - cx)^2` for each window column.
     dx2: Vec<f64>,
+    /// The vertical position of a row's pixels below the row.
+    offset: f64,
     full_height: usize,
     planes: usize,
 }
@@ -622,7 +661,7 @@ impl Radial {
         if y >= self.full_height {
             return;
         }
-        let dy = y as f64 - self.cy;
+        let dy = y as f64 + self.offset - self.cy;
         let dy2 = dy * dy;
         match self.planes {
             1 => {
@@ -660,6 +699,8 @@ struct Gains<'a> {
     spacing_v: f64,
     points_v: u32,
     full_height: usize,
+    /// The vertical position of a row's pixels below the row.
+    offset: f64,
     /// Horizontal map position of every selected column: lower point and fraction.
     cols: Vec<(u32, f32)>,
 }
@@ -674,7 +715,7 @@ impl Gains<'_> {
         if self.sel.rows.index(y).is_none() {
             return;
         }
-        let v = map_pos(y, self.full_height, self.origin_v, self.spacing_v, self.points_v);
+        let v = map_pos(y as f64 + self.offset, self.full_height, self.origin_v, self.spacing_v, self.points_v);
         let (ph, mp) = (self.points_h, self.map_planes);
         let nk = self.sel.hi - self.sel.lo;
         // Per selected plane, the map row interpolated vertically (`level`) and the difference
@@ -757,15 +798,25 @@ struct Geometry {
     full_width: usize,
     full_height: usize,
     scale: f32,
+    /// Image pixels per window pixel on each axis (2 for a half-size develop).
+    binning: usize,
+}
+
+impl Geometry {
+    /// Where a binned pixel's centre lies after its first image pixel.
+    fn offset(&self) -> f64 {
+        (self.binning - 1) as f64 / 2.0
+    }
 }
 
 impl<'a> Kernel<'a> {
     /// Prepare a row-local pixel opcode; `None` when it changes nothing in this geometry
     /// (or is not such an opcode).
     fn prepare(op: &'a Opcode, g: &Geometry) -> Option<Kernel<'a>> {
-        let select = |r: &Region| Some(Selection::new(r, g.x0, g.width, g.planes)).filter(|s| !s.is_empty());
+        let select = |r: &Region| Some(Selection::new(r, g.x0, g.width, g.planes, g.binning)).filter(|s| !s.is_empty());
         let column_values = |sel: &Selection, v: &[f32], default: f32, f: &dyn Fn(f32) -> f32| -> Vec<f32> {
-            (0..sel.cols.count).map(|c| f(v.get(sel.cols.index0 + c).copied().unwrap_or(default))).collect()
+            let index = |c: usize| sel.cols.index0 + c * sel.cols.index_step;
+            (0..sel.cols.count).map(|c| f(v.get(index(c)).copied().unwrap_or(default))).collect()
         };
         Some(match op {
             Opcode::MapTable { region, table } => {
@@ -798,8 +849,8 @@ impl<'a> Kernel<'a> {
                 let sel = select(region)?;
                 let cols = (0..sel.cols.count)
                     .map(|c| {
-                        let x = g.x0 + sel.cols.first + c * sel.cols.step;
-                        let h = map_pos(x, g.full_width, *origin_h, *spacing_h, *points_h);
+                        let x = g.x0 + (sel.cols.first + c * sel.cols.step) * g.binning;
+                        let h = map_pos(x as f64 + g.offset(), g.full_width, *origin_h, *spacing_h, *points_h);
                         (h.lower as u32, h.t)
                     })
                     .collect();
@@ -812,6 +863,7 @@ impl<'a> Kernel<'a> {
                     spacing_v: *spacing_v,
                     points_v: *points_v,
                     full_height: g.full_height,
+                    offset: g.offset(),
                     cols,
                 })
             }
@@ -841,11 +893,12 @@ impl<'a> Kernel<'a> {
                 }
                 let dx2 = (0..g.width)
                     .map(|i| {
-                        let dx = (g.x0 + i) as f64 - cx;
+                        let dx = (g.x0 + i * g.binning) as f64 + g.offset() - cx;
                         dx * dx
                     })
                     .collect();
-                Kernel::Radial(Radial { k: *k, cy, m2, dx2, full_height: g.full_height, planes: g.planes })
+                let (offset, full_height, planes) = (g.offset(), g.full_height, g.planes);
+                Kernel::Radial(Radial { k: *k, cy, m2, dx2, offset, full_height, planes })
             }
             _ => return None,
         })
@@ -935,10 +988,38 @@ impl<'a> RowOps<'a> {
         full_height: usize,
         value_scale: f32,
     ) -> Option<Self> {
+        let g = Geometry { width, planes, x0, full_width, full_height, scale: value_scale, binning: 1 };
+        RowOps::prepare(ops, g)
+    }
+
+    /// [`RowOps::new`] for a window whose pixels each cover `binning` x `binning` image
+    /// pixels (a half-size develop): `width` counts window pixels, `x0` and the rows given
+    /// to [`RowOps::apply`] are image coordinates of the first pixel covered, and gains are
+    /// taken at the centre of the covered square. `None` also for areas with a row or column
+    /// pitch, which binned pixels cannot follow.
+    #[allow(clippy::too_many_arguments)]
+    pub fn binned(
+        ops: &'a [Opcode],
+        width: usize,
+        planes: usize,
+        x0: usize,
+        full_width: usize,
+        full_height: usize,
+        value_scale: f32,
+        binning: usize,
+    ) -> Option<Self> {
+        let binning = binning.max(1);
+        if binning > 1 && ops.iter().any(|o| o.region().is_some_and(|r| r.row_pitch > 1 || r.col_pitch > 1)) {
+            return None;
+        }
+        let g = Geometry { width, planes, x0, full_width, full_height, scale: value_scale, binning };
+        RowOps::prepare(ops, g)
+    }
+
+    fn prepare(ops: &'a [Opcode], g: Geometry) -> Option<Self> {
         if ops.iter().any(|o| o.is_pixel_opcode() && !o.is_row_local()) {
             return None;
         }
-        let g = Geometry { width, planes, x0, full_width, full_height, scale: value_scale };
         let kernels: Vec<Kernel> = ops.iter().filter_map(|o| Kernel::prepare(o, &g)).collect();
         let scratch = kernels.iter().map(Kernel::scratch_len).max().unwrap_or(0);
         Some(RowOps { kernels, scratch })
@@ -1141,6 +1222,7 @@ pub fn apply(
         full_width: img.full_width,
         full_height: img.full_height,
         scale: value_scale,
+        binning: 1,
     };
     // Row-local opcodes between two repairs see only their own rows: run them together, row
     // by row. A repair needs the whole window as left by everything before it.
@@ -1187,7 +1269,7 @@ pub fn apply_u16(
     for op in ops {
         match op {
             Opcode::MapTable { region, table } => {
-                let sel = Selection::new(region, img.x0, img.width, img.planes);
+                let sel = Selection::new(region, img.x0, img.width, img.planes, 1);
                 let Some(last) = table.len().checked_sub(1) else { continue };
                 if sel.is_empty() {
                     continue;
@@ -1231,6 +1313,49 @@ mod tests {
     fn floats(out: &mut Vec<u8>, v: &[f32]) {
         for d in v {
             out.extend(d.to_bits().to_be_bytes());
+        }
+    }
+
+    #[test]
+    fn binned_gains_are_taken_at_the_centre() {
+        let (w, h) = (32usize, 24usize);
+        // One bilinear cell: the gain at a square's centre is the mean over the square.
+        let map = Opcode::GainMap {
+            region: region(0, 0, h as u32, w as u32, 0, 1, 1, 1),
+            points_v: 2,
+            points_h: 2,
+            spacing_v: 1.0,
+            spacing_h: 1.0,
+            origin_v: 0.0,
+            origin_h: 0.0,
+            map_planes: 1,
+            gains: vec![1.0, 2.0, 1.5, 3.0],
+        };
+        let vignette = Opcode::FixVignetteRadial { k: [0.3, 0.0, 0.0, 0.0, 0.0], cx: 0.5, cy: 0.5 };
+        let columns = Opcode::ScalePerColumn {
+            region: region(0, 5, h as u32, w as u32, 0, 1, 1, 1),
+            scales: (0..w - 5).map(|i| 1.0 + i as f32 * 0.1).collect(),
+        };
+        for (op, tolerance) in [(map, 1e-5), (vignette, 2e-3), (columns, 0.0)] {
+            let ops = std::slice::from_ref(&op);
+            let mut full = vec![1.0f32; w * h];
+            let rows = RowOps::new(ops, w, 1, 0, w, h, 1.0).unwrap();
+            full.chunks_exact_mut(w).enumerate().for_each(|(y, row)| rows.apply(y, row));
+            let mut half = vec![1.0f32; w * h / 4];
+            let rows = RowOps::binned(ops, w / 2, 1, 0, w, h, 1.0, 2).unwrap();
+            half.chunks_exact_mut(w / 2).enumerate().for_each(|(y, row)| rows.apply(2 * y, row));
+            for y in 0..h / 2 {
+                for x in 0..w / 2 {
+                    let at = |dx: usize, dy: usize| full[(2 * y + dy) * w + 2 * x + dx];
+                    // A per-column scale takes the first column covered.
+                    let want = match op {
+                        Opcode::ScalePerColumn { .. } => at(0, 0),
+                        _ => (at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1)) / 4.0,
+                    };
+                    let got = half[y * (w / 2) + x];
+                    assert!((got - want).abs() <= tolerance, "{} {x},{y}: {got} {want}", op.name());
+                }
+            }
         }
     }
 

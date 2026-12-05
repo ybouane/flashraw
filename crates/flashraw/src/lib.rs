@@ -142,7 +142,9 @@ pub use flashraw_core::{
     RandomAccess, RawFormat, RawMetadata, Rect, Result, SampleFormat, SensorLayout, Stage, TableEncoding, Truncation,
     WhiteBalance, WhiteLevel,
 };
-pub use frame::{BackendReport, DecodeStatistics, FrameSource, RawFrame, RawPixelData, ToneHint};
+pub use frame::{
+    BackendReport, DecodeStatistics, FrameSource, OpcodeState, OpcodeStatus, RawFrame, RawPixelData, ToneHint,
+};
 pub use icc::{OutputProfile, RenderingIntent, icc_supported};
 pub use options::{
     Backend, CorruptionPolicy, DecodeOptions, Demosaic, Highlights, NoiseReduction, OutputFormat, ParseOptionError,
@@ -571,7 +573,7 @@ impl<'a> FlashRaw<'a> {
                     OutputFormat::Rgb16 | OutputFormat::LinearRgb16 | OutputFormat::LinearRgbF16 => 17,
                     _ => 23,
                 };
-                let lens = opts.lens_correction.is_some_and(|l| l.policy != lens::LensPolicy::Off);
+                let lens = output.is_rgb() && lens::decode_plan(self, opts).is_some_and(|p| p.is_active());
                 let denoise = opts.luma_noise_reduction > 0.0 || opts.chroma_noise_reduction > 0.0;
                 let rebuild = opts.highlights == Highlights::Reconstruct;
                 develop + 9 * u64::from(lens) + 46 * u64::from(denoise) + 7 * u64::from(rebuild)
@@ -636,6 +638,52 @@ impl<'a> FlashRaw<'a> {
         Ok((img, black))
     }
 
+    /// What a decode with `opts` does with the file's DNG opcodes and lens calibration.
+    pub(crate) fn corrections(&self, opts: &DecodeOptions) -> Result<Corrections> {
+        let info = self.decoder.frame_info();
+        let output = opts.output.host_equivalent();
+        let plan = lens::decode_plan(self, opts);
+        let blocked =
+            info.cfa.and_then(|c| c.four_colour_order()).is_some() || stagger::of(self.metadata(), info).is_some();
+        let run = output.is_rgb()
+            && !blocked
+            && plan.as_ref().is_some_and(|p| p.is_active() || p.found.source == Some(lens::LensSource::DngOpcodes));
+        let used = plan.as_ref().filter(|_| run).map(|p| p.used.as_slice()).unwrap_or_default();
+        let mut lists = opcodes::Lists::of(info);
+        if let Some(l) = &mut lists {
+            l.resolve(&opcodes::Request {
+                apply: opts.apply_opcodes,
+                output,
+                resident: opts.output.is_gpu_resident(),
+                half_size: opts.demosaic == Demosaic::HalfSize,
+                policy: opts.corruption_policy,
+                lens: used,
+                lens_runs: run,
+                lens_requested: opts.lens_correction.is_some(),
+            })?;
+        }
+        let aberration = |p: &lens::Plan| p.found.source == Some(lens::LensSource::DngOpcodes) && p.aberration > 0.0;
+        if opts.chromatic_aberration && run && plan.as_ref().is_some_and(aberration) {
+            return Err(Error::InvalidArgument(
+                "`chromatic_aberration` (estimated from the frame) would correct twice what a warp opcode of this \
+                 file corrects; switch it off"
+                    .into(),
+            ));
+        }
+        Ok(Corrections { lists, plan, run, blocked })
+    }
+
+    /// The DNG opcodes of the file with what a developed decode with default settings does
+    /// with each; empty for files without opcode lists. No pixels are decoded.
+    pub fn opcodes(&self) -> Vec<OpcodeStatus> {
+        let mut opts = DecodeOptions::new(OutputFormat::Rgba8);
+        opts.demosaic = opts.demosaic.resolve_for(self.frame_info().cfa.as_ref(), opts.noise_reduction);
+        match self.corrections(&opts) {
+            Ok(c) => c.lists.map(|l| l.into_status()).unwrap_or_default(),
+            Err(_) => Vec::new(),
+        }
+    }
+
     fn decode_inner(&self, opts: &DecodeOptions) -> Result<RawFrame> {
         let t0 = flashraw_core::profile::now_ms();
         let profiler = Profiler::new();
@@ -691,16 +739,13 @@ impl<'a> FlashRaw<'a> {
             }
             None => None,
         };
-        // Lens correction: the plan, and whether it takes the corrected develop (which reads
-        // the whole frame, whatever region is asked for).
-        let lens_plan = opts.lens_correction.as_ref().map(|o| lens::plan(self, o));
+        // The DNG opcodes and the lens correction: a required opcode that cannot be applied
+        // fails here, before anything is decoded. A corrected develop reads the whole frame,
+        // whatever region is asked for.
+        let Corrections { mut lists, plan: lens_plan, run: lens_run, blocked: lens_blocked } =
+            self.corrections(opts)?;
         let mut lens_report = lens_plan.as_ref().map(|p| p.report());
-        let lens_blocked =
-            info.cfa.and_then(|c| c.four_colour_order()).is_some() || stagger::of(self.metadata(), info).is_some();
-        let corrected = lens_plan
-            .as_ref()
-            .filter(|p| p.is_active() || p.found.source == Some(lens::LensSource::DngOpcodes))
-            .filter(|_| opts.output.is_rgb() && !lens_blocked);
+        let corrected = lens_plan.as_ref().filter(|_| lens_run);
         if let Some(report) = lens_report.as_mut().filter(|_| corrected.is_none()) {
             (report.distortion, report.chromatic_aberration, report.vignetting) = (false, false, false);
             if lens_blocked {
@@ -710,13 +755,8 @@ impl<'a> FlashRaw<'a> {
         let read = region.filter(|_| corrected.is_none());
         let (mut img, measured) = self.decode_window(&ctx, read.unwrap_or(full), &profiler)?;
         let origin = read.map(|r| (r.x, r.y)).unwrap_or((0, 0));
-        let mut lists = opcodes::Lists::of(info);
         if let Some(l) = &mut lists {
-            if opts.apply_opcodes {
-                profiler.time(Stage::Calibration, || l.apply_list1(&mut img, info, origin, ctx.parallel));
-            } else {
-                (0..3).for_each(|i| l.record_unused(i, "disabled"));
-            }
+            profiler.time(Stage::Calibration, || l.apply_list1(&mut img, info, origin, ctx.parallel));
         }
         let frame_rect = Rect::new(origin.0, origin.1, img.width, img.height);
         let translate = |r: Rect| -> Rect {
@@ -757,11 +797,10 @@ impl<'a> FlashRaw<'a> {
                 postprocess = Some(format!("CPU x{threads}"));
                 let mut v = profiler
                     .time(Stage::Postprocess, || process::normalize(&img, &frame_info_for_post, origin, ctx.parallel));
-                if let Some(l) = lists.as_mut().filter(|_| opts.apply_opcodes) {
+                if let Some(l) = &mut lists {
                     profiler.time(Stage::Postprocess, || {
                         l.apply_list2(&mut v, img.width, img.cpp, &frame_info_for_post, origin, ctx.parallel)
                     });
-                    l.record_unused(2, "applies after demosaicing");
                 }
                 (img.width, img.height, img.cpp, RawPixelData::F32(v))
             }
@@ -872,8 +911,7 @@ impl<'a> FlashRaw<'a> {
                 {
                     params.tone = Some(std::sync::Arc::new(t.map(&setup.matrix_from_srgb())));
                 }
-                let staged =
-                    opts.apply_opcodes && lists.as_ref().is_some_and(|l| l.has_pixel_ops(1) || l.has_pixel_ops(2));
+                let staged = lists.as_ref().is_some_and(|l| l.has_pixel_ops(1) || l.has_pixel_ops(2));
                 // Staggered lattices (SuperCCD) develop to linear RGB in the stored grid, then
                 // are resampled to square pixels before encoding; so do profiles with lookup
                 // tables, which convert the linear image before quantising.
@@ -896,10 +934,9 @@ impl<'a> FlashRaw<'a> {
                 let dev_enc = if float_pass { process::RgbEncoding::LinearF32 } else { enc };
                 let developed = profiler.time(Stage::Postprocess, || match corrected {
                     Some(plan) => {
-                        let lists = lists.as_mut().filter(|_| opts.apply_opcodes);
                         let (w, h, c, data, report) = lens::pipeline::develop(
                             plan,
-                            lists,
+                            lists.as_ref(),
                             &img,
                             &frame_info_for_post,
                             &params,
@@ -985,11 +1022,6 @@ impl<'a> FlashRaw<'a> {
                 }
             }
         };
-        if let Some(l) = lists.as_mut().filter(|_| opts.apply_opcodes) {
-            if matches!(opts.output, OutputFormat::RawU16 | OutputFormat::RawF32) {
-                (1..3).for_each(|i| l.record_unused(i, "sensor-domain output"));
-            }
-        }
         let raw_output =
             matches!(opts.output, OutputFormat::RawU16 | OutputFormat::RawF32 | OutputFormat::NormalizedF32);
         let total = flashraw_core::profile::now_ms() - t0 + self.parse_ms;
@@ -1007,7 +1039,7 @@ impl<'a> FlashRaw<'a> {
             total_ms: total,
             input_bytes: self.bytes().len() as u64,
             output_bytes,
-            opcodes: lists.map(|l| l.into_notes()).unwrap_or_default(),
+            opcodes: lists.as_ref().map(|l| l.notes()).unwrap_or_default(),
         };
         Ok(RawFrame {
             width,
@@ -1042,6 +1074,7 @@ impl<'a> FlashRaw<'a> {
             stats,
             warnings: ctx.take_warnings(),
             source: FrameSource::Sensor,
+            opcodes: lists.map(|l| l.into_status()).unwrap_or_default(),
             color_space: output.as_ref().map_or(ColorSpace::Srgb, |o| o.color_space),
             icc: output.as_ref().and_then(|o| o.profile_for(opts.output)),
             tone_hint: self.tone_hint(opts),
@@ -1196,6 +1229,16 @@ const MAX_POOL_THREADS: usize = 256;
 /// no decode is using it) when a new size is requested beyond this.
 #[cfg(feature = "rayon")]
 const MAX_CACHED_POOLS: usize = 8;
+
+/// The opcodes and lens plan of one decode.
+pub(crate) struct Corrections {
+    pub lists: Option<opcodes::Lists>,
+    pub plan: Option<lens::Plan>,
+    /// Whether `plan` takes the corrected develop.
+    pub run: bool,
+    /// The sensor layout takes no lens correction.
+    pub blocked: bool,
+}
 
 #[cfg(feature = "rayon")]
 fn thread_pool(threads: Option<usize>) -> Option<std::sync::Arc<rayon::ThreadPool>> {

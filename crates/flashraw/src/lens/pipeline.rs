@@ -14,7 +14,7 @@ use flashraw_core::{FrameInfo, Limits, RawImage, Rect, Result, par};
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn develop(
     plan: &Plan,
-    lists: Option<&mut opcodes::Lists>,
+    lists: Option<&opcodes::Lists>,
     img: &RawImage,
     info: &FrameInfo,
     params: &DevelopParams,
@@ -27,15 +27,12 @@ pub(crate) fn develop(
     let Some((window, x0, y0)) = opcodes::active_window(info, (0, 0), img.width, img.height) else {
         return Err(flashraw_core::Error::corrupt("the active area lies outside the sensor"));
     };
-    // The other opcodes of list 3 follow `apply_opcodes`, the lens operations the lens
-    // options.
-    if lists.is_none() && plan.steps.iter().any(|s| matches!(s, PlanStep::Opcodes(_))) {
-        plan.to_mut().steps.retain(|s| !matches!(s, PlanStep::Opcodes(_)));
-    }
     // DNG gains clip to white; reconstructed channels lie above it and must stay.
-    if params.recon.is_active() && plan.steps.iter().any(|s| matches!(s, PlanStep::Gain(_, true))) {
-        for s in &mut plan.to_mut().steps {
-            if let PlanStep::Gain(_, clip) = s {
+    if params.recon.is_active() {
+        let plan = plan.to_mut();
+        plan.keeps_above_white = true;
+        for s in &mut plan.steps {
+            if let PlanStep::Gain(_, clip, _) = s {
                 *clip = false;
             }
         }
@@ -61,13 +58,12 @@ pub(crate) fn develop(
     // their list 2 works row by row; others need the whole frame.
     let mut before = lists.as_ref().map(|l| l.without_list3());
     let streamable = before.as_ref().is_none_or(|b| b.streams_list2());
+    let active = (info.active_area.width as usize, info.active_area.height as usize);
     let one_pass = engine::one_pass(&plan).filter(|_| streamable);
     let (w, h, c, data) = match one_pass {
         Some(pass) => {
-            let grid = pass.warp.map(|warp| {
-                let cell = engine::cell_for(warp, area, plan.distortion, plan.aberration);
-                SamplingGrid::new(Some(warp), area, plan.distortion, plan.aberration, cell, parallel)
-            });
+            let grid = pass.warp.map(|warp| warp.grid(area, warp.cell(area), parallel));
+            let post = engine::Post::new(&plan, pass.after, area, active);
             let stream = Stream::new(
                 grid.as_ref(),
                 area,
@@ -75,8 +71,8 @@ pub(crate) fn develop(
                 &pass.destination_gains,
                 plan.options.resampling,
                 plan.options.crop == LensCrop::ExpandCanvas,
+                post.as_ref(),
             );
-            let mut notes = None;
             let develop_params = params;
             // Camera RGB rows `a..z` of the image.
             let mut develop = |a: usize, z: usize, out: &mut [f32]| -> Result<()> {
@@ -86,9 +82,6 @@ pub(crate) fn develop(
                 let developed = match before.as_mut() {
                     Some(lists) => {
                         let r = lists.develop(img, info, (0, 0), &params, RgbEncoding::LinearF32, parallel)?;
-                        // The same notes for every band: keep the first.
-                        let said = std::mem::take(&mut lists.notes);
-                        notes.get_or_insert(said);
                         let RawPixelData::F32(rgb) = r.3 else { unreachable!("f32 develop") };
                         // As rows of planes.
                         let w = rgb.len() / 3 / (z - a);
@@ -139,21 +132,13 @@ pub(crate) fn develop(
                 // A cancelled decode stops here rather than after the last band.
                 flashraw_core::cancel::check()?;
             }
-            if let (Some(lists), Some(said)) = (lists, notes) {
-                lists.notes.extend(said);
-                note_list3(&plan, lists);
-            }
             out.finish()
         }
         None => {
             // Several passes (or pixel opcodes) over the whole camera image.
             let (_, _, _, pixels) = match lists {
                 Some(lists) => {
-                    let mut before = lists.without_list3();
-                    let r = before.develop(img, info, (0, 0), &camera, RgbEncoding::LinearF32, parallel)?;
-                    lists.notes.extend(before.into_notes());
-                    note_list3(&plan, lists);
-                    r
+                    lists.without_list3().develop(img, info, (0, 0), &camera, RgbEncoding::LinearF32, parallel)?
                 }
                 None => process::develop_encoded(img, info, (0, 0), &camera, RgbEncoding::LinearF32, parallel)?,
             };
@@ -171,7 +156,7 @@ pub(crate) fn develop(
                     }
                 });
             }
-            let prepared = engine::prepare(&plan, rgb, width, height, step, parallel, &mut report.notes);
+            let prepared = engine::prepare(&plan, rgb, (width, height, step), active, parallel, &mut report.notes);
             let mut out = vec![0f32; area.width * area.height * 3];
             report.invalid_pixels =
                 engine::finish_pass(&plan, &prepared, (width, height, step), area, &mut out, parallel, &finish);
@@ -205,15 +190,7 @@ fn corrected_area(
         f64::from(crop.width),
         f64::from(crop.height),
     ];
-    let area = engine::output_area(
-        plan.final_warp(),
-        base,
-        size,
-        plan.options.crop,
-        plan.distortion,
-        plan.aberration,
-        &mut report.notes,
-    );
+    let area = plan.output_area(base, size, plan.options.crop, &mut report.notes);
     report.area = area.map(|v| v as i64);
     Area {
         x: area[0],
@@ -246,12 +223,14 @@ pub(crate) fn on_gpu(
     crop: Rect,
     step: f64,
 ) -> Option<OnGpu> {
-    let pass = engine::one_pass(plan)?;
+    let pass = engine::one_pass(plan).filter(|p| p.after.is_empty())?;
     let mut report = plan.report();
     let area = corrected_area(plan, info, window, crop, step, &mut report);
-    let cell = pass.warp.map_or(engine::CELL, |w| engine::cell_for(w, area, plan.distortion, plan.aberration));
     // Without a warp the grid is the identity (the area may still be shifted).
-    let grid = SamplingGrid::new(pass.warp, area, plan.distortion, plan.aberration, cell, true);
+    let grid = match pass.warp {
+        Some(w) => w.grid(area, w.cell(area), true),
+        None => SamplingGrid::new(None, area, 0.0, 0.0, engine::CELL, true),
+    };
     Some(OnGpu {
         area,
         grid,
@@ -261,10 +240,4 @@ pub(crate) fn on_gpu(
         black_outside: plan.options.crop == LensCrop::ExpandCanvas,
         report,
     })
-}
-
-fn note_list3(plan: &Plan, lists: &mut opcodes::Lists) {
-    if plan.found.source == Some(super::LensSource::DngOpcodes) {
-        lists.notes.push("OpcodeList3: run by the lens correction".to_string());
-    }
 }

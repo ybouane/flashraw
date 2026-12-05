@@ -1,7 +1,7 @@
 //! Lens correction end to end, on synthetic DNGs with warp and vignetting opcodes.
 
 use flashraw::lens::{CorrectionStatus, LensCorrectionOptions, LensCrop, LensPolicy, LensSource, LensStep, Resampling};
-use flashraw::{Backend, DecodeOptions, Demosaic, Error, FlashRaw, OutputFormat, RawFrame, Rect};
+use flashraw::{Backend, DecodeOptions, Demosaic, Error, FlashRaw, OpcodeState, OutputFormat, RawFrame, Rect};
 
 mod common;
 use common::synthetic::dng_with;
@@ -9,16 +9,26 @@ use common::synthetic::dng_with;
 const W: u32 = 192;
 const H: u32 = 128;
 
-/// `OpcodeList3` holding `(id, parameters)` entries.
-fn opcode_list(ops: &[(u32, Vec<u8>)]) -> (u16, u16, u32, Vec<u8>) {
+/// The opcode list in `tag` holding `(id, flags, parameters)` entries.
+fn list_tag(tag: u16, ops: &[(u32, u32, Vec<u8>)]) -> (u16, u16, u32, Vec<u8>) {
     let mut list = (ops.len() as u32).to_be_bytes().to_vec();
-    for (id, body) in ops {
-        for v in [*id, 0x0103_0000, 0, body.len() as u32] {
+    for (id, flags, body) in ops {
+        for v in [*id, 0x0103_0000, *flags, body.len() as u32] {
             list.extend(v.to_be_bytes());
         }
         list.extend(body);
     }
-    (0xC74E, 7, list.len() as u32, list)
+    (tag, 7, list.len() as u32, list)
+}
+
+const REQUIRED: u32 = 0;
+const OPTIONAL: u32 = 1;
+const PREVIEW_SKIPPABLE: u32 = 2;
+
+/// `OpcodeList3` holding optional `(id, parameters)` entries.
+fn opcode_list(ops: &[(u32, Vec<u8>)]) -> (u16, u16, u32, Vec<u8>) {
+    let ops: Vec<_> = ops.iter().map(|(id, body)| (*id, OPTIONAL, body.clone())).collect();
+    list_tag(0xC74E, &ops)
 }
 
 fn doubles(v: &[f64]) -> Vec<u8> {
@@ -70,7 +80,7 @@ fn bilinear() -> LensCorrectionOptions {
 }
 
 #[test]
-fn warps_apply_only_on_request() {
+fn optional_warps_apply_only_on_request() {
     let bytes = file(&[zoom(0.9)]);
     let plain = file(&[]);
     // Without the option the warp is ignored, as before.
@@ -472,4 +482,152 @@ fn lens_policies_on_a_file_without_camera_settings() {
     let off = LensCorrectionOptions { policy: LensPolicy::Off, ..Default::default() };
     let sensor = DecodeOptions { lens_correction: Some(off), ..DecodeOptions::new(OutputFormat::RawU16) };
     raw.decode(sensor).unwrap();
+}
+
+fn with_flags(flags: u32, (id, body): (u32, Vec<u8>)) -> (u32, u32, Vec<u8>) {
+    (id, flags, body)
+}
+
+fn list3(ops: &[(u32, u32, Vec<u8>)]) -> Vec<u8> {
+    dng_with(W, H, 2, &[0, 1, 1, 2], 0.0, &[list_tag(0xC74E, ops)])
+}
+
+fn states(f: &RawFrame) -> Vec<(u8, u32, OpcodeState)> {
+    f.opcodes.iter().map(|o| (o.list, o.id, o.state)).collect()
+}
+
+fn difference(a: &RawFrame, b: &RawFrame) -> f32 {
+    assert_eq!((a.width, a.height), (b.width, b.height));
+    pixels(a).iter().zip(pixels(b)).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max)
+}
+
+/// A required warp is part of the developed image whatever the lens options say; sensor
+/// outputs and a decode without opcodes leave it to the caller.
+#[test]
+fn required_warps_are_part_of_the_developed_image() {
+    let required = list3(&[with_flags(REQUIRED, zoom(0.9))]);
+    let optional = list3(&[with_flags(OPTIONAL, zoom(0.9))]);
+    // The default decode resamples like the default lens options.
+    let lens = LensCorrectionOptions::default();
+    let corrected = decode(&optional, options(Some(lens)));
+    let flat = decode(&optional, options(None));
+    let f = decode(&required, options(None));
+    assert!(difference(&f, &corrected) < 2e-4);
+    assert!(difference(&f, &flat) > 0.01);
+    assert_eq!(states(&f), [(3, 1, OpcodeState::Applied)]);
+    assert_eq!(states(&flat), [(3, 1, OpcodeState::Skipped)]);
+    assert!(f.lens_correction.as_ref().unwrap().distortion);
+    // Neither a policy nor a switched-off part nor a strength takes it away.
+    for lens in [
+        LensCorrectionOptions { policy: LensPolicy::Off, ..lens },
+        LensCorrectionOptions { distortion: false, ..lens },
+        LensCorrectionOptions { distortion_strength: 0.25, ..lens },
+    ] {
+        let g = decode(&required, options(Some(lens)));
+        assert!(difference(&g, &f) < 2e-4, "{lens:?}");
+    }
+    // The bypass.
+    let bypass = decode(&required, DecodeOptions { apply_opcodes: false, ..options(None) });
+    assert!(difference(&bypass, &flat) < 1e-6);
+    assert_eq!(states(&bypass), [(3, 1, OpcodeState::Pending)]);
+    // ... after which the lens options govern it like any other.
+    let asked = decode(&required, DecodeOptions { apply_opcodes: false, ..options(Some(lens)) });
+    assert!(difference(&asked, &corrected) < 2e-4);
+    // Sensor outputs hold the samples as stored.
+    let raw = FlashRaw::open(required.as_slice()).unwrap();
+    for output in [OutputFormat::RawU16, OutputFormat::NormalizedF32] {
+        let g = raw.decode(DecodeOptions::new(output)).unwrap();
+        assert_eq!(states(&g), [(3, 1, OpcodeState::Pending)], "{output:?}");
+    }
+    assert_eq!(raw.opcodes()[0].state, OpcodeState::Applied);
+    // A region is cut from the corrected image.
+    let region = Rect::new(8, 6, 32, 20);
+    let r = raw.decode(DecodeOptions { region: Some(region), ..options(None) }).unwrap();
+    assert_eq!((r.width, r.height), (32, 20));
+    let at = ((region.y * W + region.x) * 3) as usize;
+    assert!((pixels(&r)[0] - pixels(&f)[at]).abs() < 1e-6);
+    // The finished photo takes the file's orientation after the warp; half size too.
+    let half = raw.decode(DecodeOptions { demosaic: Demosaic::HalfSize, ..options(None) }).unwrap();
+    assert_eq!((half.width, half.height), (W / 2, H / 2));
+    assert_eq!(states(&half), [(3, 1, OpcodeState::Applied)]);
+}
+
+/// A sensor output leaves list 1 to the caller; the other stages apply it.
+#[test]
+fn sensor_outputs_hold_the_samples_as_stored() {
+    let mut table: Vec<u8> = [0, 0, H, W, 0, 1, 1, 1].iter().flat_map(|v: &u32| v.to_be_bytes()).collect();
+    table.extend(65536u32.to_be_bytes());
+    table.extend((0..65536u32).flat_map(|i| ((i / 2) as u16).to_be_bytes()));
+    let with = dng_with(W, H, 2, &[0, 1, 1, 2], 0.0, &[list_tag(0xC740, &[(7, REQUIRED, table)])]);
+    let plain = dng_with(W, H, 2, &[0, 1, 1, 2], 0.0, &[]);
+    let raw_of = |bytes: &[u8]| decode(bytes, DecodeOptions::new(OutputFormat::RawU16));
+    assert!(raw_of(&with).data == raw_of(&plain).data);
+    assert_eq!(states(&raw_of(&with)), [(1, 7, OpcodeState::Pending)]);
+    let normalized = |bytes: &[u8]| decode(bytes, DecodeOptions::new(OutputFormat::NormalizedF32));
+    assert!(normalized(&with).data != normalized(&plain).data);
+    assert_eq!(states(&normalized(&with)), [(1, 7, OpcodeState::Applied)]);
+}
+
+/// What cannot be applied fails the decode when the file requires it, and is reported when
+/// it does not. Sensor data and the bypass never fail.
+#[test]
+fn unsupported_opcodes() {
+    let unknown = |flags| list3(&[(999, flags, vec![0; 8])]);
+    let required = unknown(REQUIRED);
+    let raw = FlashRaw::open(required.as_slice()).unwrap();
+    let e = raw.decode(options(None)).unwrap_err();
+    assert!(matches!(&e, Error::NotAvailable(m) if m.contains("Opcode999")), "{e}");
+    raw.decode(DecodeOptions { apply_opcodes: false, ..options(None) }).unwrap();
+    raw.decode(DecodeOptions::new(OutputFormat::RawU16)).unwrap();
+    let skipped = decode(&unknown(OPTIONAL), options(None));
+    assert_eq!(states(&skipped), [(3, 999, OpcodeState::Skipped)]);
+    // A required warp that cannot be read.
+    let damaged = list3(&[(1, REQUIRED, vec![0, 0, 0, 1])]);
+    let e = FlashRaw::open(damaged.as_slice()).unwrap().decode(options(None)).unwrap_err();
+    assert!(matches!(e, Error::NotAvailable(_)), "{e}");
+}
+
+/// Opcodes marked as skippable for previews are left out of half-size decodes only.
+#[test]
+fn preview_skippable_opcodes() {
+    let bytes = list3(&[with_flags(PREVIEW_SKIPPABLE, vignette(0.5))]);
+    assert_eq!(states(&decode(&bytes, options(None))), [(3, 3, OpcodeState::Applied)]);
+    let half = decode(&bytes, DecodeOptions { demosaic: Demosaic::HalfSize, ..options(None) });
+    assert_eq!(states(&half), [(3, 3, OpcodeState::Skipped)]);
+    let required = list3(&[with_flags(REQUIRED, vignette(0.5))]);
+    let half = decode(&required, DecodeOptions { demosaic: Demosaic::HalfSize, ..options(None) });
+    assert_eq!(states(&half), [(3, 3, OpcodeState::Applied)]);
+    let flat = decode(&list3(&[]), DecodeOptions { demosaic: Demosaic::HalfSize, ..options(None) });
+    assert!(difference(&half, &flat) > 0.01);
+}
+
+/// An opcode listed after a warp works on the corrected image: a gain map that darkens the
+/// left half darkens the left half of the result, whatever the warp moved there. The
+/// streamed pass and the whole-image one agree.
+#[test]
+fn opcodes_after_a_warp_work_on_the_corrected_image() {
+    const TALL: u32 = 700;
+    // ScalePerColumn: columns below W / 2 halved.
+    let mut body: Vec<u8> = [0, 0, TALL, W / 2, 0, 3, 1, 1].iter().flat_map(|v: &u32| v.to_be_bytes()).collect();
+    body.extend((W / 2).to_be_bytes());
+    body.extend((0..W / 2).flat_map(|_| 0.5f32.to_bits().to_be_bytes()));
+    let make = |ops: &[(u32, u32, Vec<u8>)]| dng_with(W, TALL, 2, &[0, 1, 1, 2], 3.0, &[list_tag(0xC74E, ops)]);
+    let warp = with_flags(REQUIRED, zoom(0.8));
+    let scaled = make(&[warp.clone(), (13, REQUIRED, body.clone())]);
+    let plain = make(std::slice::from_ref(&warp));
+    let (a, b) = (decode(&scaled, options(None)), decode(&plain, options(None)));
+    for y in [0, TALL / 2, TALL - 1] {
+        for x in [0, W / 2 - 1, W / 2, W - 1] {
+            let at = ((y * W + x) * 3) as usize;
+            let factor = if x < W / 2 { 0.5 } else { 1.0 };
+            assert!((pixels(&a)[at] - factor * pixels(&b)[at]).abs() < 1e-5, "{x},{y}");
+        }
+    }
+    // Listed before the warp, the edge of the darkened half moves with it.
+    let before = decode(&make(&[(13, REQUIRED, body.clone()), warp.clone()]), options(None));
+    assert!(difference(&before, &a) > 0.01);
+    // An opcode before the warp keeps the correction on the whole-image path: same pixels.
+    let (id, noop) = no_op_pixel_opcode(W, TALL);
+    let whole = decode(&make(&[(id, REQUIRED, noop), warp, (13, REQUIRED, body)]), options(None));
+    assert!(difference(&whole, &a) < 5e-6);
 }

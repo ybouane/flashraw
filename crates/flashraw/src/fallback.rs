@@ -99,6 +99,7 @@ pub(crate) fn preview_frame(raw: &FlashRaw<'_>, opts: &DecodeOptions, cause: Err
         stats,
         warnings: vec![DecodeWarning::new(CorruptReason::PreviewFallback { message: cause.to_string() }, 0)],
         source: FrameSource::Preview,
+        opcodes: Vec::new(),
         color_space: crate::ColorSpace::Srgb,
         icc: None,
         tone_hint: None,

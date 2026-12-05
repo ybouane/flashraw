@@ -7,7 +7,7 @@
 //! another order, in lanes the compiler turns into SSE, NEON or WebAssembly SIMD).
 
 use super::Resampling;
-use super::engine::{Area, Gain, GainTable, MINIFICATION, SamplingGrid, weights};
+use super::engine::{Area, Gain, GainTable, MINIFICATION, Post, SamplingGrid, weights};
 use crate::Result;
 use flashraw_core::par;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -218,6 +218,8 @@ pub(crate) struct Stream<'a> {
     pub destination_gains: Vec<GainTable>,
     pub resampling: Resampling,
     pub black_outside: bool,
+    /// Steps on whole rows of the corrected image, before colour.
+    pub post: Option<&'a Post<'a>>,
     /// Without aberration the three channels share their positions.
     shared: bool,
 }
@@ -230,6 +232,7 @@ impl<'a> Stream<'a> {
         destination_gains: &[Gain<'_>],
         resampling: Resampling,
         black_outside: bool,
+        post: Option<&'a Post<'a>>,
     ) -> Self {
         let shared = grid.is_none_or(|g| g.positions[0] == g.positions[1] && g.positions[2] == g.positions[1]);
         Stream {
@@ -239,6 +242,7 @@ impl<'a> Stream<'a> {
             destination_gains: destination_gains.iter().map(GainTable::new).collect(),
             resampling,
             black_outside,
+            post,
             shared,
         }
     }
@@ -371,6 +375,8 @@ impl<'a> Stream<'a> {
         // The cells of the grid are no wider than a run and divide it.
         let spacing = self.grid.map_or(RUN, |g| g.cell as usize);
         debug_assert!(RUN % spacing == 0);
+        // With steps after the sampling: each pixel before gains, and whether it is black.
+        let mut held: Vec<([f32; 3], bool)> = Vec::new();
         for (run, out) in row.chunks_mut(RUN * 3).enumerate() {
             let i0 = run * RUN;
             let len = out.len() / 3;
@@ -472,6 +478,19 @@ impl<'a> Stream<'a> {
                         (corrected, measured) = ([0.0; 3], [0.0; 3]);
                     }
                 }
+                match self.post {
+                    None => px.copy_from_slice(&finish(corrected, measured)),
+                    Some(_) => {
+                        px.copy_from_slice(&corrected);
+                        held.push((measured, !covered && self.black_outside));
+                    }
+                }
+            }
+        }
+        if let Some(post) = self.post {
+            post.apply(j, row);
+            for (px, &(measured, black)) in row.chunks_exact_mut(3).zip(&held) {
+                let corrected = if black { [0.0; 3] } else { [px[0], px[1], px[2]] };
                 px.copy_from_slice(&finish(corrected, measured));
             }
         }
@@ -516,11 +535,12 @@ mod tests {
                     destination_gains: &[],
                     resampling: kind,
                     black_outside: false,
+                    post: None,
                 };
                 let mut want = vec![0f32; w * h * 3];
                 let src = Planes { rgb: &rgb, width: w, height: h, step: 1.0 };
                 let missed = engine::render(src, &pass, &mut want, false, &|c, _| c);
-                let stream = Stream::new(Some(&grid), area, &[], &[], kind, false);
+                let stream = Stream::new(Some(&grid), area, &[], &[], kind, false, None);
                 let mut win = Window::new(w, h, 1.0);
                 let mut developed = 0;
                 let mut got = vec![0f32; w * h * 3];

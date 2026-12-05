@@ -2,7 +2,8 @@
 //! resampling, and the pass that hands corrected camera values to the colour stage.
 
 use super::model::{RadialGain, Warp};
-use super::{LensCorrectionOptions, LensCrop, LensReport, Plan, PlanStep, Resampling};
+use super::{LensCorrectionOptions, LensCrop, LensReport, Plan, PlanStep, Resampling, WarpStep};
+use crate::opcodes::binnable;
 use crate::{Error, FlashRaw, Result};
 use flashraw_codecs::dng_opcodes::{self, PlaneImage};
 use flashraw_core::par;
@@ -343,6 +344,8 @@ pub(crate) struct Pass<'a> {
     pub resampling: Resampling,
     /// Pixels outside the source are black instead of repeating the edge.
     pub black_outside: bool,
+    /// Steps on whole rows of the corrected image, before colour.
+    pub post: Option<&'a Post<'a>>,
 }
 
 /// Fill `out` (`area.width * area.height` pixels) with `finish(corrected, measured)`:
@@ -375,7 +378,10 @@ where
         let mut missed = 0u64;
         // The grid's nodes interpolated to the current row.
         let mut nodes: [Vec<[f32; 2]>; 3] = Default::default();
+        // With steps after the sampling: each pixel before gains, and whether it is black.
+        let mut held: Vec<([f32; 3], bool)> = Vec::new();
         for (j, row) in chunk.chunks_exact_mut(area.width * 3).enumerate() {
+            held.clear();
             let y = (first + j) as f32;
             if let Some(g) = pass.grid {
                 let (columns, cell) = (g.columns as usize, g.cell as f32);
@@ -444,7 +450,20 @@ where
                         (corrected, measured) = ([0.0; 3], [0.0; 3]);
                     }
                 }
-                px.copy_from_slice(&finish(corrected, measured));
+                match pass.post {
+                    None => px.copy_from_slice(&finish(corrected, measured)),
+                    Some(_) => {
+                        px.copy_from_slice(&corrected);
+                        held.push((measured, !covered && pass.black_outside));
+                    }
+                }
+            }
+            if let Some(post) = pass.post {
+                post.apply(first + j, row);
+                for (px, &(measured, black)) in row.chunks_exact_mut(3).zip(&held) {
+                    let corrected = if black { [0.0; 3] } else { [px[0], px[1], px[2]] };
+                    px.copy_from_slice(&finish(corrected, measured));
+                }
             }
         }
         outside.fetch_add(missed, Ordering::Relaxed);
@@ -545,12 +564,15 @@ pub(crate) fn output_area(
 }
 
 /// A plan that is a single pass over the camera image: at most one warp, gains before it
-/// (applied at the source positions) and after it (at the destination positions), and no pixel
-/// opcodes, which need whole images. Such plans are streamed ([`super::stream`]).
+/// (applied at the source positions) and after it (at the destination positions), and pixel
+/// opcodes only after it, working row by row. Such plans are streamed ([`super::stream`]).
 pub(crate) struct OnePass<'a> {
-    pub warp: Option<&'a Warp>,
+    pub warp: Option<&'a WarpStep>,
     pub source_gains: Vec<Gain<'a>>,
     pub destination_gains: Vec<Gain<'a>>,
+    /// The steps after the warp when pixel opcodes are among them; their gains are then not
+    /// in `destination_gains`.
+    pub after: &'a [PlanStep],
 }
 
 pub(crate) fn one_pass(plan: &Plan) -> Option<OnePass<'_>> {
@@ -559,37 +581,47 @@ pub(crate) fn one_pass(plan: &Plan) -> Option<OnePass<'_>> {
         _ => None,
     });
     let warp = warps.next();
-    if warps.next().is_some() || plan.steps.iter().any(|s| matches!(s, PlanStep::Opcodes(_))) {
+    if warps.next().is_some() {
         return None;
     }
     let at = warp.map_or(plan.steps.len(), |w| w.0);
+    let tail = &plan.steps[(at + 1).min(plan.steps.len())..];
+    let after: &[PlanStep] = if on_output(tail) { tail } else { &[] };
+    let before = &plan.steps[..plan.steps.len() - after.len()];
+    if before.iter().any(|s| matches!(s, PlanStep::Opcodes(_))) {
+        return None;
+    }
     let mut source_gains = Vec::new();
     let mut destination_gains = Vec::new();
-    for (i, step) in plan.steps.iter().enumerate() {
-        if let PlanStep::Gain(model, clamp) = step {
-            let g = Gain { model, strength: plan.vignetting as f32, clamp: *clamp };
+    for (i, step) in before.iter().enumerate() {
+        if let PlanStep::Gain(model, clamp, strength) = step {
+            let g = Gain { model, strength: *strength as f32, clamp: *clamp };
             if i < at { source_gains.push(g) } else { destination_gains.push(g) }
         }
     }
-    Some(OnePass { warp: warp.map(|w| w.1), source_gains, destination_gains })
+    Some(OnePass { warp: warp.map(|w| w.1), source_gains, destination_gains, after })
 }
 
 /// The camera-space image after the steps before the final pass, and what that pass does.
 pub(crate) struct Prepared<'a> {
     pub rgb: Vec<f32>,
-    final_warp: Option<&'a Warp>,
+    final_warp: Option<&'a WarpStep>,
+    /// The steps after the final warp when pixel opcodes are among them (see [`Post`]).
+    after: &'a [PlanStep],
+    /// The size of the active area.
+    active: (usize, usize),
     source_gains: Vec<Gain<'a>>,
     destination_gains: Vec<Gain<'a>>,
 }
 
 /// Run every step of `plan` that cannot be folded into the final pass over `rgb` (camera
-/// values of the whole active area, `width x height` pixels, `step` active pixels each).
+/// values of the whole active area, `width x height` pixels, `step` active pixels each;
+/// `active` is the area's size in pixels).
 pub(crate) fn prepare<'a>(
     plan: &'a Plan,
     mut rgb: Vec<f32>,
-    width: usize,
-    height: usize,
-    step: f64,
+    (width, height, step): (usize, usize, f64),
+    active: (usize, usize),
     parallel: bool,
     notes: &mut Vec<String>,
 ) -> Prepared<'a> {
@@ -606,32 +638,39 @@ pub(crate) fn prepare<'a>(
     let tail = before.iter().rev().take_while(|s| matches!(s, PlanStep::Gain(..))).count();
     let (ordered, folded) = before.split_at(before.len() - tail);
     let gain = |s: &'a PlanStep| match s {
-        PlanStep::Gain(model, clamp) => Some(Gain { model, strength: plan.vignetting as f32, clamp: *clamp }),
+        PlanStep::Gain(model, clamp, strength) => Some(Gain { model, strength: *strength as f32, clamp: *clamp }),
         _ => None,
     };
-    // Returns why nothing was done.
-    let opcodes = |ops: &[dng_opcodes::Opcode], rgb: &mut Vec<f32>| -> Option<String> {
-        if step != 1.0 {
-            return Some("DNG list 3 pixel opcodes are not applied to half-size output".to_string());
+    let opcodes = |ops: &[dng_opcodes::Opcode], rgb: &mut Vec<f32>| {
+        let binning = step as usize;
+        let rows = dng_opcodes::RowOps::binned(ops, width, 3, 0, active.0, active.1, 65535.0, binning);
+        match rows {
+            Some(rows) => par::for_each_row_chunk(rgb, width * 3, 16, parallel, |first, chunk| {
+                for (j, row) in chunk.chunks_exact_mut(width * 3).enumerate() {
+                    rows.apply((first + j) * binning, row);
+                }
+            }),
+            // Repairs read neighbours: they only run at full resolution.
+            None => {
+                let mut image = PlaneImage {
+                    data: rgb,
+                    width,
+                    height,
+                    planes: 3,
+                    stride: width,
+                    x0: 0,
+                    y0: 0,
+                    full_width: width,
+                    full_height: height,
+                };
+                dng_opcodes::apply(ops, &mut image, 1, 65535.0, parallel);
+            }
         }
-        let mut image = PlaneImage {
-            data: rgb,
-            width,
-            height,
-            planes: 3,
-            stride: width,
-            x0: 0,
-            y0: 0,
-            full_width: width,
-            full_height: height,
-        };
-        dng_opcodes::apply(ops, &mut image, 1, 65535.0, parallel);
-        None
     };
     let canvas = Area { x: 0.0, y: 0.0, width, height, step };
     for s in ordered {
         match s {
-            PlanStep::Opcodes(ops) => notes.extend(opcodes(ops, &mut rgb)),
+            PlanStep::Opcodes(ops) => opcodes(ops, &mut rgb),
             PlanStep::Gain(..) => {
                 let gains: Vec<Gain<'_>> = gain(s).into_iter().collect();
                 let pass = Pass {
@@ -641,20 +680,14 @@ pub(crate) fn prepare<'a>(
                     destination_gains: &[],
                     resampling: plan.options.resampling,
                     black_outside: false,
+                    post: None,
                 };
                 let mut out = vec![0f32; rgb.len()];
                 render(Planes { rgb: &rgb, width, height, step }, &pass, &mut out, parallel, &|c, _| c);
                 rgb = out;
             }
             PlanStep::Warp(w) => {
-                let grid = SamplingGrid::new(
-                    Some(w),
-                    canvas,
-                    plan.distortion,
-                    plan.aberration,
-                    cell_for(w, canvas, plan.distortion, plan.aberration),
-                    parallel,
-                );
+                let grid = w.grid(canvas, w.cell(canvas), parallel);
                 let pass = Pass {
                     grid: Some(&grid),
                     area: canvas,
@@ -662,6 +695,7 @@ pub(crate) fn prepare<'a>(
                     destination_gains: &[],
                     resampling: plan.options.resampling,
                     black_outside: false,
+                    post: None,
                 };
                 let mut out = vec![0f32; rgb.len()];
                 render(Planes { rgb: &rgb, width, height, step }, &pass, &mut out, parallel, &|c, _| c);
@@ -669,20 +703,110 @@ pub(crate) fn prepare<'a>(
             }
         }
     }
-    let mut destination_gains = Vec::new();
-    for s in after {
-        match s {
-            // Pixel opcodes written after the last warp work on the captured grid here.
-            PlanStep::Opcodes(ops) => {
-                if final_warp.is_some() {
-                    notes.push("DNG pixel opcodes listed after the warp were applied before it".to_string());
-                }
-                notes.extend(opcodes(ops, &mut rgb));
+    // Pixel opcodes written after the warp work on the corrected image.
+    let (after, destination_gains) = if on_output(after) {
+        (after, Vec::new())
+    } else {
+        for s in after {
+            if let PlanStep::Opcodes(ops) = s {
+                // Repairs read neighbours, which a pass over output rows does not have.
+                notes.push("DNG pixel opcodes listed after the warp were applied before it".to_string());
+                opcodes(ops, &mut rgb);
             }
-            other => destination_gains.extend(gain(other)),
+        }
+        (&after[..0], after.iter().filter_map(gain).collect())
+    };
+    Prepared {
+        rgb,
+        final_warp,
+        after,
+        active,
+        source_gains: folded.iter().filter_map(gain).collect(),
+        destination_gains,
+    }
+}
+
+/// Whether `steps` (those after the last warp) hold pixel opcodes that can all work on rows
+/// of the corrected image.
+fn on_output(steps: &[PlanStep]) -> bool {
+    let mut any = false;
+    let rows = steps.iter().all(|s| match s {
+        PlanStep::Opcodes(ops) => {
+            any = true;
+            ops.iter().all(binnable)
+        }
+        _ => true,
+    });
+    any && rows
+}
+
+/// The steps after the warp, applied in order to each row of the corrected camera image
+/// before colour.
+pub(crate) struct Post<'a> {
+    items: Vec<PostItem<'a>>,
+    area: Area,
+    /// The output columns inside the active area.
+    columns: std::ops::Range<usize>,
+    height: usize,
+}
+
+enum PostItem<'a> {
+    Opcodes(dng_opcodes::RowOps<'a>),
+    Gain(GainTable),
+}
+
+impl<'a> Post<'a> {
+    /// `None` without steps. `active` is the size of the active area.
+    pub(crate) fn new(plan: &Plan, steps: &'a [PlanStep], area: Area, active: (usize, usize)) -> Option<Self> {
+        if steps.is_empty() {
+            return None;
+        }
+        let binning = area.step as usize;
+        // An expanded canvas reaches past the active area, where there are no opcodes.
+        let first = (-area.x / area.step).ceil().max(0.0) as usize;
+        let x0 = (area.x + first as f64 * area.step).max(0.0) as usize;
+        let count = active.0.saturating_sub(x0).div_ceil(binning).min(area.width.saturating_sub(first));
+        let columns = first.min(area.width)..first.min(area.width) + count;
+        let items = steps
+            .iter()
+            .filter_map(|s| match s {
+                PlanStep::Opcodes(ops) => {
+                    dng_opcodes::RowOps::binned(ops, count, 3, x0, active.0, active.1, 65535.0, binning)
+                        .filter(|r| !r.is_empty() && count > 0)
+                        .map(PostItem::Opcodes)
+                }
+                PlanStep::Gain(model, clamp, strength) => Some(PostItem::Gain(GainTable::new(&Gain {
+                    model,
+                    strength: *strength as f32,
+                    clamp: *clamp && !plan.keeps_above_white,
+                }))),
+                PlanStep::Warp(_) => None,
+            })
+            .collect();
+        Some(Post { items, area, columns, height: active.1 })
+    }
+
+    /// Apply the steps to output row `j` (`area.width` interleaved pixels).
+    pub(crate) fn apply(&self, j: usize, row: &mut [f32]) {
+        let y = self.area.y + j as f64 * self.area.step;
+        for item in &self.items {
+            match item {
+                PostItem::Opcodes(ops) => {
+                    if y >= 0.0 && (y as usize) < self.height {
+                        ops.apply(y as usize, &mut row[3 * self.columns.start..3 * self.columns.end]);
+                    }
+                }
+                PostItem::Gain(g) => {
+                    for (i, px) in row.chunks_exact_mut(3).enumerate() {
+                        let at = self.area.position(i as f64, j as f64).map(|v| v as f32);
+                        for v in px {
+                            *v = g.apply(*v, at);
+                        }
+                    }
+                }
+            }
         }
     }
-    Prepared { rgb, final_warp, source_gains: folded.iter().filter_map(gain).collect(), destination_gains }
 }
 
 /// The final pass of a prepared correction over `area`.
@@ -696,10 +820,8 @@ pub(crate) fn finish_pass(
     finish: &(impl Fn([f32; 3], [f32; 3]) -> [f32; 3] + Sync),
 ) -> u64 {
     // Without geometry the grid is the identity, which is only needed for shifted areas.
-    let grid = prepared.final_warp.map(|w| {
-        let cell = cell_for(w, area, plan.distortion, plan.aberration);
-        SamplingGrid::new(Some(w), area, plan.distortion, plan.aberration, cell, parallel)
-    });
+    let grid = prepared.final_warp.map(|w| w.grid(area, w.cell(area), parallel));
+    let post = Post::new(plan, prepared.after, area, prepared.active);
     let pass = Pass {
         grid: grid.as_ref(),
         area,
@@ -707,16 +829,41 @@ pub(crate) fn finish_pass(
         destination_gains: &prepared.destination_gains,
         resampling: plan.options.resampling,
         black_outside: plan.options.crop == LensCrop::ExpandCanvas,
+        post: post.as_ref(),
     };
     render(Planes { rgb: &prepared.rgb, width, height, step }, &pass, out, parallel, finish)
 }
 
+impl WarpStep {
+    pub(super) fn cell(&self, area: Area) -> usize {
+        cell_for(&self.warp, area, self.distortion, self.aberration)
+    }
+
+    pub(super) fn grid(&self, area: Area, cell: usize, parallel: bool) -> SamplingGrid {
+        SamplingGrid::new(Some(&self.warp), area, self.distortion, self.aberration, cell, parallel)
+    }
+}
+
 impl Plan {
-    pub(crate) fn final_warp(&self) -> Option<&Warp> {
+    pub(crate) fn final_warp(&self) -> Option<&WarpStep> {
         self.steps.iter().rev().find_map(|s| match s {
             PlanStep::Warp(w) => Some(w),
             _ => None,
         })
+    }
+
+    /// [`output_area`] for the last warp of the plan.
+    pub(super) fn output_area(
+        &self,
+        base: [f64; 4],
+        size: [f64; 2],
+        policy: LensCrop,
+        notes: &mut Vec<String>,
+    ) -> [f64; 4] {
+        match self.final_warp() {
+            Some(w) => output_area(Some(&w.warp), base, size, policy, w.distortion, w.aberration, notes),
+            None => base,
+        }
     }
 }
 
@@ -773,12 +920,12 @@ pub fn correct_image(
         f64::from(crop.height),
     ];
     let size = [f64::from(active.width), f64::from(active.height)];
-    let area =
-        output_area(plan.final_warp(), base, size, options.crop, plan.distortion, plan.aberration, &mut report.notes);
+    let area = plan.output_area(base, size, options.crop, &mut report.notes);
     report.area = area.map(|v| v as i64);
     let area =
         Area { x: area[0], y: area[1], width: (area[2] / step) as usize, height: (area[3] / step) as usize, step };
-    let prepared = prepare(&plan, rgb.to_vec(), w, h, step, true, &mut report.notes);
+    let full = (active.width as usize, active.height as usize);
+    let prepared = prepare(&plan, rgb.to_vec(), (w, h, step), full, true, &mut report.notes);
     let mut out = vec![0f32; area.width * area.height * 3];
     report.invalid_pixels = finish_pass(&plan, &prepared, (w, h, step), area, &mut out, true, &|c, _| c);
     Ok(CorrectedImage { width: area.width as u32, height: area.height as u32, rgb: out, report })
@@ -799,10 +946,10 @@ impl FlashRaw<'_> {
             f64::from(crop.height),
         ];
         let size = [f64::from(active.width), f64::from(active.height)];
-        let a = output_area(Some(warp), base, size, options.crop, plan.distortion, plan.aberration, &mut Vec::new());
+        let a = plan.output_area(base, size, options.crop, &mut Vec::new());
         let area = Area { x: a[0], y: a[1], width: a[2] as usize, height: a[3] as usize, step: 1.0 };
         let cell = cell.clamp(1, 256) as usize;
-        Some(SamplingGrid::new(Some(warp), area, plan.distortion, plan.aberration, cell, true))
+        Some(warp.grid(area, cell, true))
     }
 }
 
@@ -895,6 +1042,7 @@ mod tests {
                     destination_gains: &[],
                     resampling: kind,
                     black_outside: false,
+                    post: None,
                 };
                 let mut out = vec![0f32; w * h * 3];
                 let missed = render(src, &pass, &mut out, true, &|c, _| c);
@@ -931,6 +1079,7 @@ mod tests {
             destination_gains: &[],
             resampling: Resampling::Bilinear,
             black_outside: false,
+            post: None,
         };
         let mut out = vec![0f32; w * h * 3];
         render(Planes { rgb: &rgb, width: w, height: h, step: 1.0 }, &pass, &mut out, false, &|c, m| [c[0], m[0], 0.0]);
