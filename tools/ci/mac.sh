@@ -70,7 +70,8 @@ EOF
 
 status=0
 remote "cd ~/$DIR/src && export PATH=\$HOME/.cargo/bin:\$HOME/$DIR/tools/node/bin:\$HOME/$DIR/tools/cmake/CMake.app/Contents/bin:\$PATH \
-  FLASHRAW_CORPUS=\${FLASHRAW_MAC_CORPUS:-\$HOME/$DIR/corpus} FLASHRAW_ALLOW_NO_CORPUS=1 && tools/ci/local.sh $*" || status=$?
+  FLASHRAW_CORPUS='${FLASHRAW_MAC_CORPUS:-}' FLASHRAW_ALLOW_NO_CORPUS=1 \
+  && : \${FLASHRAW_CORPUS:=\$HOME/$DIR/corpus} && export FLASHRAW_CORPUS && tools/ci/local.sh $*" || status=$?
 
 mkdir -p target/ci-logs-mac
 rsync -a -e "$RSH" "$HOST:$DIR/src/target/ci-logs/" target/ci-logs-mac/ || true
