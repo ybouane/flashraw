@@ -94,7 +94,7 @@ def test_camera_applied_white_balance(rel: str, applied: bool) -> None:
         assert raw.metadata.white_balance_applied is applied
         assert raw.frame_info.white_balance_applied is applied
         assert raw.metadata.white_balance is not None
-        f = raw.decode("raw-u16", output="rgba8", demosaic="half-size")
+        f = raw.decode("rgba8", demosaic="half-size")
     assert f.white_balance_applied is applied
     assert f.white_balance == raw.metadata.white_balance
     mean = f.array[..., :3].reshape(-1, 3).mean(axis=0)

@@ -255,27 +255,26 @@ fn corpus_high_efficiency_nefs_decode_with_and_without_the_fallback() {
         }
         let f = path.display();
         let info = raw.frame_info().clone();
-        for output in [OutputFormat::RawU16, OutputFormat::Rgba8] {
-            let half = flashraw::Demosaic::HalfSize;
-            let plain =
-                raw.decode(DecodeOptions { output, threads: Some(2), demosaic: half, ..DecodeOptions::new(output) });
-            let plain = plain.unwrap_or_else(|e| panic!("{f}: {output}: {e}"));
-            assert_eq!(plain.source, FrameSource::Sensor, "{f}");
-            assert!(plain.warnings.is_empty() && !plain.is_incomplete(), "{f}");
-            let fb = raw.decode(DecodeOptions { threads: Some(2), demosaic: half, ..fallback(output) }).unwrap();
-            assert_eq!(fb.source, FrameSource::Sensor, "{f}: the fallback must not apply");
-            assert!(fb.warnings.is_empty(), "{f}");
-            assert_eq!((fb.width, fb.height), (plain.width, plain.height), "{f}");
-            if output == OutputFormat::RawU16 {
-                assert_eq!((fb.width, fb.height), (info.width, info.height), "{f}");
-                assert_eq!(fb.as_u16(), plain.as_u16(), "{f}");
-            } else {
-                // A developed image of the sensor, not the camera's preview.
-                let px = fb.as_u8().unwrap();
-                let mean = px.iter().step_by(4 * 97).map(|&v| v as f64).sum::<f64>() / (px.len() / (4 * 97)) as f64;
-                assert!(mean > 5.0 && mean < 250.0, "{f}: mean {mean}");
-            }
-        }
+        let sensor = raw.decode(DecodeOptions { threads: Some(2), ..DecodeOptions::new(OutputFormat::RawU16) });
+        let sensor = sensor.unwrap_or_else(|e| panic!("{f}: {e}"));
+        assert_eq!(sensor.source, FrameSource::Sensor, "{f}");
+        assert!(sensor.warnings.is_empty() && !sensor.is_incomplete(), "{f}");
+        assert_eq!((sensor.width, sensor.height), (info.width, info.height), "{f}");
+        // The developed image, with and without the fallback (which sensor outputs reject).
+        let half = flashraw::Demosaic::HalfSize;
+        let rgba = DecodeOptions { threads: Some(2), demosaic: half, ..DecodeOptions::new(OutputFormat::Rgba8) };
+        let plain = raw.decode(rgba).unwrap_or_else(|e| panic!("{f}: {e}"));
+        assert_eq!(plain.source, FrameSource::Sensor, "{f}");
+        assert!(plain.warnings.is_empty() && !plain.is_incomplete(), "{f}");
+        let fb = DecodeOptions { threads: Some(2), demosaic: half, ..fallback(OutputFormat::Rgba8) };
+        let fb = raw.decode(fb).unwrap();
+        assert_eq!(fb.source, FrameSource::Sensor, "{f}: the fallback must not apply");
+        assert!(fb.warnings.is_empty(), "{f}");
+        assert_eq!((fb.width, fb.height), (plain.width, plain.height), "{f}");
+        // A developed image of the sensor, not the camera's preview.
+        let px = fb.as_u8().unwrap();
+        let mean = px.iter().step_by(4 * 97).map(|&v| v as f64).sum::<f64>() / (px.len() / (4 * 97)) as f64;
+        assert!(mean > 5.0 && mean < 250.0, "{f}: mean {mean}");
         checked += 1;
     }
     // A partial corpus (e.g. a sample copied to another machine) may have none.

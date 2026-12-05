@@ -30,16 +30,24 @@ fn ahd_is_deterministic_and_differs_from_the_other_demosaics() {
             let again = raw.decode(DecodeOptions { threads, backend, ..base.clone() }).unwrap();
             assert!(again.data == reference.data, "{output:?}: {threads:?} {backend:?} differs");
         }
-        // A GPU request is served by the CPU (or refused when there is no adapter).
+        // On the GPU the result is close to the CPU's, not identical: AHD decides with
+        // thresholds, which rounding can cross (see `docs/design/ahd-demosaic.md`; the bounds
+        // are those of the GPU crate's tests).
         match raw.decode(DecodeOptions { backend: Backend::Gpu, allow_software_gpu: true, ..base.clone() }) {
-            // The GPU result is within rounding of the CPU result, not bit-identical (float outputs).
             Ok(f) => match (f.as_f32(), reference.as_f32()) {
                 (Some(g), Some(c)) => {
-                    let worst = g.iter().zip(c).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
-                    eprintln!("gpu vs cpu max abs diff {worst}");
-                    assert!(g.len() == c.len() && worst <= 1e-5, "{output:?}: gpu request differs by {worst}");
+                    let d = g.iter().zip(c).map(|(a, b)| (a - b).abs());
+                    let worst = d.clone().fold(0.0f32, f32::max);
+                    let mean = d.sum::<f32>() / c.len() as f32;
+                    eprintln!("gpu vs cpu: max {worst}, mean {mean}");
+                    assert!(g.len() == c.len() && worst <= 0.25 && mean <= 1e-4, "{output:?}: {worst} {mean}");
                 }
-                _ => assert!(f.data == reference.data, "{output:?}: gpu request differs"),
+                _ => {
+                    let (g, c) = (f.as_u8().unwrap(), reference.as_u8().unwrap());
+                    let d = g.iter().zip(c).map(|(a, b)| a.abs_diff(*b));
+                    let (off, worst) = (d.clone().filter(|&d| d > 0).count(), d.max().unwrap_or(0));
+                    assert!(g.len() == c.len() && worst <= 64 && off * 200 < c.len() * 3, "{output:?}: {off} {worst}");
+                }
             },
             Err(flashraw::Error::GpuUnavailable(_)) => {}
             Err(e) => panic!("{e}"),
