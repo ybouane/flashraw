@@ -3,6 +3,7 @@
 use crate::context::{GpuContext, Kernel, PipelineKey};
 use crate::image::{GpuImage, GpuPixelFormat, GpuTile};
 use crate::kernels::{self, Params};
+use crate::policy::Algorithm;
 use flashraw_core::{Error, FrameInfo, Orientation, PackOrder, PackedPayload, Rect, Result};
 use std::sync::Arc;
 
@@ -175,6 +176,39 @@ impl EdgeSpec {
     }
 }
 
+/// Timestamp queries around every kernel of every band.
+struct KernelQueries {
+    set: wgpu::QuerySet,
+    resolve: wgpu::Buffer,
+    read: wgpu::Buffer,
+    /// Kernels dispatched per band.
+    per_band: usize,
+}
+
+impl KernelQueries {
+    fn new(dev: &wgpu::Device, per_band: usize, bands: usize) -> Self {
+        let n = (per_band * bands * 2) as u32;
+        let buffer = |label, usage| {
+            dev.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: n as u64 * 8,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        KernelQueries {
+            set: dev.create_query_set(&wgpu::QuerySetDescriptor {
+                label: Some("flashraw.kernel_times"),
+                ty: wgpu::QueryType::Timestamp,
+                count: n,
+            }),
+            resolve: buffer("flashraw.kt_resolve", wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC),
+            read: buffer("flashraw.kt_read", wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST),
+            per_band,
+        }
+    }
+}
+
 /// Everything the edge-aware passes of one run need besides the common bindings.
 struct EdgeRun {
     /// One `EdgeParams` per band, `stride` bytes apart.
@@ -186,6 +220,7 @@ struct EdgeRun {
     bands: Vec<(u32, (u32, u32), u64)>,
     /// The passes before the final encode, in dispatch order.
     passes: Vec<wgpu::ComputePipeline>,
+    names: &'static [&'static str],
 }
 
 /// Encoder tables of a non-sRGB output curve (the CPU `CurveTables`).
@@ -239,6 +274,9 @@ pub struct GpuTimings {
     pub kernel_ms: Option<f64>,
     /// Number of bands the frame was processed in (1 = untiled).
     pub bands: u32,
+    /// Time this run spent creating pipelines (0 once they are cached); not part of the other
+    /// times.
+    pub compile_ms: f64,
 }
 
 /// Result of [`GpuContext::run`]: a GPU-resident image plus timings.
@@ -246,14 +284,26 @@ pub struct GpuTimings {
 pub struct GpuRun {
     pub image: GpuImage,
     pub timings: GpuTimings,
+    /// GPU time per kernel in ms, summed over the bands, in dispatch order. Empty unless
+    /// [`GpuContext::set_kernel_profiling`] is on.
+    pub kernels: Vec<(&'static str, f64)>,
+}
+
+/// Work items (input samples for the half-size develop, developed pixels otherwise) of one row
+/// of a band: the unit of [`Algorithm`] costs.
+fn out_px_per_row(op: &GpuOp<'_>, p: &Params, row_samples: u64) -> u64 {
+    match op {
+        GpuOp::Unpack | GpuOp::Normalize => row_samples,
+        GpuOp::Develop(d) => p.dev_w as u64 * if d.half_size { 4 } else { 1 },
+    }
 }
 
 pub(crate) fn buffer_init(device: &wgpu::Device, label: &str, data: &[u8], usage: wgpu::BufferUsages) -> wgpu::Buffer {
     let size = (data.len() as u64).div_ceil(4).max(1) * 4;
     let buf =
         device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: true });
-    {
-        let mut view = buf.get_mapped_range_mut(..).expect("buffer mapped at creation");
+    // Fails only on a device that is already gone; the run reports that, so no panic here.
+    if let Ok(mut view) = buf.get_mapped_range_mut(..) {
         let mut padded = data.to_vec();
         padded.resize(size as usize, 0);
         view.copy_from_slice(&padded);
@@ -439,6 +489,9 @@ impl GpuContext {
         op: &GpuOp<'_>,
         budget: Option<u64>,
     ) -> Result<GpuRun> {
+        self.alive()?;
+        let cancel = flashraw_core::cancel::current();
+        let compiled_before = self.compile_ms();
         let (w, h, cpp) = (frame.window.width, frame.window.height, frame.cpp.max(1));
         let win = frame.window;
         if w == 0 || h == 0 || win.right() > frame.raster_width || win.bottom() > frame.raster_height {
@@ -663,6 +716,16 @@ impl GpuContext {
         } else {
             OutLayout::Tiled
         };
+        // One submission is one band: size bands so that no kernel runs for long, whatever the
+        // binding limits would allow. A calibration run (`budget`) sets its own bands.
+        if budget.is_none() {
+            let per_row = out_px_per_row(op, &p, row_samples);
+            let halo = edge.as_ref().map_or(0, |e| e.halo);
+            let rows = self.submission_pixels(Algorithm::of(op)) / per_row.max(1);
+            // Halo rows are recomputed by both neighbours: keep a band several times the halo.
+            let floor = geo.tile_rows.max(8 * halo).max(geo.row_align);
+            geo.max_rows = geo.max_rows.min((rows.min(u32::MAX as u64) as u32).max(floor));
+        }
         let bands = geo.plan(binding, 8, layout == OutLayout::Single, align + 4)?;
 
         // ---- Tables ----
@@ -828,6 +891,15 @@ impl GpuContext {
             (qs, resolve, read)
         });
         let pipeline = self.pipeline(key);
+        let final_name = match key.kernel {
+            Kernel::Unpack => "unpack",
+            Kernel::Normalize => "normalize",
+            Kernel::DevelopHalf => "develop_half",
+            Kernel::EdgeDevelop => "develop_edge",
+            _ => "develop",
+        };
+        // One query set per kernel and band, when asked for and there is room.
+        let profiling = self.info.timestamps && self.kernel_profiling.load(std::sync::atomic::Ordering::Relaxed);
         let edge_run = match &edge {
             Some(e) => {
                 let mut eps = Vec::with_capacity(bands.len());
@@ -888,6 +960,13 @@ impl GpuContext {
                 });
                 let scratch_bytes = info_b.iter().map(|b| b.2).max().unwrap_or(16);
                 let mk = |kernel| self.pipeline(PipelineKey { kernel, ..key });
+                let names: &'static [&'static str] = if e.ahd {
+                    &["edge_mosaic", "ahd_green", "ahd_lab", "ahd_hom", "ahd_blend"]
+                } else if e.period == 2 {
+                    &["edge_mosaic", "edge_g0", "edge_rgb", "edge_bayer_d1", "edge_bayer_v2"]
+                } else {
+                    &["edge_mosaic", "edge_g0", "edge_rgb", "edge_xtrans_d1", "edge_bayer_v2"]
+                };
                 let passes = if e.ahd {
                     [Kernel::EdgeMosaic, Kernel::AhdGreen, Kernel::AhdLab, Kernel::AhdHom, Kernel::AhdBlend]
                         .map(mk)
@@ -903,15 +982,35 @@ impl GpuContext {
                     scratch: self.acquire("flashraw.edge_scratch", scratch_bytes, wgpu::BufferUsages::STORAGE),
                     bands: info_b,
                     passes,
+                    names,
                 })
             }
             None => None,
         };
 
+        let per_band = edge_run.as_ref().map_or(0, |e| e.passes.len()) + 1;
+        let kernel_queries = (profiling && bands.len() * per_band * 2 <= wgpu::QUERY_SET_MAX_QUERIES as usize)
+            .then(|| KernelQueries::new(dev, per_band, bands.len()));
+
         // ---- Bands: upload N+1 while N computes ----
         let t0 = flashraw_core::profile::now_ms();
         let mut upload_ms = 0.0;
+        let mut in_flight: std::collections::VecDeque<wgpu::SubmissionIndex> = Default::default();
         for (i, (b, s)) in bands.iter().zip(&slices).enumerate() {
+            // At most two bands in the queue, so that cancelling and a lost or hung device are
+            // noticed between bands rather than after all of them.
+            if in_flight.len() >= 2 {
+                let _oldest = in_flight.pop_front();
+                #[cfg(not(target_arch = "wasm32"))]
+                self.drive(_oldest.as_ref(), &|| true)?;
+                #[cfg(target_arch = "wasm32")]
+                self.wait_idle().await?;
+            }
+            if cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
+                self.wait_idle().await?;
+                return Err(Error::Cancelled);
+            }
+            self.alive()?;
             let slot = &mut slots[i % nslots];
             let in_size = round4(s.bytes.len() as u64);
             // Only the host copy counts as upload; waiting for the slot to be released by
@@ -994,39 +1093,97 @@ impl GpuContext {
             if let Some(st) = &slot.staging {
                 enc.copy_buffer_to_buffer(st, 0, &slot.src, 0, in_size);
             }
-            {
-                let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("flashraw.kernel"),
-                    timestamp_writes: ts.as_ref().map(|(qs, _, _)| wgpu::ComputePassTimestampWrites {
-                        query_set: qs,
-                        beginning_of_pass_write_index: Some(2 * i as u32),
-                        end_of_pass_write_index: Some(2 * i as u32 + 1),
-                    }),
-                });
-                pass.set_bind_group(0, &bg, &[]);
-                if let (Some(er), Some(ebg)) = (&edge_run, &edge_bg) {
-                    pass.set_bind_group(1, ebg, &[]);
-                    let (n, (gx, gy), _) = er.bands[i];
+            if let Some(kp) = &kernel_queries {
+                let mut dispatches: Vec<(&wgpu::ComputePipeline, (u32, u32), bool)> = Vec::new();
+                if let Some(er) = &edge_run {
+                    let (n, g, _) = er.bands[i];
                     if n > 0 {
-                        for pl in &er.passes {
-                            pass.set_pipeline(pl);
-                            pass.dispatch_workgroups(gx, gy, 1);
-                        }
+                        dispatches.extend(er.passes.iter().map(|pl| (pl, g, true)));
                     }
                 }
-                pass.set_pipeline(&pipeline);
-                pass.dispatch_workgroups(groups.0, groups.1, 1);
+                dispatches.push((&pipeline, groups, false));
+                // A band without interior pixels has only the final kernel: keep its slot.
+                let skipped = kp.per_band - dispatches.len();
+                for (k, (pl, g, _)) in dispatches.iter().enumerate() {
+                    let q = ((i * kp.per_band + skipped + k) * 2) as u32;
+                    let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("flashraw.kernel"),
+                        timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
+                            query_set: &kp.set,
+                            beginning_of_pass_write_index: Some(q),
+                            end_of_pass_write_index: Some(q + 1),
+                        }),
+                    });
+                    pass.set_bind_group(0, &bg, &[]);
+                    if let Some(ebg) = &edge_bg {
+                        pass.set_bind_group(1, ebg, &[]);
+                    }
+                    pass.set_pipeline(pl);
+                    pass.dispatch_workgroups(g.0, g.1, 1);
+                }
+                if i + 1 == bands.len() {
+                    let n = (bands.len() * kp.per_band * 2) as u32;
+                    enc.resolve_query_set(&kp.set, 0..n, &kp.resolve, 0);
+                    enc.copy_buffer_to_buffer(&kp.resolve, 0, &kp.read, 0, n as u64 * 8);
+                }
+            } else {
+                {
+                    let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("flashraw.kernel"),
+                        timestamp_writes: ts.as_ref().map(|(qs, _, _)| wgpu::ComputePassTimestampWrites {
+                            query_set: qs,
+                            beginning_of_pass_write_index: Some(2 * i as u32),
+                            end_of_pass_write_index: Some(2 * i as u32 + 1),
+                        }),
+                    });
+                    pass.set_bind_group(0, &bg, &[]);
+                    if let (Some(er), Some(ebg)) = (&edge_run, &edge_bg) {
+                        pass.set_bind_group(1, ebg, &[]);
+                        let (n, (gx, gy), _) = er.bands[i];
+                        if n > 0 {
+                            for pl in &er.passes {
+                                pass.set_pipeline(pl);
+                                pass.dispatch_workgroups(gx, gy, 1);
+                            }
+                        }
+                    }
+                    pass.set_pipeline(&pipeline);
+                    pass.dispatch_workgroups(groups.0, groups.1, 1);
+                }
             }
-            if let Some((qs, resolve, read)) = ts.as_ref().filter(|_| i + 1 == bands.len()) {
+            let band_ts = ts.as_ref().filter(|_| kernel_queries.is_none() && i + 1 == bands.len());
+            if let Some((qs, resolve, read)) = band_ts {
                 let n = bands.len() as u32 * 2;
                 enc.resolve_query_set(qs, 0..n, resolve, 0);
                 enc.copy_buffer_to_buffer(resolve, 0, read, 0, n as u64 * 8);
             }
-            slot.last = Some(self.queue.submit([enc.finish()]));
+            let index = self.submit(enc.finish());
+            in_flight.push_back(index.clone());
+            slot.last = Some(index);
         }
         self.wait_idle().await?;
         let compute_ms = (flashraw_core::profile::now_ms() - t0 - upload_ms).max(0.0);
-        let kernel_ms = match &ts {
+        let mut kernels = Vec::new();
+        if let Some(kp) = &kernel_queries {
+            let n = bands.len() * kp.per_band * 2;
+            let ticks = self
+                .read_mapped(&kp.read, n as u64 * 8, |b| {
+                    b.chunks_exact(8).map(bytemuck::pod_read_unaligned::<u64>).collect::<Vec<u64>>()
+                })
+                .await?;
+            let names: Vec<&'static str> =
+                edge_run.as_ref().map_or(&[][..], |e| e.names).iter().copied().chain([final_name]).collect();
+            let period = self.queue.get_timestamp_period() as f64 / 1e6;
+            for (k, name) in names.iter().enumerate() {
+                let ms: f64 = ticks
+                    .chunks_exact(kp.per_band * 2)
+                    .map(|band| band[2 * k + 1].saturating_sub(band[2 * k]) as f64 * period)
+                    .sum();
+                kernels.push((*name, ms));
+            }
+        }
+        let profiled = (!kernels.is_empty()).then(|| kernels.iter().map(|k| k.1).sum::<f64>());
+        let kernel_ms = match ts.as_ref().filter(|_| kernel_queries.is_none()) {
             Some((_, _, read)) => {
                 let n = bands.len() * 2;
                 let ticks = self
@@ -1044,7 +1201,7 @@ impl GpuContext {
                 // Some drivers report zeros when sampling is unsupported mid-pass.
                 (ns > 0.0).then_some(ns / 1e6)
             }
-            None => None,
+            None => profiled,
         };
         if let Some(er) = edge_run {
             self.release(er.scratch);
@@ -1057,6 +1214,7 @@ impl GpuContext {
         }
         let e2 = oom.pop().await;
         let e1 = validation.pop().await;
+        self.alive()?;
         if let Some(e) = e2.or(e1) {
             return Err(Error::GpuUnavailable(format!("GPU error: {e}")));
         }
@@ -1069,6 +1227,15 @@ impl GpuContext {
         } else {
             outputs.into_iter().map(|buffer| GpuTile { rect: Rect::full(out_w, out_h), buffer }).collect()
         };
+        let compile_ms = self.compile_ms() - compiled_before;
+        let kernel = kernel_ms.unwrap_or(compute_ms);
+        if budget.is_none() {
+            self.observe(
+                Algorithm::of(op),
+                bands.iter().map(|b| (b.y1 - b.y0) as u64).sum::<u64>() * out_px_per_row(op, &p, row_samples),
+                kernel,
+            );
+        }
         Ok(GpuRun {
             image: GpuImage {
                 ctx: self.clone(),
@@ -1080,7 +1247,8 @@ impl GpuContext {
                 format,
                 pooled: true,
             },
-            timings: GpuTimings { upload_ms, compute_ms, kernel_ms, bands: bands.len() as u32 },
+            timings: GpuTimings { upload_ms, compute_ms, kernel_ms, bands: bands.len() as u32, compile_ms },
+            kernels,
         })
     }
 

@@ -31,6 +31,7 @@ from ._errors import (
     ClosedError,
     CorruptFileError,
     FlashRawError,
+    GpuDeviceLostError,
     GpuUnavailableError,
     InternalError,
     InvalidArgumentError,
@@ -143,6 +144,7 @@ __all__ = [
     "CorruptFileError",
     "InvalidMetadataError",
     "CameraUnsupportedError",
+    "GpuDeviceLostError",
     "GpuUnavailableError",
     "OutOfMemoryError",
     "LimitExceededError",
@@ -698,6 +700,7 @@ class RawFile:
         cancel: Optional["CancelToken"] = None,
         apply_gain_table_map: bool = False,
         lens_correction: Union[bool, LensCorrection, None] = None,
+        allow_software_gpu: bool = False,
     ) -> Frame:
         """Decode the sensor data. The GIL is released while decoding.
 
@@ -795,6 +798,9 @@ class RawFile:
                 applies what the file supports; a :class:`LensCorrection` chooses parts,
                 strengths, cropping and resampling. :attr:`Frame.lens_correction` says what
                 was done; :meth:`lens_corrections` says what a file offers.
+            allow_software_gpu: let ``backend="gpu"`` run on a software adapter (llvmpipe,
+                SwiftShader, WARP), which is refused by default because it is far slower than the
+                CPU. An error where no GPU is forced.
             cancel: a :class:`CancelToken`. Calling its ``cancel()`` from another thread makes this
                 decode raise :class:`CancelledError` soon after (within a few milliseconds, once the
                 running chunk, strip or band finishes) instead of finishing, and frees its cores.
@@ -834,6 +840,7 @@ class RawFile:
             cancel,
             apply_gain_table_map,
             None if lens is None else lens._args(),
+            allow_software_gpu,
         )
         return Frame(array, info, self.metadata, (time.perf_counter() - t0) * 1e3)
 

@@ -6,7 +6,7 @@ use crate::kernels;
 use crate::oneshot;
 use flashraw_core::{Error, Result};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// Coarse adapter class used by backend selection.
@@ -139,7 +139,20 @@ pub struct GpuContext {
     pipelines: Mutex<HashMap<PipelineKey, wgpu::ComputePipeline>>,
     pub(crate) srgb: Vec<u32>,
     pub(crate) last_error: Arc<Mutex<Option<String>>>,
+    lost: Arc<Lost>,
+    stall_timeout_ms: AtomicU64,
+    submission_target_ms: AtomicU64,
+    /// Submissions left before an injected loss (0 = none planned).
+    lose_after: AtomicU64,
+    stalled: AtomicBool,
+    /// Time each kernel on its own (see `set_kernel_profiling`).
+    pub(crate) kernel_profiling: AtomicBool,
+    /// Submissions made since the context was created.
+    submissions: AtomicU64,
+    pub(crate) compile_ns: AtomicU64,
     pub(crate) calibration: OnceLock<crate::policy::GpuCalibration>,
+    /// Measured speed per kind of kernel, work items per ms.
+    pub(crate) observed: Mutex<HashMap<crate::policy::Algorithm, f64>>,
     /// Storage buffers are host-mappable (unified memory): no staging copies.
     pub(crate) uma: bool,
     /// Recycled buffers (large allocations are expensive: page mapping + zero-fill).
@@ -168,9 +181,60 @@ fn classify(t: wgpu::DeviceType) -> AdapterClass {
     }
 }
 
-fn is_software_name(name: &str) -> bool {
-    let n = name.to_ascii_lowercase();
-    ["llvmpipe", "lavapipe", "softpipe", "swiftshader", "microsoft basic render", "warp"].iter().any(|s| n.contains(s))
+/// Names of software rasterisers, for adapters whose type does not say so. WARP reports itself
+/// as "Microsoft Basic Render Driver".
+fn is_software_name(text: &str) -> bool {
+    let n = text.to_ascii_lowercase();
+    ["llvmpipe", "lavapipe", "softpipe", "swiftshader", "swrast", "basic render driver", "software rasterizer"]
+        .iter()
+        .any(|s| n.contains(s))
+        || n.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| word == "warp")
+}
+
+/// The class of an adapter from its type and, because some platforms leave the type open, its
+/// name and driver strings. A browser's `GPUAdapterInfo.isFallbackAdapter` arrives as
+/// [`wgpu::DeviceType::Cpu`].
+fn class_of(ai: &wgpu::AdapterInfo) -> AdapterClass {
+    if [&ai.name, &ai.driver, &ai.driver_info].iter().any(|t| is_software_name(t)) {
+        AdapterClass::Software
+    } else {
+        classify(ai.device_type)
+    }
+}
+
+/// Set once a device cannot be used any more.
+#[derive(Default)]
+pub(crate) struct Lost {
+    flag: AtomicBool,
+    reason: Mutex<String>,
+}
+
+impl Lost {
+    fn set(&self, reason: &str) {
+        let mut r = self.reason.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.flag.swap(true, Ordering::AcqRel) {
+            *r = reason.to_string();
+        }
+    }
+    fn get(&self) -> Option<String> {
+        self.flag.load(Ordering::Acquire).then(|| self.reason.lock().unwrap_or_else(|e| e.into_inner()).clone())
+    }
+}
+
+/// How long the host waits for the GPU to finish one piece of work before giving the device up.
+pub const DEFAULT_STALL_TIMEOUT_MS: u64 = 20_000;
+/// The GPU time one submission is sized for: well under the watchdogs of the platforms (about
+/// two seconds on Windows) and short enough that cancelling and the display stay responsive.
+pub const DEFAULT_SUBMISSION_TARGET_MS: u64 = 150;
+
+/// A fault to inject, for tests of the loss and timeout handling.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fault {
+    /// Destroy the device (a real loss) once this many more submissions have been made.
+    LoseAfterSubmissions(u32),
+    /// Behave as if submitted work never completed.
+    Stall,
 }
 
 fn storage_entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
@@ -239,21 +303,29 @@ impl GpuContext {
             .await
             .map_err(|e| Error::GpuUnavailable(format!("device request failed: {e}")))?;
         let info = adapter.get_info();
-        Ok(Self::build(Some(adapter), device, queue, &info))
+        let ctx = Self::build(Some(adapter), device, queue, &info);
+        // This device is ours, so its loss callback is free to take. wgpu keeps one callback per
+        // device: for an application's device it stays the application's (see `mark_lost`).
+        let lost = ctx.lost.clone();
+        ctx.device.set_device_lost_callback(move |reason, message| {
+            lost.set(&format!("{reason:?}: {message}"));
+        });
+        Ok(ctx)
     }
 
     /// Use an application-owned device (e.g. the one a wgpu/WebGPU renderer already
     /// uses) so that GPU-resident outputs can be consumed without copies.
     /// `TIMESTAMP_QUERY` is used when the device was created with it.
+    ///
+    /// The device-lost callback of the device stays the application's: call
+    /// [`GpuContext::mark_lost`] from it, so that FlashRaw stops using the device at once
+    /// rather than after its own timeout.
     pub fn from_device(device: wgpu::Device, queue: wgpu::Queue, info: &wgpu::AdapterInfo) -> Self {
         Self::build(None, device, queue, info)
     }
 
     fn build(adapter: Option<wgpu::Adapter>, device: wgpu::Device, queue: wgpu::Queue, ai: &wgpu::AdapterInfo) -> Self {
-        let mut class = classify(ai.device_type);
-        if is_software_name(&ai.name) {
-            class = AdapterClass::Software;
-        }
+        let class = class_of(ai);
         let limits = device.limits();
         let uma = device.features().contains(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS);
         let info = GpuAdapterInfo {
@@ -371,7 +443,16 @@ impl GpuContext {
             pipelines: Mutex::default(),
             srgb: kernels::srgb_table(),
             last_error,
+            lost: Arc::default(),
+            stall_timeout_ms: AtomicU64::new(DEFAULT_STALL_TIMEOUT_MS),
+            submission_target_ms: AtomicU64::new(DEFAULT_SUBMISSION_TARGET_MS),
+            lose_after: AtomicU64::new(0),
+            stalled: AtomicBool::new(false),
+            kernel_profiling: AtomicBool::new(false),
+            submissions: AtomicU64::new(0),
+            compile_ns: AtomicU64::new(0),
             calibration: OnceLock::new(),
+            observed: Mutex::default(),
             uma,
             pool: Mutex::default(),
             binding_cap: AtomicU64::new(0),
@@ -502,6 +583,7 @@ impl GpuContext {
             constants.push(("LAYOUT", key.layout as f64));
             constants.push(("OUT_MODE", key.out_mode as f64));
         }
+        let t0 = flashraw_core::profile::now_ms();
         let p = self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some(entry),
             layout: Some(match key.kernel {
@@ -518,8 +600,20 @@ impl GpuContext {
             },
             cache: None,
         });
+        self.compiled_since(t0);
         self.pipelines.lock().unwrap_or_else(|e| e.into_inner()).insert(key, p.clone());
         p
+    }
+
+    fn compiled_since(&self, t0: f64) {
+        let ns = (flashraw_core::profile::now_ms() - t0).max(0.0) * 1e6;
+        self.compile_ns.fetch_add(ns as u64, Ordering::Relaxed);
+    }
+
+    /// Time spent creating pipelines so far, ms. (A driver may still defer compilation to the
+    /// first dispatch; that part shows in the first run's compute time.)
+    pub fn compile_ms(&self) -> f64 {
+        self.compile_ns.load(Ordering::Relaxed) as f64 / 1e6
     }
 
     /// A kernel of the noise reduction's plane module (`shaders/denoise.wgsl`), compiled once.
@@ -533,6 +627,7 @@ impl GpuContext {
                 source: wgpu::ShaderSource::Wgsl(kernels::DENOISE_WGSL.into()),
             })
         });
+        let t0 = flashraw_core::profile::now_ms();
         let p = self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some(entry),
             layout: Some(&self.dn_pipeline_layout),
@@ -545,6 +640,7 @@ impl GpuContext {
             },
             cache: None,
         });
+        self.compiled_since(t0);
         self.dn_pipelines.lock().unwrap_or_else(|e| e.into_inner()).insert(entry, p.clone());
         p
     }
@@ -588,21 +684,121 @@ impl GpuContext {
         })
     }
 
+    /// Why the device cannot be used any more, if it cannot.
+    pub fn lost_reason(&self) -> Option<String> {
+        self.lost.get()
+    }
+
+    /// Give the device up: every later and pending operation of this context fails with
+    /// [`Error::GpuDeviceLost`]. For the device-lost callback of an application's device
+    /// (see [`GpuContext::from_device`]).
+    pub fn mark_lost(&self, reason: &str) {
+        self.lost.set(reason);
+    }
+
+    /// `Err(GpuDeviceLost)` once the device is gone.
+    pub(crate) fn alive(&self) -> Result<()> {
+        match self.lost.get() {
+            Some(r) => Err(Error::GpuDeviceLost(r)),
+            None => Ok(()),
+        }
+    }
+
+    /// How long to wait for submitted work before the device counts as hung
+    /// (default [`DEFAULT_STALL_TIMEOUT_MS`], at least 10 ms). Native only: a browser's own
+    /// watchdog reports a hung device as lost.
+    pub fn set_stall_timeout_ms(&self, ms: u64) {
+        self.stall_timeout_ms.store(ms.max(10), Ordering::Relaxed);
+    }
+
+    /// The GPU time one submission is sized for (default [`DEFAULT_SUBMISSION_TARGET_MS`]):
+    /// frames are processed in tiles small enough for it.
+    pub fn set_submission_target_ms(&self, ms: u64) {
+        self.submission_target_ms.store(ms.max(1), Ordering::Relaxed);
+    }
+
+    pub fn submission_target_ms(&self) -> u64 {
+        self.submission_target_ms.load(Ordering::Relaxed)
+    }
+
+    /// Number of queue submissions made through this context.
+    pub fn submissions(&self) -> u64 {
+        self.submissions.load(Ordering::Relaxed)
+    }
+
+    /// For profiling: put every kernel of a run in a compute pass of its own and time each with
+    /// timestamp queries ([`GpuRun::kernels`](crate::GpuRun); needs `TIMESTAMP_QUERY`). Slightly
+    /// slower than normal runs.
+    pub fn set_kernel_profiling(&self, on: bool) {
+        self.kernel_profiling.store(on, Ordering::Relaxed);
+    }
+
+    #[doc(hidden)]
+    pub fn inject_fault(&self, fault: Fault) {
+        match fault {
+            Fault::LoseAfterSubmissions(n) => self.lose_after.store(n as u64 + 1, Ordering::Relaxed),
+            Fault::Stall => self.stalled.store(true, Ordering::Relaxed),
+        }
+    }
+
+    /// Submit one command buffer.
+    pub(crate) fn submit(&self, commands: wgpu::CommandBuffer) -> wgpu::SubmissionIndex {
+        self.submissions.fetch_add(1, Ordering::Relaxed);
+        let index = self.queue.submit([commands]);
+        if self.lose_after.load(Ordering::Relaxed) > 0 && self.lose_after.fetch_sub(1, Ordering::Relaxed) == 1 {
+            self.device.destroy();
+            self.lost.set("destroyed (injected fault)");
+        }
+        index
+    }
+
+    /// Block until `ready` holds, driving the device; gives the device up when `submission`
+    /// (`None`: the latest one) does not complete within the stall timeout.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn drive(&self, submission: Option<&wgpu::SubmissionIndex>, ready: &dyn Fn() -> bool) -> Result<()> {
+        use std::time::{Duration, Instant};
+        let limit = Duration::from_millis(self.stall_timeout_ms.load(Ordering::Relaxed));
+        let slice = limit.min(Duration::from_millis(50));
+        let start = Instant::now();
+        loop {
+            self.alive()?;
+            let stalled = self.stalled.load(Ordering::Relaxed);
+            let poll =
+                self.device.poll(wgpu::PollType::Wait { submission_index: submission.cloned(), timeout: Some(slice) });
+            match poll {
+                Ok(_) => {
+                    if !stalled && ready() {
+                        break;
+                    }
+                    // The work is done but the callback has not run: do not spin.
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Err(wgpu::PollError::Timeout) => {}
+                Err(e) => self.lost.set(&format!("poll failed: {e}")),
+            }
+            if start.elapsed() >= limit {
+                self.lost.set(&format!("no progress for {:.1} s", limit.as_secs_f64()));
+            }
+        }
+        self.alive()
+    }
+
     /// Wait until all submitted work has completed. On native this blocks in
     /// `Device::poll`; in the browser it yields to the event loop.
     pub async fn wait_idle(&self) -> Result<()> {
+        self.alive()?;
         let (tx, rx) = oneshot::channel();
         self.queue.on_submitted_work_done(move || tx.send(()));
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.device
-                .poll(wgpu::PollType::wait_indefinitely())
-                .map_err(|e| Error::GpuUnavailable(format!("device poll failed: {e}")))?;
+            self.drive(None, &|| rx.is_ready())?;
             if rx.try_take().is_some() {
                 return Ok(());
             }
         }
-        rx.await.ok_or_else(|| Error::GpuUnavailable("GPU work did not complete (device lost?)".into()))
+        let done = rx.await;
+        self.alive()?;
+        done.ok_or_else(|| Error::GpuDeviceLost("submitted work did not complete".into()))
     }
 
     /// Map `buffer[..size]` for reading and copy it out with `f`.
@@ -612,21 +808,16 @@ impl GpuContext {
         size: u64,
         f: impl FnOnce(&[u8]) -> T,
     ) -> Result<T> {
+        self.alive()?;
         let (tx, rx) = oneshot::channel();
         buffer.map_async(wgpu::MapMode::Read, ..size, move |r| tx.send(r));
         #[cfg(not(target_arch = "wasm32"))]
-        self.device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| Error::GpuUnavailable(format!("device poll failed: {e}")))?;
+        self.drive(None, &|| rx.is_ready())?;
         let r = match rx.try_take() {
             Some(r) => Some(r),
             None => rx.await,
         };
-        match r {
-            Some(Ok(())) => {}
-            Some(Err(e)) => return Err(Error::GpuUnavailable(format!("buffer mapping failed: {e}"))),
-            None => return Err(Error::GpuUnavailable("buffer mapping was cancelled".into())),
-        }
+        self.mapping(r)?;
         let out = {
             let view = buffer
                 .get_mapped_range(..size)
@@ -635,6 +826,15 @@ impl GpuContext {
         };
         buffer.unmap();
         Ok(out)
+    }
+
+    fn mapping<E: std::fmt::Display>(&self, r: Option<std::result::Result<(), E>>) -> Result<()> {
+        self.alive()?;
+        match r {
+            Some(Ok(())) => Ok(()),
+            Some(Err(e)) => Err(Error::GpuUnavailable(format!("buffer mapping failed: {e}"))),
+            None => Err(Error::GpuUnavailable("buffer mapping was cancelled".into())),
+        }
     }
 
     /// Map `buffer[..size]` for writing and fill it with `data` (zero-padded).
@@ -649,20 +849,21 @@ impl GpuContext {
         data: &[u8],
         after: Option<wgpu::SubmissionIndex>,
     ) -> Result<f64> {
+        self.alive()?;
         let size = (data.len() as u64).div_ceil(4).max(1) * 4;
         let (tx, rx) = oneshot::channel();
         buffer.map_async(wgpu::MapMode::Write, ..size, move |r| tx.send(r));
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let poll = match after {
-                Some(i) => wgpu::PollType::Wait { submission_index: Some(i), timeout: None },
-                None => wgpu::PollType::Poll,
-            };
-            self.device.poll(poll).map_err(|e| Error::GpuUnavailable(format!("device poll failed: {e}")))?;
-            if !rx.is_ready() {
-                self.device
-                    .poll(wgpu::PollType::wait_indefinitely())
-                    .map_err(|e| Error::GpuUnavailable(format!("device poll failed: {e}")))?;
+            match &after {
+                Some(i) => {
+                    self.drive(Some(i), &|| true)?;
+                    // The mapping callback may still be pending behind later submissions.
+                    if !rx.is_ready() {
+                        self.drive(None, &|| rx.is_ready())?;
+                    }
+                }
+                None => self.drive(None, &|| rx.is_ready())?,
             }
         }
         #[cfg(target_arch = "wasm32")]
@@ -671,11 +872,7 @@ impl GpuContext {
             Some(r) => Some(r),
             None => rx.await,
         };
-        match r {
-            Some(Ok(())) => {}
-            Some(Err(e)) => return Err(Error::GpuUnavailable(format!("buffer mapping failed: {e}"))),
-            None => return Err(Error::GpuUnavailable("buffer mapping was cancelled".into())),
-        }
+        self.mapping(r)?;
         let t0 = flashraw_core::profile::now_ms();
         {
             let mut view = buffer
@@ -754,6 +951,42 @@ struct Slot {
     ctx: Option<Arc<GpuContext>>,
     error: Option<String>,
     tried: bool,
+    /// The context was installed by the application: FlashRaw does not replace it.
+    external: bool,
+    /// Devices created again after a loss.
+    replaced: u32,
+}
+
+/// How often a lost device of FlashRaw's own is replaced before the GPU is left alone: a device
+/// that keeps failing would otherwise cost every decode a timeout.
+const MAX_REPLACEMENTS: u32 = 2;
+
+impl Slot {
+    /// What the slot holds, or `None` when a context should be created.
+    fn current(&mut self) -> Option<Result<Arc<GpuContext>>> {
+        if !self.tried {
+            return None;
+        }
+        let Some(ctx) = &self.ctx else {
+            return Some(Err(Error::GpuUnavailable(self.error.clone().unwrap_or_default())));
+        };
+        let Some(reason) = ctx.lost_reason() else { return Some(Ok(ctx.clone())) };
+        if self.external {
+            return Some(Err(Error::GpuDeviceLost(format!(
+                "{reason}; install a context for a new device with `set_context`"
+            ))));
+        }
+        if self.replaced >= MAX_REPLACEMENTS {
+            return Some(Err(Error::GpuDeviceLost(format!(
+                "{reason}; the GPU was lost {} times and is not tried again",
+                self.replaced + 1
+            ))));
+        }
+        self.replaced += 1;
+        self.ctx = None;
+        self.tried = false;
+        None
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -771,10 +1004,11 @@ fn with_slot<T>(f: impl FnOnce(&mut Slot) -> T) -> T {
 }
 
 /// Initialise the global GPU context (idempotent). Required before any GPU work in
-/// the browser, where initialisation cannot block.
+/// the browser, where initialisation cannot block. A lost device of FlashRaw's own is
+/// replaced here, a limited number of times.
 pub async fn init() -> Result<Arc<GpuContext>> {
-    if let Some(r) = with_slot(|s| s.tried.then(|| s.ctx.clone().ok_or_else(|| s.error.clone().unwrap_or_default()))) {
-        return r.map_err(Error::GpuUnavailable);
+    if let Some(r) = with_slot(Slot::current) {
+        return r;
     }
     let r = GpuContext::new().await.map(Arc::new);
     with_slot(|s| {
@@ -800,23 +1034,23 @@ pub async fn init() -> Result<Arc<GpuContext>> {
 pub fn context() -> Result<Arc<GpuContext>> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        if let Some(r) =
-            with_slot(|s| s.tried.then(|| s.ctx.clone().ok_or_else(|| s.error.clone().unwrap_or_default())))
-        {
-            return r.map_err(Error::GpuUnavailable);
+        if let Some(r) = with_slot(Slot::current) {
+            return r;
         }
         pollster::block_on(init())
     }
     #[cfg(target_arch = "wasm32")]
     {
-        with_slot(|s| s.ctx.clone())
-            .ok_or_else(|| Error::GpuUnavailable("call `flashraw_gpu::init().await` before using the GPU".into()))
+        let held = with_slot(|s| s.ctx.clone())
+            .ok_or_else(|| Error::GpuUnavailable("call `flashraw_gpu::init().await` before using the GPU".into()))?;
+        held.alive()?;
+        Ok(held)
     }
 }
 
-/// The global context if it has already been initialised (never initialises).
+/// The global context if it has been initialised and its device is not lost (never initialises).
 pub fn try_context() -> Option<Arc<GpuContext>> {
-    with_slot(|s| s.ctx.clone())
+    with_slot(|s| s.ctx.clone().filter(|c| c.lost_reason().is_none()))
 }
 
 /// Install an application-provided context (see [`GpuContext::from_device`]) as the
@@ -826,6 +1060,7 @@ pub fn set_context(ctx: Arc<GpuContext>) {
         s.ctx = Some(ctx);
         s.tried = true;
         s.error = None;
+        s.external = true;
     })
 }
 

@@ -434,6 +434,7 @@ impl RawFile {
             chromatic_aberration: false,
             apply_opcodes,
             lens_correction: None,
+            allow_software_gpu: false,
             apply_gain_table_map: false,
             limits,
             corruption_policy: policy,
@@ -728,7 +729,7 @@ impl RawFile {
         camera_profile=None, camera_profile_embedded=false, chromatic_aberration=false,
         noise_reduction="auto", white_balance_multipliers=None, luma_noise_reduction=0.0,
         chroma_noise_reduction=0.0, tone="auto", cancel=None, apply_gain_table_map=false,
-        lens_correction=None
+        lens_correction=None, allow_software_gpu=false
     ))]
     #[allow(clippy::too_many_arguments)]
     fn decode<'py>(
@@ -764,6 +765,7 @@ impl RawFile {
         cancel: Option<PyRef<'py, crate::cancel::PyCancelToken>>,
         apply_gain_table_map: bool,
         lens_correction: Option<LensArgs<'py>>,
+        allow_software_gpu: bool,
     ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
         if camera_profile.is_some() && camera_profile_embedded {
             return Err(invalid(py, "`camera_profile` is either a profile or \"embedded\", not both"));
@@ -801,6 +803,7 @@ impl RawFile {
             .ok_or_else(|| invalid(py, format!("unknown tone {tone:?} (expected auto, linear or standard)")))?;
         req.opts.apply_gain_table_map = apply_gain_table_map;
         req.opts.lens_correction = lens_correction.map(|l| lens_options(py, l)).transpose()?;
+        req.opts.allow_software_gpu = allow_software_gpu;
         req.embedded_profile = camera_profile_embedded;
         req.opts.cancel = cancel.map(|c| c.token.clone());
         if let Some(bytes) = camera_profile {

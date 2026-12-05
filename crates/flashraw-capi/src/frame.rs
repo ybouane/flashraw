@@ -82,6 +82,7 @@ pub(crate) fn default_decode_options() -> flashraw_decode_options {
         lens_distortion_strength: 1.0,
         lens_aberration_strength: 1.0,
         lens_vignetting_strength: 1.0,
+        allow_software_gpu: 0,
     }
 }
 
@@ -140,6 +141,7 @@ pub(crate) fn to_decode_options(
         preview_fallback: o.preview_fallback != 0,
         color_space: color_space_from(o.color_space)?,
         lens_correction: lens_from(o)?,
+        allow_software_gpu: o.allow_software_gpu != 0,
         output_profile: None,
         camera_profile: None,
         // SAFETY: a non-null `cancel` is a live token for the duration of the call (documented on the field).

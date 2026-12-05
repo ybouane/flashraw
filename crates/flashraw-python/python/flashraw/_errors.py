@@ -21,6 +21,7 @@ __all__ = [
     "InvalidMetadataError",
     "CameraUnsupportedError",
     "GpuUnavailableError",
+    "GpuDeviceLostError",
     "OutOfMemoryError",
     "LimitExceededError",
     "NotAvailableError",
@@ -96,6 +97,13 @@ class GpuUnavailableError(FlashRawError):
     kind = "GpuUnavailable"
 
 
+class GpuDeviceLostError(GpuUnavailableError):
+    """The GPU was lost or stopped responding during the decode; the same decode can run on
+    the CPU (``backend="auto"`` does so by itself)."""
+
+    kind = "GpuDeviceLost"
+
+
 class OutOfMemoryError(FlashRawError, MemoryError):
     """An allocation failed or would exceed the configured limits."""
 
@@ -156,6 +164,7 @@ _CLASSES: Dict[str, Type[FlashRawError]] = {
         InvalidMetadataError,
         CameraUnsupportedError,
         GpuUnavailableError,
+        GpuDeviceLostError,
         OutOfMemoryError,
         LimitExceededError,
         NotAvailableError,

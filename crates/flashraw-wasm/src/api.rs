@@ -402,6 +402,11 @@ pub fn parse_decode_request(s: &str) -> ApiResult<(DecodeOptions, String, ApiExt
         Some(_) => return Err(ApiError::invalid("option `applyGainTableMap` must be a boolean")),
     }
     o.lens_correction = parse_lens_correction(v.get("lensCorrection"))?;
+    match v.get("allowSoftwareGpu") {
+        None | Some(Value::Null) => {}
+        Some(Value::Bool(b)) => o.allow_software_gpu = *b,
+        Some(_) => return Err(ApiError::invalid("option `allowSoftwareGpu` must be a boolean")),
+    }
     match v.get("applyOpcodes") {
         None | Some(Value::Null) => {}
         Some(Value::Bool(b)) => o.apply_opcodes = *b,
@@ -731,7 +736,8 @@ mod tests {
     use super::*;
 
     fn corpus_file(rel: &str) -> Option<Vec<u8>> {
-        let root = std::env::var("FLASHRAW_CORPUS").unwrap_or_else(|_| "/var/projects/flashraw/corpus".into());
+        let root = std::env::var("FLASHRAW_CORPUS")
+            .unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../../corpus").into());
         std::fs::read(std::path::Path::new(&root).join(rel)).ok()
     }
 

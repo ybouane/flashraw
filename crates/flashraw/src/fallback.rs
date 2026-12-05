@@ -67,6 +67,7 @@ pub(crate) fn preview_frame(raw: &FlashRaw<'_>, opts: &DecodeOptions, cause: Err
             simd: "scalar".into(),
             threads: 1,
             gpu_adapter: None,
+            gpu_fallback: None,
         },
         stages: vec![(Stage::ContainerParse, raw.parse_ms()), (Stage::Postprocess, total - raw.parse_ms())],
         total_ms: total,

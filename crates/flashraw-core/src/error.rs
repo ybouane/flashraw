@@ -60,6 +60,12 @@ pub enum Error {
     #[error("GPU unavailable: {0}")]
     GpuUnavailable(String),
 
+    /// The GPU device was lost, or stopped making progress, while it was working. Nothing is
+    /// wrong with the file: the same decode can run on the CPU (`Backend::Auto` does so by
+    /// itself), or on a new device.
+    #[error("GPU device lost: {0}")]
+    GpuDeviceLost(String),
+
     /// An allocation would exceed configured limits or failed.
     #[error("out of memory: {0}")]
     OutOfMemory(String),
@@ -185,6 +191,7 @@ impl Error {
             Error::InvalidMetadata(_) => "InvalidMetadata",
             Error::CameraUnsupported { .. } => "CameraUnsupported",
             Error::GpuUnavailable(_) => "GpuUnavailable",
+            Error::GpuDeviceLost(_) => "GpuDeviceLost",
             Error::OutOfMemory(_) => "OutOfMemory",
             Error::LimitExceeded(_) => "LimitExceeded",
             Error::NotAvailable(_) => "NotAvailable",

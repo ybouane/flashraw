@@ -46,6 +46,7 @@ It also requests:
 Device errors never panic. They are captured with error scopes and an
 uncaptured-error handler, and returned as `Error::GpuUnavailable`. Set
 `FLASHRAW_GPU=off` to disable the backend; `WGPU_BACKEND` selects a wgpu backend.
+A lost or hung device is handled separately (see [Device loss](#device-loss-and-hung-devices)).
 
 **Pipelines** are specialised with WGSL `override` constants (input mode, pack order,
 LUT, CFA layout, output mode), so per-file branches are compiled out. They are cached
@@ -236,8 +237,9 @@ mosaic 1.3 ms, `G0` 8 ms, weights and filters 12 to 18 ms, chroma passes 5 to 9 
    `RawFrame::download()` / `download_async()` convert later.
 
 `DecodeStatistics` reports:
-* `GpuUpload`, `GpuCompute` and `GpuDownload` stage times (wall clock, each
-  synchronised);
+* `GpuCompile` (creating pipelines, only on the first decode that needs them), `GpuUpload`,
+  `GpuCompute` and `GpuDownload` stage times (wall clock, each synchronised). Drivers may defer
+  part of the compilation to the first dispatch, which then shows in `GpuCompute`;
 * `backend.gpu_adapter`;
 * `backend.postprocess`, e.g. `GPU Apple M1 Ultra (Metal, integrated), kernel 5.80 ms [auto: …]`.
   The kernel time comes from GPU timestamps when supported.
@@ -345,7 +347,48 @@ binding and buffer sizes FlashRaw plans with (4 KB minimum). It bounds peak devi
 memory. The tests and the benchmark also use it to force tiling on adapters with large
 limits.
 
+## Device loss and hung devices
+
+A driver reset, a platform watchdog, an unplugged eGPU or a closed browser tab group can take
+the device away at any time.
+
+* **Detection.** FlashRaw installs wgpu's device-lost callback on its own device. On native,
+  every wait is bounded: when a submission does not complete within the stall timeout (20 s,
+  `GpuContext::set_stall_timeout_ms`), the device counts as hung and is given up. Waits never
+  last for ever.
+* **The error** is `Error::GpuDeviceLost` (kind `GpuDeviceLost`; C
+  `FLASHRAW_ERROR_GPU_DEVICE_LOST`; Python `GpuDeviceLostError` and JavaScript
+  `GpuDeviceLostError`, both subclasses of the GPU-unavailable error). Pending and later work on
+  the context, downloads of resident images included, fails with it.
+* **`Backend::Auto` retries on the CPU** with the same settings after a lost, hung, failing or
+  out-of-memory GPU, when the output is host memory. The input is the opened file, which the GPU
+  path never modifies. `frame.stats.backend.gpu_fallback` says why. Nothing is retried on the
+  GPU within a decode.
+* **A forced GPU** (`Backend::Gpu`, GPU-resident outputs) returns the error: a resident result
+  has no CPU equivalent.
+* **Afterwards** the lost context and everything cached in it (pipelines, buffers, tables,
+  measurements) are dropped, and the next decode creates a new device, at most twice per process;
+  after that the GPU is left alone.
+* **Application devices** (`GpuContext::from_device`): wgpu keeps one device-lost callback per
+  device, so FlashRaw does not take yours. Call `GpuContext::mark_lost` from it. FlashRaw does
+  not replace such a context; install a new one with `set_context`.
+* **Browser.** `npm` watches `GPUDevice.lost`, and gives each GPU decode a watchdog
+  (`gpuTimeoutMs`, default 60 s) that destroys the device, which rejects everything waiting on
+  it. With `fallback: 'cpu'` (the default) the CPU then decodes.
+
+**Bounded submissions.** One band is one queue submission, and bands are sized for about 150 ms
+of GPU time each (`GpuContext::set_submission_target_ms`), not only for the binding limits: the
+speed comes from the device's earlier runs of the same kernel, else from its calibration, else
+from a deliberately low default for adapters of unknown class. Demosaic bands carry their halo
+rows, so the result does not depend on the band size, and a band is never shorter than eight
+halos. At most two bands are queued at a time, and a cancelled decode stops between them. The
+noise reduction splits its passes into submissions the same way.
+
 ## Backend selection (`Backend::Auto`)
+
+Three things are chosen independently: the **backend** (`DecodeOptions::backend`), the
+**demosaic** (`DecodeOptions::demosaic`) and what happens on failure. The backend never changes
+the demosaic or any other setting: a fallback runs the same settings on the CPU.
 
 Hard rules first:
 
@@ -356,9 +399,13 @@ Hard rules first:
   balance: the hue/sat tables and tone curve have no GPU kernel. `Backend::Gpu` with a
   profile falls back to the CPU too, and GPU-resident outputs fail with `NotAvailable`.
 * Frames < 2 MP stay on the CPU (fixed overheads dominate).
-* Software adapters (llvmpipe, lavapipe, SwiftShader, WARP) are never auto-selected. Forcing them
-  (`Backend::Gpu`, GPU-resident outputs) is much slower than the CPU: on Chromium's SwiftShader a 3 MP
-  AHD develop takes about 90 s and may lose the device (bilinear 0.7 s), so name a light demosaic there.
+* **Software adapters are refused.** An adapter is software when its type says so
+  (`DeviceType::Cpu`; in the browser `GPUAdapterInfo.isFallbackAdapter`) or its name or driver is
+  that of a known rasteriser (llvmpipe, lavapipe, softpipe, SwiftShader, WARP / Microsoft Basic
+  Render Driver). `Auto` never picks one. `Backend::Gpu` and GPU-resident outputs fail with
+  `GpuUnavailable` on one unless `DecodeOptions::allow_software_gpu` is set (CLI
+  `--allow-software-gpu`, JavaScript `allowSoftwareGpu`). Allowed, it is much slower than the
+  CPU pipeline.
 * `Gpu*` (resident) outputs always use the GPU.
 * In the browser, synchronous `decode()` stays on the CPU; use `decode_gpu_async`.
 
@@ -384,8 +431,12 @@ There is no size cut-off: frames beyond the adapter's limits run tiled.
 * `band_overhead` is measured by the calibration, which runs its frame in 8 bands and
   compares with one band.
 
-* The **GPU numbers** come from a one-time micro-benchmark per context. It takes about
-  100 ms on the M1 Ultra, including pipeline compilation, and runs:
+* Where a decode of the same kind (bilinear, half-size, edge-aware, AHD, unpack, normalise) has
+  run on this context before, its measured speed replaces the `samples / gpu_develop` term.
+* The **GPU numbers** come from a one-time micro-benchmark per context. A 512x512 probe runs
+  first: a device slower than 50 Mpx/s there is not benchmarked further (adapter information is
+  often incomplete in browsers, and the large runs would take seconds on such a device). The
+  full benchmark takes about 100 ms on the M1 Ultra, including pipeline compilation, and runs:
   * a synthetic 2048x2048 12-bit packed frame through develop, half-size, unpack and
     normalise;
   * transfers at two sizes, to separate fixed cost from bandwidth. A transfer is the
@@ -577,7 +628,6 @@ Reading the numbers:
   2-plane images also differ in half-size.
 * **Synchronous decode in the browser:** sync `decode()` cannot use the GPU in the
   browser.
-* **No CI GPU:** the Linux CI machine has no GPU driver (no Mesa lavapipe installed).
-  GPU tests skip there, and only the scalar reference model and offline naga validation
-  of all WGSL run. Run `cargo test -p flashraw-gpu` on a machine with a GPU, or install
-  `mesa-vulkan-drivers` (lavapipe) to exercise the kernels in software.
+* **No CI GPU:** the Linux CI machine has no graphics card; its GPU tests run on Mesa
+  lavapipe where installed (they allow the software adapter) and skip otherwise. The macOS run
+  exercises a real GPU.

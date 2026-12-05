@@ -367,7 +367,7 @@ impl GpuImage {
                 let mut enc =
                     ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("readback") });
                 enc.copy_buffer_to_buffer(buf, 0, &staging, 0, size);
-                ctx.queue.submit([enc.finish()]);
+                ctx.submit(enc.finish());
                 let r = ctx.read_mapped(&staging, size, copy_out).await;
                 ctx.release(staging);
                 r?;
@@ -448,7 +448,7 @@ impl GpuImage {
             pass.set_bind_group(0, &bg, &[]);
             pass.dispatch_workgroups(r.width.div_ceil(16), r.height.div_ceil(16), 1);
         }
-        ctx.queue.submit([enc.finish()]);
+        ctx.submit(enc.finish());
         if let Some(e) = ctx.take_error() {
             return Err(Error::GpuUnavailable(format!("GPU error in `to_texture`: {e}")));
         }

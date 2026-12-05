@@ -64,7 +64,11 @@ fn edge_aware_gpu_requests_agree_with_the_cpu() {
             .unwrap();
         let want = want.as_u8().unwrap();
         for backend in [Backend::Auto, Backend::Gpu] {
-            let got = match raw.decode(DecodeOptions { backend, ..opts(OutputFormat::Rgba8, Demosaic::EdgeAware) }) {
+            let got = match raw.decode(DecodeOptions {
+                backend,
+                allow_software_gpu: backend == Backend::Gpu,
+                ..opts(OutputFormat::Rgba8, Demosaic::EdgeAware)
+            }) {
                 Ok(f) => f,
                 Err(flashraw::Error::GpuUnavailable(_)) if backend == Backend::Gpu => continue,
                 Err(e) => panic!("{rel} {backend:?}: {e}"),
@@ -77,7 +81,7 @@ fn edge_aware_gpu_requests_agree_with_the_cpu() {
         }
         // GPU-resident output: a result with an adapter, `GpuUnavailable` without.
         match raw
-            .decode(DecodeOptions { ..opts(OutputFormat::GpuRgba8, Demosaic::EdgeAware) })
+            .decode(DecodeOptions { allow_software_gpu: true, ..opts(OutputFormat::GpuRgba8, Demosaic::EdgeAware) })
         {
             Ok(_) | Err(flashraw::Error::GpuUnavailable(_)) => {}
             Err(e) => panic!("{rel} GpuRgba8: {e}"),

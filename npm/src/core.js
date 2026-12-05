@@ -31,6 +31,7 @@ import { ThreadPool } from './threads.js';
 import {
   FlashRawError,
   ClosedError,
+  GpuDeviceLostError,
   GpuUnavailableError,
   InternalError,
   InvalidArgumentError,
@@ -735,11 +736,54 @@ function gpuStatus(eng = primary) {
   const why = gpuStaticReason(eng);
   if (why) return Promise.resolve({ reason: why, adapter: null });
   // Only the WebGPU binary has a device, so one state serves every selection.
-  gpuState ??= eng.wb.gpuInit().then(
-    (json) => ({ reason: null, adapter: JSON.parse(json) }),
-    (e) => ({ reason: String(e?.message ?? e), adapter: null }),
-  );
+  if (!gpuState) {
+    const state = eng.wb.gpuInit().then(
+      (json) => {
+        // Forget a device that is lost; the next decode asks for a new one (FlashRaw gives up
+        // after a few losses).
+        eng.wb.gpuDevice()?.lost?.then(() => {
+          if (gpuState === state) gpuState = null;
+        });
+        return { reason: null, adapter: JSON.parse(json) };
+      },
+      (e) => ({ reason: String(e?.message ?? e), adapter: null }),
+    );
+    gpuState = state;
+  }
   return gpuState;
+}
+
+/** How long one GPU decode may take before its device is destroyed (`gpuTimeoutMs`). */
+const GPU_TIMEOUT_MS = 60_000;
+
+/**
+ * Run `work` (a GPU decode) under a watchdog. A device that stops answering would otherwise
+ * leave the promise pending for ever; destroying it rejects everything that waits on it.
+ */
+async function withGpuWatchdog(eng, ms, work) {
+  const device = eng.wb.gpuDevice();
+  let expired = false;
+  let lost = null;
+  device?.lost?.then((info) => {
+    lost = info;
+  });
+  const timer = setTimeout(() => {
+    expired = true;
+    device?.destroy();
+  }, ms);
+  try {
+    return await work();
+  } catch (e) {
+    // The loss promise may still be queued behind the rejection that brought us here.
+    await Promise.resolve();
+    if (expired) throw new GpuDeviceLostError(`the GPU decode did not finish within ${ms} ms`, { cause: e });
+    if (lost && e.kind !== 'Cancelled') {
+      throw new GpuDeviceLostError(`the GPU device was lost: ${lost.message || lost.reason}`, { cause: e });
+    }
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 const isGpu = (b) => typeof b === 'string' && ['gpu', 'webgpu'].includes(b.toLowerCase());
@@ -1142,7 +1186,10 @@ export class FlashRaw {
 
   async #decode(tile, options) {
     const t0 = now();
-    const { backend = 'auto', fallback = 'cpu', zeroCopy = false, init: _init, ...rest } = options;
+    const { backend = 'auto', fallback = 'cpu', zeroCopy = false, init: _init, gpuTimeoutMs = GPU_TIMEOUT_MS, ...rest } = options;
+    if (!(Number.isFinite(gpuTimeoutMs) && gpuTimeoutMs > 0)) {
+      throw new InvalidArgumentError(`\`gpuTimeoutMs\` must be a positive number, got ${gpuTimeoutMs}`);
+    }
     if (rest.outputProfile != null) rest.outputProfile = profileToBase64(rest.outputProfile);
     if (rest.cameraProfile != null && rest.cameraProfile !== 'embedded') {
       if (typeof rest.cameraProfile === 'string') {
@@ -1165,6 +1212,8 @@ export class FlashRaw {
       if (fallback === 'error') throw new GpuUnavailableError(why);
       fallbackReason = why;
       if (isGpu(backend)) effective = 'auto';
+      // It only means something to a forced GPU.
+      delete rest.allowSoftwareGpu;
       // GPU-resident outputs fall back to their host equivalent ('gpu-rgba8' -> 'rgba8').
       if (isGpuOutput(rest.output)) rest.output = rest.output.slice(4);
     };
@@ -1177,7 +1226,7 @@ export class FlashRaw {
         // WebGPU build: the asynchronous GPU decode (the browser cannot block on the GPU).
         const json = JSON.stringify({ ...rest, backend: 'gpu' });
         try {
-          const r = await this.#callAsync((raw) => raw.decodeGpu(tile ?? -1, json));
+          const r = await withGpuWatchdog(eng, gpuTimeoutMs, () => this.#callAsync((raw) => raw.decodeGpu(tile ?? -1, json)));
           if (r instanceof eng.wb.GpuOutput) {
             const info = withProfile(JSON.parse(r.infoJson()));
             info.backend = { ...info.backend, requested: backend, fallbackReason: null, binary: eng.build.binary, jpegxl: false };
@@ -1186,7 +1235,9 @@ export class FlashRaw {
           }
           return makeFrame(eng, r, extra(null));
         } catch (e) {
-          if (e.kind !== 'GpuUnavailable') throw e;
+          const lost = e.kind === 'GpuDeviceLost';
+          if (e.kind !== 'GpuUnavailable' && !lost) throw e;
+          if (lost && fallback === 'error') throw e;
           toCpu(e.message);
         }
       }

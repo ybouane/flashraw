@@ -87,6 +87,7 @@ pub fn auto_decision(raw: &FlashRaw<'_>, opts: &DecodeOptions) -> Option<Decisio
     let g = ctx.calibration_blocking();
     #[cfg(target_arch = "wasm32")]
     let g = ctx.cached_calibration().unwrap_or_else(|| GpuCalibration::defaults(ctx.info().class));
+    w.observed_gpu_px_per_ms = ctx.observed_px_per_ms(w.algorithm());
     Some(policy::decide(ctx.info().class, &g, &cpu_costs(), &w))
 }
 
@@ -138,6 +139,7 @@ fn workload(raw: &FlashRaw<'_>, opts: &DecodeOptions) -> Option<Workload> {
         ahd: opts.demosaic == crate::Demosaic::Ahd && info.cfa.is_some_and(|c| c.is_bayer()),
         denoise_luma: opts.luma_noise_reduction > 0.0,
         denoise_chroma: opts.chroma_noise_reduction > 0.0,
+        observed_gpu_px_per_ms: None,
     })
 }
 
@@ -245,11 +247,11 @@ fn select(raw: &FlashRaw<'_>, opts: &DecodeOptions) -> Result<Option<(Arc<GpuCon
             {
                 return Ok(None);
             }
-            Ok(Some((flashraw_gpu::context()?, None)))
+            Ok(Some((forced_context(opts)?, None)))
         }
         Backend::Auto => {
             if resident {
-                return Ok(Some((flashraw_gpu::context()?, Some("GPU-resident output".into()))));
+                return Ok(Some((forced_context(opts)?, Some("GPU-resident output".into()))));
             }
             // Raw outputs never touch the GPU under Auto (transfer-bound, see docs/gpu.md):
             // this also keeps the default `decode()` free of any GPU initialisation.
@@ -272,17 +274,62 @@ fn select(raw: &FlashRaw<'_>, opts: &DecodeOptions) -> Result<Option<(Arc<GpuCon
     }
 }
 
+/// The context for a decode that must run on the GPU, refusing software adapters unless the
+/// options allow them.
+fn forced_context(opts: &DecodeOptions) -> Result<Arc<GpuContext>> {
+    let ctx = flashraw_gpu::context()?;
+    refuse_software(&ctx, opts)?;
+    Ok(ctx)
+}
+
+fn refuse_software(ctx: &GpuContext, opts: &DecodeOptions) -> Result<()> {
+    if ctx.info().class == AdapterClass::Software && !opts.allow_software_gpu {
+        return Err(Error::GpuUnavailable(format!(
+            "the only adapter is a software rasteriser ({}), which is slower than the CPU backend; \
+             set `allow_software_gpu` (JavaScript `allowSoftwareGpu`, CLI `--allow-software-gpu`) to run on it anyway",
+            ctx.info()
+        )));
+    }
+    Ok(())
+}
+
+/// A GPU failure that the same decode on the CPU does not share.
+fn recoverable(e: &Error) -> bool {
+    matches!(e, Error::GpuDeviceLost(_) | Error::GpuUnavailable(_) | Error::OutOfMemory(_) | Error::LimitExceeded(_))
+}
+
+/// May this decode move to the CPU after a GPU failure? Only when the library chose the GPU
+/// itself and the result is host memory: a forced GPU reports the error, and a GPU-resident
+/// result has no CPU equivalent.
+fn may_fall_back(opts: &DecodeOptions, e: &Error) -> bool {
+    opts.backend == Backend::Auto && !opts.output.is_gpu_resident() && recoverable(e)
+}
+
+/// What the GPU hook did.
+pub(crate) enum Ran {
+    // The browser cannot block on the GPU: there this path only ever stays on the CPU.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    Gpu(Box<RawFrame>),
+    /// Decode on the CPU; `fallback` says why when the GPU was tried first.
+    Cpu { fallback: Option<String> },
+}
+
 /// Hook called by `FlashRaw::decode_inner`: runs the decode on the GPU when selected.
-pub(crate) fn decode(
-    raw: &FlashRaw<'_>,
-    opts: &DecodeOptions,
-    t0: f64,
-    profiler: &Profiler,
-) -> Result<Option<RawFrame>> {
-    let Some((ctx, why)) = select(raw, opts)? else { return Ok(None) };
+pub(crate) fn decode(raw: &FlashRaw<'_>, opts: &DecodeOptions, t0: f64, profiler: &Profiler) -> Result<Ran> {
+    let Some((ctx, why)) = select(raw, opts)? else { return Ok(Ran::Cpu { fallback: None }) };
     #[cfg(not(target_arch = "wasm32"))]
     {
-        flashraw_gpu::block_on(run(raw, opts, t0, profiler, ctx, why)).map(Some)
+        // The GPU path blocks this thread, so the token can be the thread's: the kernels check
+        // it between tiles.
+        let _cancel = flashraw_core::cancel::enter(opts.cancel.clone());
+        match flashraw_gpu::block_on(run(raw, opts, t0, profiler, ctx, why)) {
+            Ok(frame) => Ok(Ran::Gpu(Box::new(frame))),
+            Err(e) if may_fall_back(opts, &e) => {
+                live(opts)?;
+                Ok(Ran::Cpu { fallback: Some(e.to_string()) })
+            }
+            Err(e) => Err(e),
+        }
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -314,19 +361,31 @@ impl FlashRaw<'_> {
                 || opts.apply_opcodes
                     && crate::opcodes::Lists::of(self.frame_info()).is_some_and(|l| l.affects(opts.output)))
         {
-            return self.decode(DecodeOptions { backend: Backend::Auto, ..opts });
+            return self.decode(DecodeOptions { backend: Backend::Auto, allow_software_gpu: false, ..opts });
         }
         live(&opts)?;
         let t0 = flashraw_core::profile::now_ms();
         let profiler = Profiler::new();
         profiler.record(Stage::ContainerParse, self.parse_ms);
-        let ctx = match flashraw_gpu::try_context() {
-            Some(c) => c,
-            None => flashraw_gpu::init().await?,
-        };
-        let r = run(self, &opts, t0, &profiler, ctx, None).await;
+        let r = async {
+            let ctx = match flashraw_gpu::try_context() {
+                Some(c) => c,
+                None => flashraw_gpu::init().await?,
+            };
+            refuse_software(&ctx, &opts)?;
+            run(self, &opts, t0, &profiler, ctx, None).await
+        }
+        .await;
         live(&opts)?;
-        r
+        match r {
+            Err(e) if may_fall_back(&opts, &e) => {
+                let mut frame =
+                    self.decode(DecodeOptions { backend: Backend::Cpu, allow_software_gpu: false, ..opts })?;
+                frame.stats.backend.gpu_fallback = Some(e.to_string());
+                Ok(frame)
+            }
+            r => r,
+        }
     }
 }
 
@@ -525,6 +584,9 @@ async fn run(
     };
     let mut r = ctx.run(&frame, &post_info, &op).await?;
     live(opts)?;
+    if r.timings.compile_ms > 0.0 {
+        profiler.record(Stage::GpuCompile, r.timings.compile_ms);
+    }
     profiler.record(Stage::GpuUpload, r.timings.upload_ms);
     profiler.record(Stage::GpuCompute, r.timings.compute_ms);
     if let Some(d) = second {
@@ -546,8 +608,13 @@ async fn run(
         live(opts)?;
         profiler.record(Stage::Postprocess, n.timings.compute_ms);
         r = flashraw_gpu::GpuRun {
+            kernels: r.kernels,
             image: n.image,
-            timings: flashraw_gpu::GpuTimings { compute_ms: r.timings.compute_ms + n.timings.compute_ms, ..r.timings },
+            timings: flashraw_gpu::GpuTimings {
+                compute_ms: r.timings.compute_ms + n.timings.compute_ms,
+                compile_ms: r.timings.compile_ms + n.timings.compile_ms,
+                ..r.timings
+            },
         };
     }
     let (width, height) = (r.image.width(), r.image.height());
@@ -590,6 +657,7 @@ async fn run(
             },
             threads,
             gpu_adapter: Some(adapter),
+            gpu_fallback: None,
         },
         stages: profiler.stages(),
         total_ms: flashraw_core::profile::now_ms() - t0 + raw.parse_ms,

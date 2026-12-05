@@ -801,7 +801,8 @@ class DecodeWarning(CorruptInfo):
 class BackendReport:
     """Which backend ran: ``requested`` (``"auto"``, ``"cpu"``, ``"simd"``, ``"gpu"``),
     ``kind`` (``"cpu"`` or ``"gpu"``), ``decode`` (e.g. ``"CPU AVX2 x16 threads"``), the SIMD
-    level and the worker threads available to the decode."""
+    level and the worker threads available to the decode. ``gpu_fallback`` says why a decode
+    given to the GPU ran on the CPU after all."""
 
     requested: str
     kind: str
@@ -810,6 +811,7 @@ class BackendReport:
     simd: str
     threads: int
     gpu_adapter: Optional[str] = None
+    gpu_fallback: Optional[str] = None
 
     @classmethod
     def _from(cls, d: Dict[str, Any]) -> "BackendReport":

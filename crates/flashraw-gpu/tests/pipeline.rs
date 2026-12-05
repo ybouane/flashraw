@@ -3,6 +3,9 @@
 //! Files: every file in `$FLASHRAW_GPU_SAMPLES`, or every `*.dng` in
 //! `<workspace>/samples` by default. Skipped when there is no GPU adapter or no samples.
 
+#[path = "../../flashraw/tests/common/fixtures.rs"]
+mod fixtures;
+
 use flashraw::{Backend, DecodeOptions, Demosaic, FlashRaw, OutputFormat, RawPixelData, Rect, Stage};
 use std::path::PathBuf;
 
@@ -35,7 +38,9 @@ fn ready() -> Option<Vec<PathBuf>> {
 }
 
 fn opts(backend: Backend, output: OutputFormat) -> DecodeOptions {
-    DecodeOptions { backend, output, ..DecodeOptions::new(output) }
+    // The tests also run where the only adapter is a software one (CI machines without a GPU).
+    let allow_software_gpu = backend == Backend::Gpu || output.is_gpu_resident();
+    DecodeOptions { backend, output, allow_software_gpu, ..DecodeOptions::new(output) }
 }
 
 fn rgba_close(a: &[u8], b: &[u8], what: &str) {
@@ -84,7 +89,7 @@ fn gpu_backend_matches_cpu_on_files() {
         for demosaic in [Demosaic::Bilinear, Demosaic::HalfSize] {
             let o = DecodeOptions { demosaic, ..opts(Backend::Cpu, OutputFormat::Rgba8) };
             let cpu = raw.decode(o.clone()).unwrap();
-            let gpu = raw.decode(DecodeOptions { backend: Backend::Gpu, ..o }).unwrap();
+            let gpu = raw.decode(DecodeOptions { backend: Backend::Gpu, allow_software_gpu: true, ..o }).unwrap();
             assert_eq!((cpu.width, cpu.height), (gpu.width, gpu.height));
             assert!(gpu.stats.stage_ms(Stage::GpuCompute) > 0.0);
             eprintln!("  stats: {:?} | {:?}", gpu.stats.backend.postprocess, gpu.stats.stages);
@@ -95,7 +100,7 @@ fn gpu_backend_matches_cpu_on_files() {
         for output in [OutputFormat::Rgb16, OutputFormat::LinearRgb16, OutputFormat::LinearRgbF16] {
             let o = DecodeOptions { exposure: 0.5, black_point: 0.01, ..opts(Backend::Cpu, output) };
             let cpu = raw.decode(o.clone()).unwrap();
-            let gpu = raw.decode(DecodeOptions { backend: Backend::Gpu, ..o }).unwrap();
+            let gpu = raw.decode(DecodeOptions { backend: Backend::Gpu, allow_software_gpu: true, ..o }).unwrap();
             assert_eq!((cpu.width, cpu.height, cpu.cpp, cpu.orientation), (gpu.width, gpu.height, 3, gpu.orientation));
             let (a, b, half) = match (&cpu.data, &gpu.data) {
                 (RawPixelData::U16(a), RawPixelData::U16(b)) => (a, b, false),
@@ -198,11 +203,18 @@ fn gpu_color_spaces_and_profile_fallback() {
         let o =
             DecodeOptions { color_space: cs, demosaic: Demosaic::HalfSize, ..opts(Backend::Cpu, OutputFormat::Rgba8) };
         let cpu = raw.decode(o.clone()).unwrap();
-        let gpu = raw.decode(DecodeOptions { backend: Backend::Gpu, ..o.clone() }).unwrap();
+        let gpu = raw.decode(DecodeOptions { backend: Backend::Gpu, allow_software_gpu: true, ..o.clone() }).unwrap();
         assert!(gpu.stats.stage_ms(Stage::GpuCompute) > 0.0, "{cs:?} ran on the GPU");
         assert_eq!((gpu.color_space, gpu.icc_profile()), (cs, Some(&cs.icc_profile()[..])));
         rgba_close(cpu.as_u8().unwrap(), gpu.as_u8().unwrap(), &format!("rgba8 {cs:?}"));
-        let res = raw.decode(DecodeOptions { backend: Backend::Gpu, output: OutputFormat::GpuRgba8, ..o }).unwrap();
+        let res = raw
+            .decode(DecodeOptions {
+                backend: Backend::Gpu,
+                allow_software_gpu: true,
+                output: OutputFormat::GpuRgba8,
+                ..o
+            })
+            .unwrap();
         assert_eq!(res.color_space, cs);
         let host = res.download().unwrap();
         rgba_close(cpu.as_u8().unwrap(), host.as_u8().unwrap(), &format!("gpu-rgba8 {cs:?}"));
@@ -265,10 +277,8 @@ fn gpu_tone_takes_the_camera_database_offset() {
         eprintln!("skipped: no GPU adapter");
         return;
     }
-    let root = std::env::var_os("FLASHRAW_CORPUS")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus"));
-    let mut stack = vec![root];
+    let mut fx = fixtures::Fixtures::new("gpu tone offset");
+    let mut stack = vec![fx.root().to_path_buf()];
     let mut files = Vec::new();
     while let Some(d) = stack.pop() {
         let Ok(rd) = std::fs::read_dir(&d) else { continue };
@@ -282,6 +292,7 @@ fn gpu_tone_takes_the_camera_database_offset() {
             }
         }
     }
+    fx.scanned("non-DNG file with a database offset (GPU tone)", files.len());
     let mut checked = 0;
     for path in files {
         let Ok(raw) = FlashRaw::open_path(&path) else { continue };
@@ -291,7 +302,7 @@ fn gpu_tone_takes_the_camera_database_offset() {
         }
         let o = DecodeOptions { demosaic: Demosaic::HalfSize, ..opts(Backend::Cpu, OutputFormat::Rgb16) };
         let Ok(cpu) = raw.decode(o.clone()) else { continue };
-        let gpu = raw.decode(DecodeOptions { backend: Backend::Gpu, ..o }).unwrap();
+        let gpu = raw.decode(DecodeOptions { backend: Backend::Gpu, allow_software_gpu: true, ..o }).unwrap();
         let (a, b) = (cpu.as_u16().unwrap(), gpu.as_u16().unwrap());
         assert_eq!(a.len(), b.len());
         let mean = a.iter().zip(b).map(|(x, y)| x.abs_diff(*y) as f64).sum::<f64>() / a.len() as f64;
@@ -384,8 +395,10 @@ fn gpu_gain_table_map_matches_cpu() {
             ),
         ] {
             let o = DecodeOptions { output: OutputFormat::Rgb16, ..o };
-            let cpu = raw.decode(DecodeOptions { backend: Backend::Cpu, ..o.clone() }).unwrap();
-            let gpu = raw.decode(DecodeOptions { backend: Backend::Gpu, ..o.clone() }).unwrap();
+            let cpu =
+                raw.decode(DecodeOptions { backend: Backend::Cpu, allow_software_gpu: false, ..o.clone() }).unwrap();
+            let gpu =
+                raw.decode(DecodeOptions { backend: Backend::Gpu, allow_software_gpu: true, ..o.clone() }).unwrap();
             assert!(gpu.stats.stage_ms(Stage::GpuCompute) > 0.0);
             assert_eq!((cpu.width(), cpu.height()), (gpu.width(), gpu.height()));
             let (a, b) = (cpu.as_u16().unwrap(), gpu.as_u16().unwrap());
@@ -394,13 +407,20 @@ fn gpu_gain_table_map_matches_cpu() {
             eprintln!("  curve {curve} orientation {orientation} {label}: mean |Δ| {mean:.2}, {over} over 64");
             assert!(mean <= 4.0 && over * 500 <= a.len(), "{label}: mean {mean}, {over} samples far off");
             // The map is not a no-op here.
-            let linear =
-                raw.decode(DecodeOptions { tone: flashraw::Tone::Linear, backend: Backend::Cpu, ..o }).unwrap();
+            let linear = raw
+                .decode(DecodeOptions {
+                    tone: flashraw::Tone::Linear,
+                    backend: Backend::Cpu,
+                    allow_software_gpu: false,
+                    ..o
+                })
+                .unwrap();
             assert!(linear.as_u16().unwrap() != a);
         }
         let o = DecodeOptions {
             demosaic: Demosaic::Bilinear,
             backend: Backend::Gpu,
+            allow_software_gpu: true,
             ..DecodeOptions::new(OutputFormat::RawU16)
         };
         let host = raw.decode(DecodeOptions { output: OutputFormat::Rgba8, ..o.clone() }).unwrap();
@@ -413,7 +433,8 @@ fn gpu_gain_table_map_matches_cpu() {
             DecodeOptions { demosaic: Demosaic::HalfSize, exposure: -0.7, ..linear.clone() },
             DecodeOptions { region: Some(region), chroma_noise_reduction: 0.5, ..linear.clone() },
         ] {
-            let cpu = raw.decode(DecodeOptions { backend: Backend::Cpu, ..o.clone() }).unwrap();
+            let cpu =
+                raw.decode(DecodeOptions { backend: Backend::Cpu, allow_software_gpu: false, ..o.clone() }).unwrap();
             let gpu = raw.decode(o.clone()).unwrap();
             let (a, b) = (cpu.as_f32().unwrap(), gpu.as_f32().unwrap());
             let off = a.iter().zip(b).filter(|(x, y)| (*x - *y).abs() > 2e-3).count();
@@ -447,13 +468,18 @@ fn gpu_neutral_highlights_match_cpu() {
             tone: flashraw::Tone::Linear,
             ..DecodeOptions::new(OutputFormat::Rgb16)
         };
-        let cpu = raw.decode(DecodeOptions { backend: Backend::Cpu, ..o.clone() }).unwrap();
-        let gpu = raw.decode(DecodeOptions { backend: Backend::Gpu, ..o.clone() }).unwrap();
+        let cpu = raw.decode(DecodeOptions { backend: Backend::Cpu, allow_software_gpu: false, ..o.clone() }).unwrap();
+        let gpu = raw.decode(DecodeOptions { backend: Backend::Gpu, allow_software_gpu: true, ..o.clone() }).unwrap();
         assert!(gpu.stats.stage_ms(Stage::GpuCompute) > 0.0, "{demosaic:?}: not run on the GPU");
         let (a, b) = (cpu.as_u16().unwrap(), gpu.as_u16().unwrap());
         let off = a.iter().zip(b).filter(|(x, y)| x.abs_diff(**y) > 200).count();
         assert!(off * 200 <= a.len(), "{demosaic:?}: {off} samples far off");
-        let clip = raw.decode(DecodeOptions { highlights: flashraw::Highlights::Clip, backend: Backend::Cpu, ..o });
+        let clip = raw.decode(DecodeOptions {
+            highlights: flashraw::Highlights::Clip,
+            backend: Backend::Cpu,
+            allow_software_gpu: false,
+            ..o
+        });
         assert!(clip.unwrap().as_u16().unwrap() != a, "{demosaic:?}: neutral changed nothing here");
     }
 }

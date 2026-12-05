@@ -594,10 +594,12 @@ impl<'a> FlashRaw<'a> {
         let use_simd = !matches!(opts.backend, Backend::Cpu) && cfg!(feature = "simd");
         let threads = flashraw_core::par::threads();
         let levels = process::Levels::new(opts.exposure, opts.black_point, opts.white_point)?;
-        if opts.backend == Backend::Gpu && !gpu_available() {
-            return Err(Error::GpuUnavailable(
-                "FlashRaw was built without the `gpu` feature or no adapter was found".into(),
-            ));
+        if opts.backend == Backend::Gpu {
+            // The context's own error says why: no adapter, or a device that was lost.
+            #[cfg(feature = "gpu")]
+            gpu::context()?;
+            #[cfg(not(feature = "gpu"))]
+            return Err(Error::GpuUnavailable("FlashRaw was built without the `gpu` feature".into()));
         }
         // Colour management of the RGB outputs (sRGB unless requested otherwise).
         let output = match opts.output.rgb_encoding() {
@@ -606,9 +608,12 @@ impl<'a> FlashRaw<'a> {
         };
         // ---- GPU backend hook (crate::gpu): GPU/Auto selection and GPU-resident outputs ----
         #[cfg(feature = "gpu")]
-        if let Some(frame) = gpu::decode(self, opts, t0, &profiler)? {
-            return Ok(frame);
-        }
+        let gpu_fallback = match gpu::decode(self, opts, t0, &profiler)? {
+            gpu::Ran::Gpu(frame) => return Ok(*frame),
+            gpu::Ran::Cpu { fallback } => fallback,
+        };
+        #[cfg(not(feature = "gpu"))]
+        let gpu_fallback: Option<String> = None;
         if opts.output.is_gpu_resident() {
             return Err(Error::GpuUnavailable(format!(
                 "{:?} requires the `gpu` feature and a GPU backend",
@@ -934,6 +939,7 @@ impl<'a> FlashRaw<'a> {
                 simd: if use_simd { simd_level.name().to_string() } else { "scalar".into() },
                 threads,
                 gpu_adapter: None,
+                gpu_fallback,
             },
             stages: profiler.stages(),
             total_ms: total,

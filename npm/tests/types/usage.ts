@@ -139,7 +139,7 @@ export async function usage(buffer: ArrayBuffer, file: Blob): Promise<void> {
     await raw.decode({ ...opts, fallback: 'error' });
   } catch (e) {
     if (e instanceof GpuUnavailableError) {
-      const k: 'GpuUnavailable' = e.kind;
+      const k: 'GpuUnavailable' | 'GpuDeviceLost' = e.kind;
       void k;
     } else if (e instanceof FlashRawError) {
       const k: ErrorKind = e.kind;

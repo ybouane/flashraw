@@ -48,6 +48,9 @@ pub enum flashraw_status {
     /// `flashraw_decode_options.cancel` was cancelled before it finished. No frame is returned,
     /// and nothing is wrong with the file.
     FLASHRAW_ERROR_CANCELLED = 14,
+    /// The GPU device was lost or stopped responding during the decode. The same decode can
+    /// run on the CPU backend (`FLASHRAW_BACKEND_AUTO` does so by itself).
+    FLASHRAW_ERROR_GPU_DEVICE_LOST = 15,
 }
 
 use flashraw_status::*;
@@ -71,6 +74,7 @@ impl flashraw_status {
             FLASHRAW_ERROR_INTERNAL => "Internal",
             FLASHRAW_ERROR_OTHER => "Other",
             FLASHRAW_ERROR_CANCELLED => "Cancelled",
+            FLASHRAW_ERROR_GPU_DEVICE_LOST => "GpuDeviceLost",
         }
     }
 
@@ -88,6 +92,7 @@ impl flashraw_status {
             "InvalidArgument" => FLASHRAW_ERROR_INVALID_ARGUMENT,
             "Io" => FLASHRAW_ERROR_IO,
             "Cancelled" => FLASHRAW_ERROR_CANCELLED,
+            "GpuDeviceLost" => FLASHRAW_ERROR_GPU_DEVICE_LOST,
             _ => FLASHRAW_ERROR_OTHER,
         }
     }
@@ -110,6 +115,7 @@ impl flashraw_status {
             12 => FLASHRAW_ERROR_INTERNAL,
             13 => FLASHRAW_ERROR_OTHER,
             14 => FLASHRAW_ERROR_CANCELLED,
+            15 => FLASHRAW_ERROR_GPU_DEVICE_LOST,
             _ => return None,
         })
     }
@@ -295,7 +301,7 @@ pub extern "C" fn flashraw_clear_last_error() {
 /// string; `"Unknown"` for values this library does not know.
 #[unsafe(no_mangle)]
 pub extern "C" fn flashraw_error_kind_name(status: i32) -> *const c_char {
-    static NAMES: [&std::ffi::CStr; 15] = [
+    static NAMES: [&std::ffi::CStr; 16] = [
         c"Ok",
         c"UnsupportedFormat",
         c"UnsupportedCompression",
@@ -311,6 +317,7 @@ pub extern "C" fn flashraw_error_kind_name(status: i32) -> *const c_char {
         c"Internal",
         c"Other",
         c"Cancelled",
+        c"GpuDeviceLost",
     ];
     match flashraw_status::from_i32(status) {
         Some(s) => {

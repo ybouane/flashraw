@@ -25,6 +25,8 @@ pub enum Stage {
     Calibration,
     /// Optional processing after decoding (black subtraction, demosaic, colour).
     Postprocess,
+    /// Creating GPU pipelines (only when this decode needed new ones).
+    GpuCompile,
     /// Host → GPU transfer.
     GpuUpload,
     /// GPU compute dispatch.
@@ -46,6 +48,7 @@ impl Stage {
             Stage::Predictor => "Pixel reconstruction",
             Stage::Calibration => "Calibration",
             Stage::Postprocess => "Post-process",
+            Stage::GpuCompile => "GPU compile",
             Stage::GpuUpload => "GPU upload",
             Stage::GpuCompute => "GPU compute",
             Stage::GpuDownload => "GPU download",

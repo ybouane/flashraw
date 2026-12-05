@@ -30,6 +30,10 @@ struct DecodeArgs {
     /// Backend: auto, cpu, simd, gpu.
     #[arg(long, default_value = "auto")]
     backend: String,
+    /// With `--backend gpu`: run even on a software adapter (llvmpipe, SwiftShader, WARP),
+    /// which is refused by default because it is slower than the CPU backend.
+    #[arg(long)]
+    allow_software_gpu: bool,
     /// What to produce: rgba8 or rgb16 (a finished photo); linear-rgb, linear-rgb16 or
     /// linear-rgb-f16 (linear light); raw-u16, raw-f32 or normalized (sensor data). Required
     /// by `decode`; `benchmark` uses raw-u16 when absent. Settings that do not apply to the
@@ -300,6 +304,7 @@ fn decode_options(a: &DecodeArgs, raw: Option<&FlashRaw<'_>>) -> Result<DecodeOp
             .ok_or_else(|| format!("unknown color space {:?}", a.color_space))?,
         output_profile,
         backend: Backend::parse(&a.backend).ok_or_else(|| format!("unknown backend {:?}", a.backend))?,
+        allow_software_gpu: a.allow_software_gpu,
         output: match &a.output {
             Some(o) => OutputFormat::parse(o).ok_or_else(|| format!("unknown output {o:?}"))?,
             None => OutputFormat::RawU16,

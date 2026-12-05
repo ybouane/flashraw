@@ -42,6 +42,13 @@ Also:
   - Checked against the cameras' JPEGs and Adobe's DNG conversions; see
     [lens correction](docs/design/lens-correction.md) for the formulas, the coverage and the limits.
   - CPU only for now (`Backend::Auto` and the GPU backend decode on the CPU for it).
+- **GPU safety.** Software adapters (llvmpipe, SwiftShader, WARP, browser fallback adapters) are refused
+  by a forced GPU (`Backend::Gpu`, GPU-resident outputs) unless `allow_software_gpu` is set; `Backend::Auto`
+  never picks one. A lost or hung device is a new error, `GpuDeviceLost` (C
+  `FLASHRAW_ERROR_GPU_DEVICE_LOST`, Python and JavaScript `GpuDeviceLostError`), waits are bounded, and
+  `Backend::Auto` retries on the CPU with the same settings (`BackendReport::gpu_fallback` says why).
+  Work is split into queue submissions of about 150 ms. JavaScript gives each GPU decode a watchdog
+  (`gpuTimeoutMs`). Details: [docs/gpu.md](docs/gpu.md).
 - **Fix: DNG bad-pixel opcodes in list 3 with a non-clip highlight mode** had the highlight handling run
   twice, the first time on camera values.
 

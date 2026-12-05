@@ -69,6 +69,11 @@ FLASHRAW_HPP_ERROR(corrupt_file_error)
 FLASHRAW_HPP_ERROR(invalid_metadata_error)
 FLASHRAW_HPP_ERROR(camera_unsupported_error)
 FLASHRAW_HPP_ERROR(gpu_unavailable_error)
+/// The GPU was lost or hung during the decode; also caught as `gpu_unavailable_error`.
+class gpu_device_lost_error : public gpu_unavailable_error {
+public:
+    using gpu_unavailable_error::gpu_unavailable_error;
+};
 FLASHRAW_HPP_ERROR(out_of_memory_error)
 FLASHRAW_HPP_ERROR(limit_exceeded_error)
 FLASHRAW_HPP_ERROR(not_available_error)
@@ -102,6 +107,7 @@ inline std::optional<std::string> opt_str(const char *p) {
     case FLASHRAW_ERROR_INVALID_METADATA: throw invalid_metadata_error(status, kind, msg, detail);
     case FLASHRAW_ERROR_CAMERA_UNSUPPORTED: throw camera_unsupported_error(status, kind, msg, detail);
     case FLASHRAW_ERROR_GPU_UNAVAILABLE: throw gpu_unavailable_error(status, kind, msg, detail);
+    case FLASHRAW_ERROR_GPU_DEVICE_LOST: throw gpu_device_lost_error(status, kind, msg, detail);
     case FLASHRAW_ERROR_OUT_OF_MEMORY: throw out_of_memory_error(status, kind, msg, detail);
     case FLASHRAW_ERROR_LIMIT_EXCEEDED: throw limit_exceeded_error(status, kind, msg, detail);
     case FLASHRAW_ERROR_NOT_AVAILABLE: throw not_available_error(status, kind, msg, detail);
@@ -436,6 +442,8 @@ struct decode_options {
     flashraw::lens_resampling lens_resampling = flashraw::lens_resampling::bicubic;
     /// Strengths of the distortion, aberration and vignetting corrections (0 to 2).
     std::array<float, 3> lens_strength = {1.0f, 1.0f, 1.0f};
+    /// Let a forced GPU (`backend::gpu`, GPU-resident outputs) use a software adapter.
+    bool allow_software_gpu = false;
 
     flashraw_decode_options to_c() const {
         flashraw_decode_options o;
@@ -481,6 +489,7 @@ struct decode_options {
         o.lens_distortion_strength = lens_strength[0];
         o.lens_aberration_strength = lens_strength[1];
         o.lens_vignetting_strength = lens_strength[2];
+        o.allow_software_gpu = allow_software_gpu ? 1u : 0u;
         return o;
     }
 };

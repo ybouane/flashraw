@@ -306,6 +306,8 @@ pub enum flashraw_stage {
     FLASHRAW_STAGE_GPU_COMPUTE = 8,
     FLASHRAW_STAGE_GPU_DOWNLOAD = 9,
     FLASHRAW_STAGE_PREVIEW = 10,
+    /// Creating GPU pipelines.
+    FLASHRAW_STAGE_GPU_COMPILE = 11,
     FLASHRAW_STAGE_OTHER = 255,
 }
 
@@ -597,6 +599,10 @@ pub struct flashraw_decode_options {
     pub lens_aberration_strength: f32,
     /// How much of the vignetting correction to apply, 0 to 2 (default 1).
     pub lens_vignetting_strength: f32,
+    /// Non-zero: let `FLASHRAW_BACKEND_GPU` and GPU-resident outputs run on a software
+    /// adapter, which they refuse by default. `FLASHRAW_ERROR_INVALID_ARGUMENT` where no GPU
+    /// is forced. Default 0.
+    pub allow_software_gpu: u32,
 }
 
 /// `flashraw_decode_options.lens_correction`: correct geometric distortion.
@@ -1043,6 +1049,7 @@ pub(crate) fn stage_to(s: Stage) -> Option<usize> {
         Stage::GpuCompute => 8,
         Stage::GpuDownload => 9,
         Stage::Preview => 10,
+        Stage::GpuCompile => 11,
         _ => return None,
     })
 }
@@ -1081,7 +1088,7 @@ mod tests {
         );
         assert_eq!(
             size_of::<flashraw_decode_options>(),
-            (std::mem::offset_of!(flashraw_decode_options, lens_vignetting_strength) + 4)
+            (std::mem::offset_of!(flashraw_decode_options, allow_software_gpu) + 4)
                 .next_multiple_of(std::mem::align_of::<usize>())
         );
         assert_eq!(size_of::<flashraw_lens_info>(), flashraw_lens_info::MIN_SIZE);

@@ -107,9 +107,24 @@ pub struct Workload {
     pub denoise_luma: bool,
     /// Chroma noise reduction (RGB outputs).
     pub denoise_chroma: bool,
+    /// Work items per ms this device reached on [`Workload::algorithm`] in earlier decodes
+    /// ([`GpuContext::observed_px_per_ms`]); replaces the estimate from the calibration.
+    pub observed_gpu_px_per_ms: Option<f64>,
 }
 
 impl Workload {
+    /// The kernel that does most of the work.
+    pub fn algorithm(&self) -> Algorithm {
+        match self.output {
+            WorkOutput::RawU16 => Algorithm::Unpack,
+            WorkOutput::Normalized => Algorithm::Normalize,
+            WorkOutput::Rgb { half_size: true, .. } => Algorithm::HalfSize,
+            WorkOutput::Rgb { .. } if self.ahd => Algorithm::Ahd,
+            WorkOutput::Rgb { .. } if self.edge_aware => Algorithm::EdgeAware,
+            WorkOutput::Rgb { .. } => Algorithm::Bilinear,
+        }
+    }
+
     /// Bytes of the result.
     pub fn output_bytes(&self) -> u64 {
         match self.output {
@@ -155,6 +170,49 @@ pub const DENOISE_CHROMA_GPU_FACTOR: f64 = 13.5;
 /// models computed on the CPU (measured 5 to 6 ms on an Apple M1 Ultra), ms.
 pub const DENOISE_GPU_OVERHEAD_MS: f64 = 8.0;
 
+/// The kernels whose speed differs enough to be measured and planned for separately.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Algorithm {
+    Unpack,
+    Normalize,
+    /// The fused develop with the bilinear demosaic.
+    Bilinear,
+    HalfSize,
+    EdgeAware,
+    Ahd,
+}
+
+impl Algorithm {
+    pub(crate) fn of(op: &GpuOp<'_>) -> Self {
+        match op {
+            GpuOp::Unpack => Algorithm::Unpack,
+            GpuOp::Normalize => Algorithm::Normalize,
+            GpuOp::Develop(d) if d.half_size => Algorithm::HalfSize,
+            GpuOp::Develop(d) => match &d.edge {
+                Some(e) if e.ahd => Algorithm::Ahd,
+                Some(_) => Algorithm::EdgeAware,
+                None => Algorithm::Bilinear,
+            },
+        }
+    }
+
+    /// Kernel time per work item relative to the bilinear develop.
+    pub fn relative_cost(self) -> f64 {
+        match self {
+            Algorithm::Unpack => 0.3,
+            Algorithm::Normalize => 0.4,
+            Algorithm::Bilinear => 1.0,
+            Algorithm::HalfSize => 0.5,
+            Algorithm::EdgeAware => EDGE_GPU_FACTOR,
+            Algorithm::Ahd => AHD_GPU_FACTOR,
+        }
+    }
+}
+
+/// A device developing fewer pixels per ms than this in the probe is not calibrated further:
+/// a recent CPU develops several times as many.
+pub const PROBE_SLOW_PX_PER_MS: f64 = 50_000.0;
+
 /// Frames below this size stay on the CPU (fixed GPU overheads dominate).
 pub const MIN_GPU_SAMPLES: u64 = 2_000_000;
 /// The GPU must win by this factor (estimates are noisy; CPU is the safer default).
@@ -191,6 +249,7 @@ pub fn decide(class: AdapterClass, gpu: &GpuCalibration, cpu: &CpuCosts, w: &Wor
             // The noise reduction works on the developed pixels.
             let (dc, dg) = denoise_factors(w);
             let nr_cpu = out_px as f64 / cpu.develop_px_per_ms * dc;
+            let g = w.observed_gpu_px_per_ms.map_or(g, |v| w.samples as f64 / v.max(1e-3));
             let nr_gpu =
                 out_px as f64 / gpu.develop_px_per_ms * dg + if dg > 0.0 { DENOISE_GPU_OVERHEAD_MS } else { 0.0 };
             (c + unpack + nr_cpu, g + nr_gpu, out_px * bytes_per_px as u64)
@@ -270,10 +329,62 @@ impl GpuContext {
         self.calibration.get().copied()
     }
 
+    /// Work items per ms this device reached on `a` in the frames it has run (`None` before the
+    /// first one large enough to say something).
+    pub fn observed_px_per_ms(&self, a: Algorithm) -> Option<f64> {
+        self.observed.lock().unwrap_or_else(|e| e.into_inner()).get(&a).copied()
+    }
+
+    /// Record the speed of one run of `a` over `px` work items.
+    pub(crate) fn observe(&self, a: Algorithm, px: u64, kernel_ms: f64) {
+        // Small frames and very short runs measure overheads, not the kernel.
+        if px < 1 << 20 || kernel_ms < 0.2 {
+            return;
+        }
+        let v = px as f64 / kernel_ms;
+        let mut m = self.observed.lock().unwrap_or_else(|e| e.into_inner());
+        m.entry(a).and_modify(|o| *o = 0.5 * *o + 0.5 * v).or_insert(v);
+    }
+
+    /// Work items of `a` that one submission should hold to stay near the submission target:
+    /// from the observed speed, else the calibration, else a default for the adapter class
+    /// that is deliberately low where the adapter is unknown.
+    pub(crate) fn submission_pixels(&self, a: Algorithm) -> u64 {
+        let speed = self.observed_px_per_ms(a).unwrap_or_else(|| {
+            let g = self.cached_calibration().unwrap_or_else(|| GpuCalibration::defaults(self.info.class));
+            g.develop_px_per_ms / a.relative_cost()
+        });
+        (speed * self.submission_target_ms() as f64).max(1.0) as u64
+    }
+
     /// Blocking [`GpuContext::calibration`] (native only).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn calibration_blocking(self: &Arc<Self>) -> GpuCalibration {
         pollster::block_on(self.calibration())
+    }
+
+    /// Develop speed on a 512x512 frame (pixels per ms), after one run that pays for the
+    /// pipelines. `data` holds at least 512 rows of 12-bit packed samples.
+    async fn probe(self: &Arc<Self>, data: &[u8], dev: &GpuOp<'_>) -> Result<f64> {
+        const S: u32 = 512;
+        let stride = (S * 12 / 8) as usize;
+        let payload = flashraw_core::PackedPayload {
+            data: &data[..stride * S as usize],
+            width: S,
+            height: S,
+            bits: 12,
+            order: PackOrder::MsbBytes,
+            row_stride: stride,
+        };
+        let frame = GpuFrame::from_packed(&payload);
+        let mut info = FrameInfo::new(S, S, 12);
+        info.cfa = Some(CfaPattern::RGGB);
+        let GpuOp::Develop(spec) = dev else { unreachable!("the probe develops") };
+        let spec = GpuOp::Develop(DevelopSpec { crop: Rect::full(S, S), ..*spec });
+        drop(self.run(&frame, &info, &spec).await?);
+        let r = self.run(&frame, &info, &spec).await?;
+        let ms = r.timings.kernel_ms.unwrap_or(r.timings.compute_ms);
+        Ok((S * S) as f64 / ms.max(1e-3))
     }
 
     async fn measure(self: &Arc<Self>) -> Result<GpuCalibration> {
@@ -306,6 +417,19 @@ impl GpuContext {
             levels: None,
             edge: None,
         });
+        // A small probe first: a device that is slow here is not worth the larger runs (on a
+        // software adapter they take seconds), and `decide` only needs to know that it is slow.
+        let probe = self.probe(&data, &dev).await?;
+        if probe < PROBE_SLOW_PX_PER_MS {
+            return Ok(GpuCalibration {
+                develop_px_per_ms: probe,
+                develop_half_px_per_ms: probe * 2.0,
+                unpack_px_per_ms: probe * 3.0,
+                normalize_px_per_ms: probe * 2.5,
+                measured: true,
+                ..GpuCalibration::defaults(AdapterClass::Unknown)
+            });
+        }
         // Warm-up compiles the pipelines and faults in allocations.
         let warm = self.run(&frame, &info, &dev).await?;
         drop(warm);
@@ -403,6 +527,7 @@ mod tests {
             ahd: false,
             denoise_luma: false,
             denoise_chroma: false,
+            observed_gpu_px_per_ms: None,
         }
     }
 

@@ -42,8 +42,11 @@ mod oneshot;
 pub mod policy;
 mod run;
 
+#[doc(hidden)]
+pub use context::Fault;
 pub use context::{
-    AdapterClass, GpuAdapterInfo, GpuContext, adapter_info, available, context, init, set_context, try_context,
+    AdapterClass, DEFAULT_STALL_TIMEOUT_MS, DEFAULT_SUBMISSION_TARGET_MS, GpuAdapterInfo, GpuContext, adapter_info,
+    available, context, init, set_context, try_context,
 };
 pub use denoise::{DenoiseSpec, GpuGainMap, ModelsFn, NoiseModel, NoiseModels, PlaneSpec};
 pub use image::{GpuImage, GpuPixelFormat, GpuTile, HostPixels};

@@ -22,6 +22,7 @@ def test_hierarchy() -> None:
         "InvalidMetadata": flashraw.InvalidMetadataError,
         "CameraUnsupported": flashraw.CameraUnsupportedError,
         "GpuUnavailable": flashraw.GpuUnavailableError,
+        "GpuDeviceLost": flashraw.GpuDeviceLostError,
         "OutOfMemory": flashraw.OutOfMemoryError,
         "LimitExceeded": flashraw.LimitExceededError,
         "NotAvailable": flashraw.NotAvailableError,
@@ -105,6 +106,17 @@ def test_gpu_backend_without_gpu(mlv_path: pathlib.Path) -> None:
         return
     # Some builds fall back to the CPU for raw outputs; the result must still be correct.
     np.testing.assert_array_equal(f.array, raw.decode("raw-u16").array)
+
+
+def test_allow_software_gpu_needs_a_forced_gpu(mlv_path: pathlib.Path) -> None:
+    with flashraw.open(mlv_path) as raw:
+        with pytest.raises(flashraw.InvalidArgumentError, match="allow_software_gpu"):
+            raw.decode("rgba8", backend="cpu", allow_software_gpu=True)
+
+
+def test_device_loss_is_a_gpu_error() -> None:
+    assert issubclass(flashraw.GpuDeviceLostError, flashraw.GpuUnavailableError)
+    assert flashraw.GpuDeviceLostError.kind == "GpuDeviceLost"
 
 
 # --- truncated sensor data ------------------------------------------------------------------

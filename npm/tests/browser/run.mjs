@@ -236,6 +236,20 @@ for (engine of ENGINES) {
       assert.ok(g.resident.diff.max <= 2 && g.resident.diff.fraction < 0.01, JSON.stringify(g.resident.diff));
       assert.equal(g.resident.detached, true);
       assert.equal(g.error, null);
+      if (r.caps.gpu.adapter?.class === 'software') {
+        assert.equal(g.refused.kind, 'cpu', 'a software adapter is refused by default');
+        assert.match(g.refused.fallbackReason, /software/);
+      }
+      const loss = g.loss;
+      console.log(`# device loss: ${JSON.stringify(loss)}`);
+      assert.equal(loss.timeout.kind, 'cpu');
+      assert.match(loss.timeout.fallbackReason, /did not finish|lost/);
+      assert.equal(loss.timeout.diff.count, 0, 'the CPU retry gives the CPU pixels');
+      assert.equal(loss.newDevice, true);
+      assert.equal(loss.after.kind, 'gpu');
+      // The decode may have finished before the device went; either way it settled.
+      assert.ok(['cpu', 'gpu'].includes(loss.during.kind), JSON.stringify(loss.during));
+      assert.deepEqual(loss.strict, { name: 'GpuDeviceLostError', kind: 'GpuDeviceLost' });
     });
   }
 

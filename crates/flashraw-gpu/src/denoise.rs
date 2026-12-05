@@ -717,7 +717,17 @@ impl<'c> Run<'c> {
             dev.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("flashraw.denoise") });
         let (mut iq, mut ip) = (0u64, 0u64);
         let mut k = 0;
+        // Plane filters cost about what the bilinear develop costs per pixel: a submission
+        // holds as many of them as the GPU runs within the submission target.
+        let budget = ctx.submission_pixels(crate::policy::Algorithm::Bilinear);
+        let mut queued = 0u64;
         while k < ops.len() {
+            if queued >= budget {
+                ctx.submit(encoder.finish());
+                encoder =
+                    dev.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("flashraw.denoise") });
+                queued = 0;
+            }
             if let Op::Copy { src, src_off, dst, dst_off, size } = &ops[k] {
                 encoder.copy_buffer_to_buffer(src, *src_off, dst, *dst_off, *size);
                 k += 1;
@@ -727,7 +737,7 @@ impl<'c> Run<'c> {
                 label: Some("flashraw.denoise"),
                 timestamp_writes: None,
             });
-            while k < ops.len() {
+            while k < ops.len() && queued < budget {
                 match &ops[k] {
                     Op::Copy { .. } => break,
                     Op::Dn { entry: name, binds, groups, .. } => {
@@ -751,6 +761,7 @@ impl<'c> Run<'c> {
                         pass.set_pipeline(&ctx.dn_pipeline(name));
                         pass.set_bind_group(0, &bg, &[]);
                         pass.dispatch_workgroups(groups.0, groups.1, 1);
+                        queued += groups.0 as u64 * groups.1 as u64 * 256;
                         iq += 1;
                     }
                     Op::Enc { dst, planes, groups, out_mode, .. } => {
@@ -802,13 +813,14 @@ impl<'c> Run<'c> {
                         pass.set_bind_group(0, &bg0, &[]);
                         pass.set_bind_group(1, &bg1, &[]);
                         pass.dispatch_workgroups(groups.0, groups.1, 1);
+                        queued += groups.0 as u64 * groups.1 as u64 * 256;
                         ip += 1;
                     }
                 }
                 k += 1;
             }
         }
-        ctx.queue.submit([encoder.finish()]);
+        ctx.submit(encoder.finish());
     }
 }
 
@@ -881,6 +893,8 @@ impl GpuContext {
         if input.format != GpuPixelFormat::F32 || input.channels != 3 {
             return Err(Error::InvalidArgument("the noise reduction needs linear f32 RGB input".into()));
         }
+        self.alive()?;
+        let compiled_before = self.compile_ms();
         let t0 = flashraw_core::profile::now_ms();
         let (w, h) = (input.width, input.height);
         let binding = self.max_binding_bytes();
@@ -962,7 +976,7 @@ impl GpuContext {
                     let mut enc =
                         dev.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("readback") });
                     enc.copy_buffer_to_buffer(&stats_buf, 0, &staging, 0, total * 256);
-                    self.queue.submit([enc.finish()]);
+                    self.submit(enc.finish());
                     let r = self
                         .read_mapped(&staging, total * 256, |b| {
                             b.chunks_exact(256).map(bytemuck::pod_read_unaligned::<[f32; 64]>).collect()
@@ -1263,6 +1277,7 @@ impl GpuContext {
         done?;
         let e2 = oom.pop().await;
         let e1 = validation.pop().await;
+        self.alive()?;
         if let Some(e) = e2.or(e1) {
             return Err(Error::GpuUnavailable(format!("GPU error: {e}")));
         }
@@ -1271,6 +1286,7 @@ impl GpuContext {
         }
         let tiled = !single;
         let run = GpuRun {
+            kernels: Vec::new(),
             image: GpuImage {
                 ctx: self.clone(),
                 parts,
@@ -1281,11 +1297,15 @@ impl GpuContext {
                 format,
                 pooled: true,
             },
-            timings: GpuTimings {
-                upload_ms: 0.0,
-                compute_ms: flashraw_core::profile::now_ms() - t0,
-                kernel_ms: None,
-                bands: chunks,
+            timings: {
+                let compile_ms = self.compile_ms() - compiled_before;
+                GpuTimings {
+                    upload_ms: 0.0,
+                    compute_ms: (flashraw_core::profile::now_ms() - t0 - compile_ms).max(0.0),
+                    kernel_ms: None,
+                    bands: chunks,
+                    compile_ms,
+                }
             },
         };
         Ok((run, models))

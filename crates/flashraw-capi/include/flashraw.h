@@ -131,6 +131,11 @@ enum flashraw_status
      * and nothing is wrong with the file.
      */
     FLASHRAW_ERROR_CANCELLED = 14,
+    /**
+     * The GPU device was lost or stopped responding during the decode. The same decode can
+     * run on the CPU backend (`FLASHRAW_BACKEND_AUTO` does so by itself).
+     */
+    FLASHRAW_ERROR_GPU_DEVICE_LOST = 15,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
@@ -898,6 +903,10 @@ enum flashraw_stage
     FLASHRAW_STAGE_GPU_COMPUTE = 8,
     FLASHRAW_STAGE_GPU_DOWNLOAD = 9,
     FLASHRAW_STAGE_PREVIEW = 10,
+    /**
+     * Creating GPU pipelines.
+     */
+    FLASHRAW_STAGE_GPU_COMPILE = 11,
     FLASHRAW_STAGE_OTHER = 255,
 };
 #ifndef __cplusplus
@@ -1386,6 +1395,12 @@ typedef struct flashraw_decode_options {
      * How much of the vignetting correction to apply, 0 to 2 (default 1).
      */
     float lens_vignetting_strength;
+    /**
+     * Non-zero: let `FLASHRAW_BACKEND_GPU` and GPU-resident outputs run on a software
+     * adapter, which they refuse by default. `FLASHRAW_ERROR_INVALID_ARGUMENT` where no GPU
+     * is forced. Default 0.
+     */
+    uint32_t allow_software_gpu;
 } flashraw_decode_options;
 
 /**

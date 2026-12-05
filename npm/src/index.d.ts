@@ -641,6 +641,16 @@ export interface DecodeOptions {
   /** What to do when `backend: "gpu"` / a `gpu-*` output is unavailable: decode on the CPU (default) or throw. */
   fallback?: 'cpu' | 'error';
   /**
+   * Let a forced GPU (`backend: "gpu"`, `gpu-*` outputs) use a fallback (software) adapter, which
+   * is refused by default because it is far slower than the CPU. Default `false`.
+   */
+  allowSoftwareGpu?: boolean;
+  /**
+   * How long a GPU decode may take before the device is destroyed and the decode counts as lost
+   * (`GpuDeviceLostError`, or the CPU with `fallback: "cpu"`). Default 60000.
+   */
+  gpuTimeoutMs?: number;
+  /**
    * What to produce (required): `rgba8` or `rgb16` for a finished photo; `linear-rgb`,
    * `linear-rgb-f16` or `linear-rgb16` for linear light; `raw-u16`, `raw-f32` or `normalized` for
    * the sensor data. A setting that does not apply to the output throws `InvalidArgumentError`.
@@ -812,7 +822,7 @@ export interface DecodeOptions {
 
 export type StageName =
   | 'containerParse' | 'metadata' | 'entropyDecode' | 'unpack' | 'predictor' | 'calibration'
-  | 'postprocess' | 'gpuUpload' | 'gpuCompute' | 'gpuDownload' | 'preview';
+  | 'postprocess' | 'gpuCompile' | 'gpuUpload' | 'gpuCompute' | 'gpuDownload' | 'preview';
 
 export interface Timings {
   /** Total time inside FlashRaw (incl. container parse at open), ms. */
@@ -835,6 +845,8 @@ export interface BackendReport {
   simd: string;
   threads: number;
   gpuAdapter: string | null;
+  /** Why a decode given to the GPU ran on the CPU after all (`Backend::Auto` retries). */
+  gpuFallback: string | null;
   /** Why the requested backend was not used (e.g. GPU not built / no WebGPU). */
   fallbackReason: string | null;
   /** The WASM binary that decoded the frame (`'simd-jxl'` / `'threads-jxl'` for JPEG XL DNGs
@@ -1256,6 +1268,7 @@ export type ErrorKind =
   | 'InvalidMetadata'
   | 'CameraUnsupported'
   | 'GpuUnavailable'
+  | 'GpuDeviceLost'
   | 'OutOfMemory'
   | 'LimitExceeded'
   | 'NotAvailable'
@@ -1282,7 +1295,11 @@ export declare class UnsupportedCompressionError extends KindError<'UnsupportedC
 export declare class CorruptFileError extends KindError<'CorruptFile'> {}
 export declare class InvalidMetadataError extends KindError<'InvalidMetadata'> {}
 export declare class CameraUnsupportedError extends KindError<'CameraUnsupported'> {}
-export declare class GpuUnavailableError extends KindError<'GpuUnavailable'> {}
+export declare class GpuUnavailableError extends KindError<'GpuUnavailable' | 'GpuDeviceLost'> {}
+/** The GPU was lost or stopped responding during a decode. */
+export declare class GpuDeviceLostError extends GpuUnavailableError {
+  readonly kind: 'GpuDeviceLost';
+}
 export declare class OutOfMemoryError extends KindError<'OutOfMemory'> {}
 export declare class LimitExceededError extends KindError<'LimitExceeded'> {}
 export declare class NotAvailableError extends KindError<'NotAvailable'> {}

@@ -150,6 +150,10 @@ memory-maps, and a file truncated while mapped raises `SIGBUS`. See [SECURITY.md
   The GPU result is within rounding of the CPU result, not bit-identical, and output profiles that use
   lookup tables fall back to the CPU. `Auto` never needs configuration; do not select the GPU "to be fast"
   for small images.
+* Software adapters are refused by a forced GPU unless `allow_software_gpu` (CLI `--allow-software-gpu`,
+  JavaScript `allowSoftwareGpu`) is set; `Auto` never uses one. A lost or hung device is
+  `Error::GpuDeviceLost`: `Auto` has already retried on the CPU, a forced GPU returns it
+  ([docs/gpu.md](docs/gpu.md)).
 
 ### Cancelling a decode
 

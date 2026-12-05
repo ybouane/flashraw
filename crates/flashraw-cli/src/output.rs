@@ -235,6 +235,9 @@ pub fn print_profile(f: &RawFrame) {
     if let Some(p) = &s.backend.postprocess {
         println!("  postprocess: {p}");
     }
+    if let Some(why) = &s.backend.gpu_fallback {
+        println!("  GPU fallback: {why}");
+    }
     if let Some(g) = &s.backend.gpu_adapter {
         println!("  gpu: {g}");
     }

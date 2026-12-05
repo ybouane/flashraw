@@ -44,13 +44,19 @@
     // Bilinear: the adapter of GPU-less test hosts is software (SwiftShader), on which the
     // default AHD demosaic takes minutes. AHD on a GPU is covered by the native tests.
     const demosaic = 'bilinear';
+    const adapter = (await fr.getCapabilities()).gpu.adapter;
+    const software = adapter?.class === 'software';
+    // A software adapter is refused unless the decode allows it.
+    out.refused = await raw.decode({ backend: 'gpu', output: 'rgba8', demosaic, applyOpcodes: false })
+      .then((f) => ({ kind: f.backend.kind, fallbackReason: f.backend.fallbackReason }));
+    const allow = software ? { allowSoftwareGpu: true } : {};
     // The fixture carries a DNG opcode list (bad pixels): host outputs that it changes are
     // decoded by the CPU pipeline; without opcodes the GPU unpacks and develops.
-    out.opcodes = (await raw.decode({ backend: 'gpu', output: 'rgba8', demosaic })).backend.kind;
+    out.opcodes = (await raw.decode({ ...allow, backend: 'gpu', output: 'rgba8', demosaic })).backend.kind;
     const cpu = await raw.decode({ output: 'rgba8', demosaic, applyOpcodes: false });
-    const g = await raw.decode({ backend: 'gpu', output: 'rgba8', demosaic, applyOpcodes: false });
+    const g = await raw.decode({ ...allow, backend: 'gpu', output: 'rgba8', demosaic, applyOpcodes: false });
     out.rgba = { kind: g.backend.kind, adapter: g.backend.gpuAdapter, fallbackReason: g.backend.fallbackReason, size: [g.width, g.height], diff: diff(cpu.data, g.data) };
-    const r = await raw.decode({ output: 'gpu-rgba8', demosaic });
+    const r = await raw.decode({ ...allow, output: 'gpu-rgba8', demosaic });
     if (r instanceof fr.GpuFrame) {
       const tex = r.createTexture();
       const d = await r.download();
@@ -60,15 +66,38 @@
         downloaded: d.output, diff: diff(cpu.data, d.data),
       };
       tex.destroy();
-      const owned = (await raw.decode({ output: 'gpu-rgba8', demosaic })).detachBuffer();
+      const owned = (await raw.decode({ ...allow, output: 'gpu-rgba8', demosaic })).detachBuffer();
       out.resident.detached = Number(owned.size) >= r.byteLength;
       owned.destroy();
       r.free();
     } else {
       out.resident = { gpu: false, kind: r.backend.kind, output: r.output, fallbackReason: r.backend.fallbackReason };
     }
-    out.error = await raw.decode({ output: 'gpu-rgba8', demosaic, fallback: 'error' }).then((f) => { f.free?.(); return null; }, (e) => ({ name: e.name, kind: e.kind }));
+    out.error = await raw.decode({ ...allow, output: 'gpu-rgba8', demosaic, fallback: 'error' }).then((f) => { f.free?.(); return null; }, (e) => ({ name: e.name, kind: e.kind }));
+    if (out.resident.gpu) out.loss = await lossChecks(raw, cpu, { ...allow, backend: 'gpu', output: 'rgba8', demosaic, applyOpcodes: false });
     raw.close();
+    return out;
+  }
+
+  // Device loss and the watchdog: every decode settles, and the next one gets a new device.
+  async function lossChecks(raw, cpu, options) {
+    const brief = (f) => ({ kind: f.backend.kind, fallbackReason: f.backend.fallbackReason, diff: diff(cpu.data, f.data) });
+    const out = {};
+    // A watchdog far shorter than any decode: the device is destroyed, the CPU answers.
+    const first = await fr.getGpuDevice();
+    out.timeout = brief(await raw.decode({ ...options, gpuTimeoutMs: 0.001 }));
+    await first.lost;
+    // The device is gone for good; FlashRaw asks for another one.
+    out.after = brief(await raw.decode(options));
+    const second = await fr.getGpuDevice();
+    out.newDevice = !!second && second !== first;
+    // Lost while a decode is running.
+    const running = raw.decode(options);
+    second.destroy();
+    out.during = brief(await running);
+    await second.lost;
+    out.strict = await raw.decode({ ...options, gpuTimeoutMs: 0.001, fallback: 'error' })
+      .then((f) => ({ kind: f.backend.kind }), (e) => ({ name: e.name, kind: e.kind }));
     return out;
   }
 

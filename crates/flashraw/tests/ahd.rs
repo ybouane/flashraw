@@ -31,7 +31,7 @@ fn ahd_is_deterministic_and_differs_from_the_other_demosaics() {
             assert!(again.data == reference.data, "{output:?}: {threads:?} {backend:?} differs");
         }
         // A GPU request is served by the CPU (or refused when there is no adapter).
-        match raw.decode(DecodeOptions { backend: Backend::Gpu, ..base.clone() }) {
+        match raw.decode(DecodeOptions { backend: Backend::Gpu, allow_software_gpu: true, ..base.clone() }) {
             // The GPU result is within rounding of the CPU result, not bit-identical (float outputs).
             Ok(f) => match (f.as_f32(), reference.as_f32()) {
                 (Some(g), Some(c)) => {

@@ -43,6 +43,14 @@ export const CorruptFileError = define('CorruptFile');
 export const InvalidMetadataError = define('InvalidMetadata');
 export const CameraUnsupportedError = define('CameraUnsupported');
 export const GpuUnavailableError = define('GpuUnavailable');
+/** The GPU was lost or stopped responding during a decode (also a `GpuUnavailableError`). */
+export class GpuDeviceLostError extends GpuUnavailableError {
+  constructor(message, options) {
+    super(message, options);
+    this.name = 'GpuDeviceLostError';
+    this.kind = 'GpuDeviceLost';
+  }
+}
 export const OutOfMemoryError = define('OutOfMemory');
 export const LimitExceededError = define('LimitExceeded');
 export const NotAvailableError = define('NotAvailable');
@@ -59,6 +67,7 @@ const BY_KIND = {
   InvalidMetadata: InvalidMetadataError,
   CameraUnsupported: CameraUnsupportedError,
   GpuUnavailable: GpuUnavailableError,
+  GpuDeviceLost: GpuDeviceLostError,
   OutOfMemory: OutOfMemoryError,
   LimitExceeded: LimitExceededError,
   NotAvailable: NotAvailableError,

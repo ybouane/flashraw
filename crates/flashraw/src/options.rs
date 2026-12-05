@@ -429,6 +429,12 @@ impl CorruptionPolicy {
 pub struct DecodeOptions {
     /// Execution backend. Default: [`Backend::Auto`].
     pub backend: Backend,
+    /// Let [`Backend::Gpu`] and GPU-resident outputs run on a software adapter (llvmpipe,
+    /// lavapipe, SwiftShader, WARP, a browser's fallback adapter). By default they fail with
+    /// [`crate::Error::GpuUnavailable`], because such an adapter runs the kernels on the CPU,
+    /// far slower than the CPU pipeline does. [`Backend::Auto`] never picks one, and the
+    /// setting is an error where no GPU is forced. Default: `false`.
+    pub allow_software_gpu: bool,
     /// What the decode produces. Required ([`DecodeOptions::new`]).
     pub output: OutputFormat,
     /// Worker threads. `None` (the default) uses all cores (the global thread pool);
@@ -598,6 +604,7 @@ impl DecodeOptions {
     pub fn new(output: OutputFormat) -> Self {
         DecodeOptions {
             backend: Backend::Auto,
+            allow_software_gpu: false,
             output,
             threads: None,
             region: None,
@@ -667,6 +674,11 @@ impl DecodeOptions {
             }
         } else if self.tone == Tone::Standard {
             return not_applicable("tone", "linear outputs have no tone curve (see RawFrame::tone_hint)");
+        }
+        if self.allow_software_gpu && self.backend != Backend::Gpu && !out.is_gpu_resident() {
+            return Err(Error::InvalidArgument(
+                "`allow_software_gpu` only applies to a forced GPU: `Backend::Gpu` or a GPU-resident output".into(),
+            ));
         }
         if let Some(lens) = &self.lens_correction {
             lens.validate()?;
