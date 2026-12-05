@@ -337,10 +337,10 @@ mod fast {
     #[cfg(all(feature = "rayon", not(target_arch = "wasm32")))]
     const PIPELINE_BANDS: usize = 4;
 
-    /// Adaptation state of one column parity.
+    /// Adaptation state of one column parity. The smoothing state is not here: it resets at the
+    /// first two columns of every row and is applied by the prediction stage.
     #[derive(Clone, Copy, Default)]
     struct Chan {
-        smooth: i32,
         run: i32,
         wbits: u32,
     }
@@ -365,11 +365,23 @@ mod fast {
         u64::from_be_bytes(b)
     }
 
-    /// Parse one sample and return its residual (smoothing included). `EDGE` marks columns 0 and 1.
+    /// The escaped code: twelve leading zeros, then a `15 - wb` bit high part and the low bits.
+    #[cold]
+    #[inline(never)]
+    fn escaped(win: u64, wb: u32) -> (u32, u32) {
+        let t = win << 12;
+        let skip = 15 - wb;
+        let high = ((t >> 1) >> (63 - skip)) as u32;
+        let rem = (((t << skip) << 1) >> (64 - wb)) as u32;
+        (rem | (high << wb), 31)
+    }
+
+    /// Parse one sample from a left-aligned 64-bit window and return its raw code and the number of
+    /// bits consumed. `EDGE` marks columns 0 and 1. The raw code is `low + 4 * code`; the smoothing
+    /// term is added by the prediction stage.
     #[inline(always)]
-    fn parse<const EDGE: bool>(d: &[u8], pos: &mut u64, c: &mut Chan) -> i32 {
+    fn parse_word<const EDGE: bool>(w: u64, c: &mut Chan) -> (i32, u32) {
         let wb = if EDGE { 4 } else { c.wbits };
-        let w = load(d, (*pos >> 3) as usize) << (*pos & 7);
         let neg = ((w as i64) >> 63) as i32;
         let low = ((w >> 61) & 3) as i32;
         let win = w << 3;
@@ -378,17 +390,11 @@ mod fast {
             let rem = ((win << (z + 1)) >> (64 - wb)) as u32;
             (rem | (z << wb), 4 + z + wb)
         } else {
-            let t = win << 12;
-            let skip = 15 - wb;
-            let high = ((t >> 1) >> (63 - skip)) as u32;
-            let rem = (((t << skip) << 1) >> (64 - wb)) as u32;
-            (rem | (high << wb), 31)
+            escaped(win, wb)
         };
-        *pos += u64::from(used);
         let code = (glc as i32) ^ neg;
-        let v = if EDGE { 0 } else { c.smooth };
-        let r = low.wrapping_add(v.wrapping_add(code).wrapping_mul(4));
-        c.smooth = v.wrapping_add((r >> 2).wrapping_mul(3)) >> 5;
+        let raw = low.wrapping_add(code.wrapping_mul(4));
+        let hb = 32 - (glc & 0xFFFF).leading_zeros() as i32;
         let small = glc <= 16;
         c.run = if EDGE {
             i32::from(small)
@@ -397,10 +403,9 @@ mod fast {
         } else {
             0
         };
-        let hb = 32 - (glc & 0xFFFF).leading_zeros() as i32;
         c.wbits =
             u32::from(if c.run >= RUN_SWITCH { RUN_WIDTHS[hb as usize & 31] } else { BASE_WIDTHS[hb as usize & 31] });
-        r
+        (raw, used)
     }
 
     /// Entropy decoder state: bit position and the two channels.
@@ -411,6 +416,66 @@ mod fast {
         ch: [Chan; 2],
     }
 
+    /// A left-aligned bit reservoir: `buf` holds `nbits` valid leading bits and `at` is the byte
+    /// offset of the next 32-bit word to load.
+    struct Bits {
+        buf: u64,
+        nbits: u32,
+        at: usize,
+    }
+
+    impl Bits {
+        /// Start reading at absolute bit position `pos`.
+        #[inline(always)]
+        fn new(d: &[u8], pos: u64) -> Self {
+            let at = (pos >> 3) as usize;
+            Bits { buf: load(d, at) << (pos & 7), nbits: 64 - (pos & 7) as u32, at: at + 8 }
+        }
+
+        /// The absolute bit position of the next bit in the reservoir.
+        #[inline(always)]
+        fn pos(&self) -> u64 {
+            self.at as u64 * 8 - u64::from(self.nbits)
+        }
+
+        /// Append the next 32 bits, bringing the reservoir to at least 32 valid bits.
+        #[inline(always)]
+        fn refill(&mut self, d: &[u8]) {
+            let word = load(d, self.at);
+            self.buf |= u64::from((word >> 32) as u32) << (32 - self.nbits);
+            self.nbits += 32;
+            self.at += 4;
+        }
+    }
+
+    /// Parse one row of residuals.
+    #[inline(always)]
+    fn parse_row(d: &[u8], bits: &mut Bits, row: &mut [i32], w: usize, c0: &mut Chan, c1: &mut Chan) {
+        macro_rules! sample {
+            ($edge:literal, $c:expr) => {{
+                if bits.nbits < 31 {
+                    bits.refill(d);
+                }
+                let (r, used) = parse_word::<$edge>(bits.buf, $c);
+                bits.buf <<= used;
+                bits.nbits -= used;
+                r
+            }};
+        }
+        row[0] = sample!(true, c0);
+        if w > 1 {
+            row[1] = sample!(true, c1);
+        }
+        let mut pairs = row[2.min(w)..].chunks_exact_mut(2);
+        for pair in &mut pairs {
+            pair[0] = sample!(false, c0);
+            pair[1] = sample!(false, c1);
+        }
+        if let [last] = pairs.into_remainder() {
+            *last = sample!(false, c0);
+        }
+    }
+
     impl Entropy<'_> {
         /// Fill `codes` (`rows` rows of `w`) with residuals. On failure returns the index of the first row
         /// (relative to this band) that ran past the data.
@@ -418,19 +483,10 @@ mod fast {
             let [mut c0, mut c1] = self.ch;
             let mut pos = self.pos;
             let d = self.body;
+            let mut bits = Bits::new(d, pos);
             for (i, row) in codes.chunks_exact_mut(w).take(rows).enumerate() {
-                row[0] = parse::<true>(d, &mut pos, &mut c0);
-                if w > 1 {
-                    row[1] = parse::<true>(d, &mut pos, &mut c1);
-                }
-                let mut pairs = row[2.min(w)..].chunks_exact_mut(2);
-                for pair in &mut pairs {
-                    pair[0] = parse::<false>(d, &mut pos, &mut c0);
-                    pair[1] = parse::<false>(d, &mut pos, &mut c1);
-                }
-                if let [last] = pairs.into_remainder() {
-                    *last = parse::<false>(d, &mut pos, &mut c0);
-                }
+                parse_row(d, &mut bits, row, w, &mut c0, &mut c1);
+                pos = bits.pos();
                 if pos > self.limit {
                     return Err(i);
                 }
@@ -469,12 +525,13 @@ mod fast {
         let (cd0, cd1, n0, n1, o1) = (&cd0[..w], &cd1[..w], &n0[..w], &n1[..w], &mut o1[..w]);
         let mut west = [0i32; 4];
         let mut nw = [0i32; 4];
+        let mut smooth = [0i32; 4];
         for i in 0..w / 2 {
             let c = 2 * i;
             let north = [i32::from(n0[c]), i32::from(n0[c + 1]), i32::from(n1[c]), i32::from(n1[c + 1])];
             let res = [cd0[c], cd0[c + 1], cd1[c], cd1[c + 1]];
             for k in 0..4 {
-                west[k] = res[k].wrapping_add(predict(west[k], north[k], nw[k]));
+                west[k] = smoothed(res[k], &mut smooth[k]).wrapping_add(predict(west[k], north[k], nw[k]));
             }
             o0[c] = west[0] as u16;
             o0[c + 1] = west[1] as u16;
@@ -484,14 +541,24 @@ mod fast {
         }
         if w % 2 == 1 {
             let c = w - 1;
-            o0[c] = res_one(cd0[c], west[0], i32::from(n0[c]), nw[0]);
-            o1[c] = res_one(cd1[c], west[2], i32::from(n1[c]), nw[2]);
+            o0[c] = res_one(cd0[c], &mut smooth[0], west[0], i32::from(n0[c]), nw[0]);
+            o1[c] = res_one(cd1[c], &mut smooth[2], west[2], i32::from(n1[c]), nw[2]);
         }
     }
 
+    /// Add the smoothing term to a raw code and advance the row's smoothing state.
     #[inline(always)]
-    fn res_one(code: i32, west: i32, north: i32, nw: i32) -> u16 {
-        code.wrapping_add(predict(west, north, nw)) as u16
+    fn smoothed(raw: i32, smooth: &mut i32) -> i32 {
+        // `raw = low + 4 * code` and `low < 4`, so the shift recovers `code`.
+        let code = raw >> 2;
+        let r = raw.wrapping_add(smooth.wrapping_mul(4));
+        *smooth = smooth.wrapping_mul(4).wrapping_add(code.wrapping_mul(3)) >> 5;
+        r
+    }
+
+    #[inline(always)]
+    fn res_one(raw: i32, smooth: &mut i32, west: i32, north: i32, nw: i32) -> u16 {
+        smoothed(raw, smooth).wrapping_add(predict(west, north, nw)) as u16
     }
 
     /// Reconstruct a single row (the last row of a frame with an odd height).
@@ -500,11 +567,12 @@ mod fast {
         let (codes, north) = (&codes[..w], &north[..w]);
         let mut west = [0i32; 2];
         let mut nw = [0i32; 2];
+        let mut smooth = [0i32; 2];
         for i in 0..w / 2 {
             let c = 2 * i;
             let n = [i32::from(north[c]), i32::from(north[c + 1])];
             for k in 0..2 {
-                west[k] = codes[c + k].wrapping_add(predict(west[k], n[k], nw[k]));
+                west[k] = smoothed(codes[c + k], &mut smooth[k]).wrapping_add(predict(west[k], n[k], nw[k]));
             }
             out[c] = west[0] as u16;
             out[c + 1] = west[1] as u16;
@@ -512,7 +580,7 @@ mod fast {
         }
         if w % 2 == 1 {
             let c = w - 1;
-            out[c] = res_one(codes[c], west[0], i32::from(north[c]), nw[0]);
+            out[c] = res_one(codes[c], &mut smooth[0], west[0], i32::from(north[c]), nw[0]);
         }
     }
 
