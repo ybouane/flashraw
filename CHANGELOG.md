@@ -72,7 +72,8 @@ Also:
   `FLASHRAW_ERROR_GPU_DEVICE_LOST`, Python and JavaScript `GpuDeviceLostError`), waits are bounded, and
   `Backend::Auto` retries on the CPU with the same settings (`BackendReport::gpu_fallback` says why).
   Work is split into queue submissions of about 150 ms. JavaScript gives each GPU decode a watchdog
-  (`gpuTimeoutMs`). Details: [docs/gpu.md](docs/gpu.md).
+  (`gpuTimeoutMs`). In WebKit a device lost during a decode left the promise pending for ever; it now
+  falls back like in other browsers. Details: [docs/gpu.md](docs/gpu.md).
 - **Faster AHD and edge-aware kernels on the GPU:** on an Apple M1 Ultra the AHD kernels take about 19 %
   less time and the edge-aware Bayer chroma pass a third less, with identical results.
 - **Fix: the browser's GPU decodes dropped settings** the GPU cannot develop (also in 0.6.0): with

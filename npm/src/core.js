@@ -739,6 +739,7 @@ function gpuStatus(eng = primary) {
   if (!gpuState) {
     const state = eng.wb.gpuInit().then(
       (json) => {
+        guardMappedRanges(eng.wb.gpuDevice());
         // Forget a device that is lost; the next decode asks for a new one (FlashRaw gives up
         // after a few losses).
         eng.wb.gpuDevice()?.lost?.then(() => {
@@ -751,6 +752,32 @@ function gpuStatus(eng = primary) {
     gpuState = state;
   }
   return gpuState;
+}
+
+const guarded = new WeakSet();
+
+/**
+ * After a device is destroyed, WebKit's `getMappedRange` returns a detached buffer instead of
+ * throwing. The GPU code then builds a view past its end, a RangeError thrown straight through
+ * WebAssembly: the decode never settles. Make the short range an `OperationError`, which the
+ * GPU code handles. Only buffers of FlashRaw's own device are affected.
+ */
+function guardMappedRanges(device) {
+  if (!device || guarded.has(device)) return;
+  guarded.add(device);
+  const create = device.createBuffer.bind(device);
+  device.createBuffer = (descriptor) => {
+    const buffer = create(descriptor);
+    const get = buffer.getMappedRange.bind(buffer);
+    buffer.getMappedRange = (offset = 0, size = buffer.size - offset) => {
+      const range = get(offset, size);
+      if (range.byteLength < size) {
+        throw new DOMException('the mapped range is detached (the device was lost)', 'OperationError');
+      }
+      return range;
+    };
+    return buffer;
+  };
 }
 
 /** How long one GPU decode may take before its device is destroyed (`gpuTimeoutMs`). */
