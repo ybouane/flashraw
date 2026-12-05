@@ -24,6 +24,10 @@ pub(crate) struct Lists {
     pub notes: Vec<String>,
 }
 
+/// Room above white for rebuilt highlight channels while gain opcodes run (a power of two, so
+/// that scaling is exact).
+const REBUILT_HEADROOM: f32 = 16.0;
+
 impl Lists {
     /// Parse the lists of `info`; `None` when the frame carries none.
     pub fn of(info: &FrameInfo) -> Option<Lists> {
@@ -324,9 +328,27 @@ impl Lists {
         let (bx, by) = (x0 + (c.x - win.x) as usize, y0 + (c.y - win.y) as usize);
         let cw = c.width as usize;
         if let Some(ops) = dng_opcodes::RowOps::new(&ops3, cw, 3, bx, full_w, full_h, 65535.0) {
+            // Opcodes clip their results at white, which would cut rebuilt channels back.
+            // Gains are multiplications, so with only those they run on values scaled down
+            // (and back up), with room above white.
+            let gains_only = ops3.iter().filter(|o| o.is_pixel_opcode()).all(|o| {
+                use dng_opcodes::Opcode as O;
+                matches!(
+                    o,
+                    O::FixVignetteRadial { .. } | O::GainMap { .. } | O::ScalePerRow { .. } | O::ScalePerColumn { .. }
+                )
+            });
+            let headroom = if lparams.recon.is_active() && gains_only { REBUILT_HEADROOM } else { 1.0 };
             let list3 = |first: usize, band: &mut [[f32; 3]]| {
                 for (j, row) in band.chunks_exact_mut(cw).enumerate() {
-                    ops.apply(by + first + j, row.as_flattened_mut());
+                    let row = row.as_flattened_mut();
+                    if headroom != 1.0 {
+                        row.iter_mut().for_each(|v| *v *= 1.0 / headroom);
+                    }
+                    ops.apply(by + first + j, row);
+                    if headroom != 1.0 {
+                        row.iter_mut().for_each(|v| *v *= headroom);
+                    }
                 }
             };
             let r = process::develop_staged(img, &linfo, origin, &lparams, enc, parallel, Some(&rows), Some(&list3));
@@ -338,6 +360,18 @@ impl Lists {
         let (dw, dh, _, px) =
             process::develop_staged(img, &linfo, origin, &cam, RgbEncoding::LinearF32, parallel, Some(&rows), None)?;
         let RawPixelData::F32(mut dev) = px else { unreachable!("f32 develop") };
+        // Reconstruction before list 3, in the sensor's units (as `develop_staged` orders it).
+        if lparams.recon.is_active() {
+            par::for_each_row_chunk(&mut dev, dw as usize * 3, 16, parallel, |first, out| {
+                for (i, row) in out.chunks_exact_mut(dw as usize * 3).enumerate() {
+                    for (x, p) in row.chunks_exact_mut(3).enumerate() {
+                        let mut camera = [p[0], p[1], p[2]];
+                        lparams.recon.apply(win.x as usize + x, win.y as usize + first + i, &mut camera);
+                        p.copy_from_slice(&camera);
+                    }
+                }
+            });
+        }
         self.apply_list3(&mut dev, dw, dh, info, x0, y0, parallel);
         let (cx, cy) = ((c.x - win.x) as usize, (c.y - win.y) as usize);
         let (cw, ch) = (c.width as usize, c.height as usize);

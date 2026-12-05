@@ -27,6 +27,15 @@
 
 Also:
 
+- **`Highlights::Reconstruct` is new inside** (same name and settings; its output changes, other modes
+  do not). The model fitted once per frame is gone: clipped samples are found per channel on the sensor
+  data (including sensors that saturate a little below white, and unevenly), and each clipped channel is
+  predicted from the colour ratios around the pixel, only as far as the pixel resembles them. The old
+  mode did almost nothing under the default demosaic, which had already clipped the balanced mosaic.
+  Rebuilt values also survive lens correction and DNG vignetting opcodes. On simulated clipping over
+  57 to 60 real frames the mean error is lower than that of the old model and of plain clipping
+  (`docs/design/highlight-reconstruction.md`). About 60 to 80 ms more than `clip` on 12 MP. CPU only;
+  `clip` is still the default.
 - **Lens correction from the calibration cameras embed** (`DecodeOptions::lens_correction`,
   `flashraw::lens`; CLI `--lens-correction`, Python `lens_correction=`, JavaScript `lensCorrection`, C
   `lens_correction`): geometric distortion, lateral chromatic aberration and vignetting, with a strength

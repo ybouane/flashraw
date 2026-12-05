@@ -45,13 +45,15 @@ pub(crate) enum Method {
 pub(crate) struct Plan {
     col: [u8; 4],
     method: Method,
+    /// The balanced mosaic is clipped at this level (1: white; infinite: not at all).
+    pub(crate) clip: f32,
 }
 
 impl Plan {
     /// The plan for a frame whose sample `(0, 0)` is at sensor position `origin`, or `None` when
     /// the pattern is not a Bayer arrangement.
     pub(crate) fn new(method: Method, cfa: &CfaPattern, chan: &[u8; 8], origin: (usize, usize)) -> Option<Plan> {
-        crate::ahd::Plan::new(cfa, chan, origin).map(|p| Plan { col: p.colours(), method })
+        crate::ahd::Plan::new(cfa, chan, origin).map(|p| Plan { col: p.colours(), method, clip: 1.0 })
     }
 
     /// Develop rows `y0..y1` and columns `xa..xb` (frame coordinates) into `out`
@@ -126,7 +128,7 @@ impl Plan {
             fetch(y, &mut row);
             for j in 0..bw {
                 let x = xa + j - HALO;
-                m[i * bw + j] = (row[x] * wb[self.col[(y & 1) * 2 + (x & 1)] as usize]).min(1.0);
+                m[i * bw + j] = (row[x] * wb[self.col[(y & 1) * 2 + (x & 1)] as usize]).min(self.clip);
             }
         }
         // Column chunks keep the working planes in cache (a full-width band of several planes is

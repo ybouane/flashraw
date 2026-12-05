@@ -195,6 +195,8 @@ pub(crate) struct Plan {
     beta: f32,
     /// `shifts[q][tx]` = (phase of the tap's column, offset of its index in that phase's plane).
     shifts: Vec<[(usize, isize); K]>,
+    /// The balanced mosaic is clipped at this level (1: white; infinite: not at all).
+    pub(crate) clip: f32,
 }
 
 impl Plan {
@@ -224,7 +226,7 @@ impl Plan {
                                 })
                             })
                             .collect();
-                        return Some(Plan { t, cx, cy, beta: 0.0, shifts });
+                        return Some(Plan { t, cx, cy, beta: 0.0, shifts, clip: 1.0 });
                     }
                 }
             }
@@ -639,7 +641,7 @@ impl Plan {
                 let scale = wb[t.canon[cr * p + q] as usize];
                 let dst = &mut planes[(q * nrb + lr) * pw..(q * nrb + lr + 1) * pw];
                 for (d, &v) in dst.iter_mut().zip(row[off(q)..].iter().step_by(p)) {
-                    *d = (v * scale).min(1.0);
+                    *d = (v * scale).min(self.clip);
                 }
             }
         }

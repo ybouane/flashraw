@@ -124,6 +124,7 @@ mod options;
 // Host-side develop kernels, shared with the GPU crate's equivalence tests. Not part
 // of the stable API.
 mod fallback;
+mod highlights;
 #[doc(hidden)]
 pub mod process;
 mod source;
@@ -775,8 +776,7 @@ impl<'a> FlashRaw<'a> {
                     }
                 }
                 if opts.highlights == Highlights::Reconstruct {
-                    params.recon =
-                        process::fit_reconstruction(&img, &frame_info_for_post, origin, params.wb).unwrap_or_default();
+                    params.rebuild_highlights(&img, &frame_info_for_post, origin);
                 }
                 // A camera profile replaces the colour conversion: the develop pass delivers
                 // balanced camera RGB and the profile turns it into the output space.

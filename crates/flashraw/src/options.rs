@@ -290,14 +290,16 @@ pub enum Highlights {
     /// `Neutral`. Nothing changes below the white level. CPU only (the GPU backend decodes on
     /// the CPU for it).
     Blend,
-    /// Rebuilds clipped channels from the unclipped ones: a model fitted on the unclipped
-    /// blocks of the frame predicts a clipped channel (alone, or with one more clipped) from the
-    /// others, the pixel keeps its colour above white as in `Blend`, and only pixels clipped in
-    /// every channel fade to white. The model is global to the frame, so it works for highlights
-    /// whose colour resembles the rest of the scene (skies, white or grey objects, skin) and
-    /// not for a saturated coloured light source; frames it cannot fit (too few unclipped
-    /// blocks, four-colour sensors, files without a colour filter array) behave as `Blend`.
-    /// CPU only (the GPU backend decodes on the CPU for it).
+    /// Rebuilds clipped channels from the colour around them. Clipping is judged on the sensor
+    /// data, per channel, before white balance; a clipped channel is predicted from the
+    /// channels of the pixel that did not clip and the ratios between the channels nearby, only
+    /// as far as the pixel resembles its surroundings, and a pixel with no channel left turns
+    /// white. Rebuilt pixels keep their colour above white as in `Blend`, moving slightly
+    /// towards white the further above they are. It cannot recover a colour or a detail that
+    /// no unclipped sample records. Four-colour and camera-balanced data are not rebuilt: there
+    /// only pixels at or near saturation in every channel fade to white. CPU only (the GPU
+    /// backend decodes on the CPU for it); not the default. Method and measurements:
+    /// `docs/design/highlight-reconstruction.md`.
     Reconstruct,
 }
 

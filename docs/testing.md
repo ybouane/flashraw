@@ -60,6 +60,10 @@ T4i/SL1/T6/5D Mark II/1D Mark III, Nikon D70/E5700, Kodak Z980 and Ektra) when
 `FLASHRAW_ORIENTATION_SAMPLES` points at a local copy of them (they are not
 redistributable); each set is skipped when absent.
 
+`crates/flashraw/tests/highlights.rs` has two tests of highlight reconstruction on real photographs
+that are not in the corpus: `Huawei/1125_20160317_211136_148_payload_N000.dng` (HDR+ dataset) and
+`Apple/IMG_3847.DNG`, looked up under `FLASHRAW_REALWORLD` or else the corpus directory.
+
 `crates/flashraw/tests/x3f_color.rs` develops every corpus X3F to RGBA8 and checks that the
 white balance, colour matrix and lens shading come from the file, that the mean R/G and B/G
 follow the embedded preview's, that the exposure is within -2.6..+0.6 EV of it, and that

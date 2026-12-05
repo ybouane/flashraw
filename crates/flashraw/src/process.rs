@@ -13,6 +13,7 @@ use crate::bayer_alt;
 use crate::color::{ColorSpace, OutputCurve};
 use crate::edgeaware;
 pub use crate::gain_map::GainRows;
+use crate::highlights::ClipField;
 use crate::options::{Demosaic, Highlights};
 pub use crate::tone::ToneMap;
 use crate::tone::Toned;
@@ -371,6 +372,9 @@ pub struct DevelopParams {
     pub highlights: Highlights,
     /// The model of [`Highlights::Reconstruct`] (predicts nothing by default).
     pub recon: ReconModel,
+    /// Whether the Bayer and X-Trans demosaics clip the white balanced mosaic at white (the
+    /// default). Reconstruction needs the samples above it.
+    pub demosaic_clips: bool,
     /// Smoothing level of the edge-aware demosaic.
     pub noise: crate::NoiseReduction,
     /// Transfer curve of the display encoders (sRGB unless an output colour space or
@@ -410,6 +414,7 @@ impl DevelopParams {
             levels: None,
             highlights: Highlights::Clip,
             recon: ReconModel::default(),
+            demosaic_clips: true,
             noise: crate::NoiseReduction::Auto,
             curve: OutputCurve::Srgb,
             tone: None,
@@ -446,6 +451,16 @@ impl DevelopParams {
         self
     }
 
+    /// Prepare [`Highlights::Reconstruct`] for the frame `img` (whole, or a region at
+    /// `origin`) balanced with `wb`: find its clipped samples and the colours around them.
+    /// Sets [`DevelopParams::recon`] and stops the demosaic from clipping. Frames this does
+    /// not cover (four-colour and camera-balanced data) are left unchanged.
+    pub fn rebuild_highlights(&mut self, img: &RawImage, info: &FrameInfo, origin: (u32, u32)) {
+        let field = ClipField::new(img, info, origin, self.wb).filter(|_| self.cam4_to_rgb.is_none());
+        self.demosaic_clips = field.is_none();
+        self.recon = ReconModel(field.map(std::sync::Arc::new));
+    }
+
     /// The same develop up to camera RGB: no white balance, identity matrix, no levels.
     pub(crate) fn camera_rgb(&self) -> Self {
         DevelopParams {
@@ -454,6 +469,9 @@ impl DevelopParams {
             levels: None,
             // The highlight modes judge the finished pixel, not this intermediate.
             highlights: Highlights::Clip,
+            // Rebuilt channels exceed what a camera develop keeps: whoever finishes these
+            // values applies the model to them.
+            recon: ReconModel::default(),
             // A gain table map applies to output RGB, after the colour conversion.
             gain: None,
             ..self.clone()
@@ -461,56 +479,25 @@ impl DevelopParams {
     }
 }
 
-/// Normalised level (per channel, before white balance) from which a sample counts as clipped
-/// for [`Highlights::Reconstruct`].
-const CLIP_LEVEL: f32 = 0.98;
-
-/// The largest factor over its clipped value that a prediction may raise a channel by. Fitted on
-/// the frame's unclipped blocks, the prediction can overshoot badly where the colour of the
-/// clipped area is unlike the rest of the frame. In a simulation (26 crops of real frames, the
-/// brightest 4 % of the greens clipped, the clipped pixels rebuilt and compared with the unclipped
-/// development in the log domain), capping the prediction at 1.5 times the clipped value cut the
-/// worst case against plain clipping from +0.067 to +0.010 and the mean error from 0.0517 to 0.0484
-/// (plain clipping 0.0561). The simulation clips only a little above the unclipped values, so it
-/// favours a low cap; real saturation reaches higher, which is why the cap is not lower.
-const RECON_HEADROOM: f32 = 1.5;
-
-/// What [`Highlights::Reconstruct`] knows about a frame: predictions of a clipped channel from
-/// the others in white-balanced linear camera RGB, fitted on the frame's unclipped blocks
-/// (`fit_reconstruction`). The default predicts nothing.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct ReconModel {
-    /// `alone[k]`: channel `k` clipped alone is `a * first other + b * second other`.
-    alone: [Option<[f32; 2]>; 3],
-    /// `ratio[k][j]`: channel `k` clipped with one more is `ratio * channel j` (j unclipped).
-    ratio: [[Option<f32>; 3]; 3],
-}
+/// What [`Highlights::Reconstruct`] rebuilds the clipped channels of one frame from
+/// (see [`DevelopParams::rebuild_highlights`]). The default holds nothing: pixels near
+/// saturation in every channel then fade to white and nothing is predicted.
+#[derive(Debug, Clone, Default)]
+pub struct ReconModel(Option<std::sync::Arc<ClipField>>);
 
 impl ReconModel {
-    /// The balanced pixel `u` with its clipped channels (`clipped[k]`) replaced by their
-    /// predictions when those are larger.
+    /// Rebuild the clipped channels of the camera values `cam` (not white balanced) of the
+    /// frame pixel at `(x, y)`.
     #[inline]
-    fn apply(&self, u: &mut [f32; 3], clipped: [bool; 3]) {
-        match clipped.iter().filter(|&&c| c).count() {
-            1 => {
-                let k = clipped.iter().position(|&c| c).unwrap();
-                if let Some([a, b]) = self.alone[k] {
-                    let (i, j) = ((k + 1) % 3, (k + 2) % 3);
-                    u[k] = u[k].max((a * u[i] + b * u[j]).min(RECON_HEADROOM * u[k]));
-                }
-            }
-            2 => {
-                let j = clipped.iter().position(|&c| !c).unwrap();
-                for k in 0..3 {
-                    if clipped[k] {
-                        if let Some(r) = self.ratio[k][j] {
-                            u[k] = u[k].max((r * u[j]).min(RECON_HEADROOM * u[k]));
-                        }
-                    }
-                }
-            }
-            _ => {}
+    pub(crate) fn apply(&self, x: usize, y: usize, cam: &mut [f32; 3]) {
+        if let Some(f) = &self.0 {
+            f.apply(x, y, cam);
         }
+    }
+
+    /// Whether there is anything to rebuild from.
+    pub(crate) fn is_active(&self) -> bool {
+        self.0.is_some()
     }
 }
 
@@ -556,64 +543,9 @@ fn block_means(img: &RawImage, info: &FrameInfo, origin: (u32, u32), clip: f32) 
     Some(blocks)
 }
 
-/// Fit the [`ReconModel`] of a frame balanced with `wb`: least squares (no intercept) over the
-/// unclipped 6x6 blocks whose predicted channel is in the upper part of its range (above 40 %
-/// of its clipping level, where the prediction is needed), at least 300 blocks per model.
-pub(crate) fn fit_reconstruction(
-    img: &RawImage,
-    info: &FrameInfo,
-    origin: (u32, u32),
-    wb: [f32; 4],
-) -> Option<ReconModel> {
-    let blocks = block_means(img, info, origin, CLIP_LEVEL)?;
-    let bal: Vec<[f32; 3]> = blocks.iter().map(|b| [b[0] * wb[0], b[1] * wb[1], b[2] * wb[2]]).collect();
-    let mut model = ReconModel::default();
-    for k in 0..3 {
-        let (i, j) = ((k + 1) % 3, (k + 2) % 3);
-        let lo = 0.4 * wb[k] * CLIP_LEVEL;
-        // Two unknowns: normal equations of b_k = a b_i + b b_j.
-        let (mut sii, mut sij, mut sjj, mut sik, mut sjk, mut n) = (0f64, 0f64, 0f64, 0f64, 0f64, 0u32);
-        let (mut rj_num, mut rj_den) = ([0f64; 3], [0f64; 3]);
-        for b in &bal {
-            if b[k] < lo {
-                continue;
-            }
-            let (x, y, z) = (b[i] as f64, b[j] as f64, b[k] as f64);
-            sii += x * x;
-            sij += x * y;
-            sjj += y * y;
-            sik += x * z;
-            sjk += y * z;
-            n += 1;
-            for (c, o) in [(i, x), (j, y)] {
-                rj_num[c] += z * o;
-                rj_den[c] += o * o;
-            }
-        }
-        if n >= 300 {
-            // A small ridge keeps nearly collinear channels (neutral scenes) well conditioned.
-            let ridge = 1e-4 * (sii + sjj);
-            let (sii, sjj) = (sii + ridge, sjj + ridge);
-            let det = sii * sjj - sij * sij;
-            if det > 0.0 {
-                let a = (sik * sjj - sjk * sij) / det;
-                let b = (sjk * sii - sik * sij) / det;
-                if a.is_finite() && b.is_finite() && a >= 0.0 && b >= 0.0 {
-                    model.alone[k] = Some([a as f32, b as f32]);
-                }
-            }
-            for c in [i, j] {
-                if rj_den[c] > 0.0 {
-                    let r = (rj_num[c] / rj_den[c]) as f32;
-                    if r.is_finite() && r > 0.0 {
-                        model.ratio[k][c] = Some(r);
-                    }
-                }
-            }
-        }
-    }
-    Some(model)
-}
+/// How far a rebuilt pixel far above white moves towards white ([`Highlights::Reconstruct`]):
+/// by `RECON_ROLLOFF` of the share above white (an eighth of the way at twice white).
+const RECON_ROLLOFF: f32 = 0.25;
 
 /// Normalised level (per channel, before white balance) where [`Highlights::Neutral`] and [`Highlights::Blend`] start
 /// fading a pixel to white; it is fully white at 1, the sensor's saturation.
@@ -689,18 +621,23 @@ pub(crate) fn finish_pixel(
         // Scale the balanced pixel down together when a channel exceeds the white level, so the
         // ratios between the channels (the colour) survive; below it nothing changes. Clipped
         // channels are first replaced by the model's prediction (`Reconstruct`).
-        let mut u = balanced.map(|v| v.max(0.0));
-        if highlights == Highlights::Reconstruct {
-            recon.apply(&mut u, measured.map(|v| v >= CLIP_LEVEL));
-        }
-        let k = 1.0 / u[0].max(u[1]).max(u[2]).max(1.0);
+        let u = balanced.map(|v| v.max(0.0));
+        let top = u[0].max(u[1]).max(u[2]).max(1.0);
+        let k = 1.0 / top;
         (r, g, b) = (u[0] * k, u[1] * k, u[2] * k);
+        if highlights == Highlights::Reconstruct && recon.is_active() && top > 1.0 {
+            // Rebuilt highlights lie above white. Scaling alone would render them no brighter
+            // than their surroundings: the further above, the more they move towards white.
+            let t = RECON_ROLLOFF * (1.0 - k);
+            (r, g, b) = (r + (1.0 - r) * t, g + (1.0 - g) * t, b + (1.0 - b) * t);
+        }
     } else {
         r = balanced[0].clamp(0.0, 1.0);
         g = balanced[1].clamp(0.0, 1.0);
         b = balanced[2].clamp(0.0, 1.0);
     }
-    if highlights != Highlights::Clip {
+    // With a model, `reconstruct` has already decided what each clipped pixel becomes.
+    if highlights != Highlights::Clip && !(highlights == Highlights::Reconstruct && recon.is_active()) {
         // The brightest channel (as measured, before white balance) tells how close the pixel
         // is to clipping: fade the others up to the brightest balanced one.
         // `Reconstruct` fades only pixels that are near saturation in every channel.
@@ -907,6 +844,11 @@ impl RowCache {
 
 impl Kernel<'_> {
     /// Black-subtracted, white-normalised samples of frame row `y`.
+    /// Channel index of each `CfaColor`.
+    pub(crate) fn channel_of(&self) -> [u8; 8] {
+        self.chan
+    }
+
     pub(crate) fn normalize_row(&self, y: usize, out: &mut [f32]) {
         let img = self.img;
         let (w, cpp) = (img.width as usize, img.cpp as usize);
@@ -1330,7 +1272,7 @@ fn kernel_with<'a>(
         m: params.cam_to_rgb,
         levels: params.levels,
         highlights: params.highlights,
-        recon: params.recon,
+        recon: params.recon.clone(),
         crop,
         half: params.demosaic == Demosaic::HalfSize,
         edge: match (params.demosaic, info.cfa) {
@@ -1359,6 +1301,16 @@ fn kernel_with<'a>(
         },
         dm_wb: params.dm_wb,
     };
+    let clip = if params.demosaic_clips { 1.0 } else { f32::INFINITY };
+    if let Some(p) = &mut k.edge {
+        p.clip = clip;
+    }
+    if let Some(p) = &mut k.ahd {
+        p.clip = clip;
+    }
+    if let Some(p) = &mut k.alt {
+        p.clip = clip;
+    }
     if let Some(mut plan) = k.edge.take() {
         let (w, h, g) = (img.width as usize, img.height as usize, k.dm_wb[1]);
         let kr = &k;
@@ -1511,6 +1463,12 @@ pub fn develop(
     parallel: bool,
 ) -> Result<Developed> {
     let (crop, ow, oh) = output_dims(img, params)?;
+    if params.recon.is_active() {
+        let (width, height, _, pixels) =
+            develop_staged(img, info, origin, params, RgbEncoding::LinearF32, parallel, None, None)?;
+        let RawPixelData::F32(rgb) = pixels else { unreachable!("f32 develop") };
+        return Ok(Developed { width, height, rgb });
+    }
     let k = kernel(img, info, origin, params, crop);
     let mut out = vec![0f32; ow as usize * oh as usize * 3];
     let rl = ow as usize * 3;
@@ -1572,6 +1530,11 @@ pub fn develop_rgba8(
     parallel: bool,
 ) -> Result<(u32, u32, Vec<u8>)> {
     let (crop, w, h) = output_dims(img, params)?;
+    if params.recon.is_active() {
+        let (w, h, _, pixels) = develop_staged(img, info, origin, params, RgbEncoding::Rgba8, parallel, None, None)?;
+        let RawPixelData::U8(px) = pixels else { unreachable!("rgba8 develop") };
+        return Ok((w, h, px));
+    }
     let k = kernel(img, info, origin, params, crop);
     let (w, h, o) = (w as usize, h as usize, params.orientation);
     with_encoder8!(&params.curve, |enc| match params.tone.as_deref() {
@@ -1615,7 +1578,18 @@ pub(crate) fn develop_staged(
     let (crop, w, h) = output_dims(img, params)?;
     let (w, h) = (w as usize, h as usize);
     let o = if enc.oriented() { params.orientation } else { Orientation::Normal };
+    let step = if params.demosaic == Demosaic::HalfSize { 2 } else { 1 };
     let finish = |first: usize, band: &mut [[f32; 3]]| {
+        // Reconstruction first: it works in the sensor's units, before the camera-RGB opcodes
+        // (vignetting gains raise values above the levels clipping was judged at).
+        if params.recon.is_active() {
+            for (i, row) in band.chunks_mut(w).enumerate() {
+                let y = crop.y as usize + (first + i) * step;
+                for (x, p) in row.iter_mut().enumerate() {
+                    params.recon.apply(crop.x as usize + x * step, y, p);
+                }
+            }
+        }
         if let Some(f) = camera {
             f(first, band);
         }
@@ -1623,9 +1597,10 @@ pub(crate) fn develop_staged(
             *p = finish_rgb(*p, &params.wb, &params.cam_to_rgb, params.levels, params.highlights, &params.recon);
         }
     };
-    let (k, band): (Kernel, Option<&BandHook<'_>>) = match camera {
-        Some(_) => (kernel_with(img, info, origin, &params.camera_rgb(), crop, rows), Some(&finish)),
-        None => (kernel_with(img, info, origin, params, crop, rows), None),
+    let staged = camera.is_some() || params.recon.is_active();
+    let (k, band): (Kernel, Option<&BandHook<'_>>) = match staged {
+        true => (kernel_with(img, info, origin, &params.camera_rgb(), crop, rows), Some(&finish)),
+        false => (kernel_with(img, info, origin, params, crop, rows), None),
     };
     let ch = enc.channels();
     let gain = params.gain.as_deref();
@@ -2353,46 +2328,6 @@ mod tests {
     }
 
     #[test]
-    fn reconstruct_predicts_clipped_channels_from_a_fitted_model() {
-        // A frame whose unclipped blocks follow R = t, B = 0.8 t, G = 1.3 t (wb 1): the model
-        // recovers a green clipped at the sensor level from red and blue.
-        let (w, h) = (192u32, 192u32);
-        let mut img = RawImage::new_u16(w, h, 1, &Limits::default()).unwrap();
-        for y in 0..h as usize {
-            for x in 0..w as usize {
-                // Per 6x6 block a level t in (0.2, 0.75): green stays below the clipping level.
-                let t = 0.2 + 0.55 * (((x / 6) * 7 + (y / 6) * 3) % 32) as f32 / 31.0;
-                let v = match (y % 2, x % 2) {
-                    (0, 0) => t,
-                    (1, 1) => 0.8 * t,
-                    _ => 1.3 * t,
-                };
-                img.u16_mut()[y * w as usize + x] = (v * 4000.0) as u16;
-            }
-        }
-        let mut info = FrameInfo::new(w, h, 12);
-        info.cfa = Some(CfaPattern::RGGB);
-        info.black_level = BlackLevel::uniform(0.0);
-        info.white_level = WhiteLevel::uniform(4000);
-        let model = fit_reconstruction(&img, &info, (0, 0), [1.0; 4]).unwrap();
-        let [a, b] = model.alone[1].unwrap();
-        assert!((a + b * 0.8 - 1.3).abs() < 0.05, "{a} {b}");
-        let id = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-        let f = |px: [f32; 3], h: Highlights| finish_rgb(px, &[1.0; 4], &id, None, h, &model);
-        // Green clipped where t = 0.85 (red 0.85, blue 0.68; green really 1.105): the colour comes back.
-        let px = [0.85, 1.0, 0.68];
-        let rec = f(px, Highlights::Reconstruct);
-        assert!((rec[1] / rec[0] - 1.3).abs() < 0.05 && rec[1] == 1.0, "{rec:?}");
-        assert!(f(px, Highlights::Blend)[1] / f(px, Highlights::Blend)[0] < 1.25);
-        // Without a model the same pixel keeps its measured, clipped ratio.
-        assert_eq!(finish_rgb(px, &[1.0; 4], &id, None, Highlights::Reconstruct, &ReconModel::default())[1], 1.0);
-        // Pixels without a clipped channel are untouched, and all-clipped pixels are white.
-        let ok = [0.4, 0.5, 0.3];
-        assert_eq!(f(ok, Highlights::Reconstruct), f(ok, Highlights::Clip));
-        assert_eq!(f([1.0, 1.0, 1.0], Highlights::Reconstruct), [1.0, 1.0, 1.0]);
-    }
-
-    #[test]
     fn neutral_highlights_remove_the_cast_of_partly_clipped_pixels() {
         let wb = [2.0, 1.0, 1.5, 1.0];
         let id = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
@@ -2455,22 +2390,6 @@ mod tests {
         assert_eq!(DevelopParams::new(&info, Demosaic::Bilinear, Rect::full(8, 8)).wb, [1.0; 4]);
         info.white_balance = None;
         assert_eq!(DevelopParams::new(&info, Demosaic::Bilinear, Rect::full(8, 8)).wb, [1.0; 4]);
-    }
-
-    #[test]
-    fn reconstruct_prediction_is_capped_over_the_clipped_value() {
-        let mut m = ReconModel::default();
-        m.alone[0] = Some([10.0, 0.0]);
-        m.ratio[1][0] = Some(10.0);
-        let mut u = [1.0, 0.5, 0.5];
-        m.apply(&mut u, [true, false, false]);
-        assert_eq!(u[0], RECON_HEADROOM);
-        // Two channels clipped: both are raised from the unclipped one, each at most to the cap.
-        let mut u = [1.0, 1.0, 0.2];
-        m.ratio[0][2] = Some(1.2);
-        m.ratio[1][2] = Some(10.0);
-        m.apply(&mut u, [true, true, false]);
-        assert!((u[0] - 1.0f32.max(1.2 * 0.2)).abs() < 1e-6 && u[1] == RECON_HEADROOM);
     }
 
     #[test]

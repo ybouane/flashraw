@@ -370,8 +370,8 @@ enum flashraw_highlights
      */
     FLASHRAW_HIGHLIGHTS_BLEND = 2,
     /**
-     * Rebuild clipped channels from the unclipped ones with a model fitted on the frame. CPU
-     * only.
+     * Rebuild clipped channels from the colour around them; pixels with no channel left turn
+     * white. CPU only.
      */
     FLASHRAW_HIGHLIGHTS_RECONSTRUCT = 3,
     /**

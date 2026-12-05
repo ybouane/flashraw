@@ -31,6 +31,14 @@ pub(crate) fn develop(
     if lists.is_none() && plan.steps.iter().any(|s| matches!(s, PlanStep::Opcodes(_))) {
         plan.to_mut().steps.retain(|s| !matches!(s, PlanStep::Opcodes(_)));
     }
+    // DNG gains clip to white; reconstructed channels lie above it and must stay.
+    if params.recon.is_active() && plan.steps.iter().any(|s| matches!(s, PlanStep::Gain(_, true))) {
+        for s in &mut plan.to_mut().steps {
+            if let PlanStep::Gain(_, clip) = s {
+                *clip = false;
+            }
+        }
+    }
     let camera = DevelopParams { crop: window, ..params.camera_rgb() };
     let step = if params.demosaic == Demosaic::HalfSize { 2.0 } else { 1.0 };
     // The camera image the correction samples: the active area, possibly halved.
@@ -66,12 +74,13 @@ pub(crate) fn develop(
                 plan.options.crop == LensCrop::ExpandCanvas,
             );
             let mut notes = None;
+            let develop_params = params;
             // Camera RGB rows `a..z` of the image.
             let mut develop = |a: usize, z: usize, out: &mut [f32]| -> Result<()> {
                 let rows = step as usize;
                 let rect = Rect::new(window.x, window.y + (a * rows) as u32, window.width, ((z - a) * rows) as u32);
                 let params = DevelopParams { crop: rect, ..camera.clone() };
-                match before.as_mut() {
+                let developed = match before.as_mut() {
                     Some(lists) => {
                         let r = lists.develop(img, info, (0, 0), &params, RgbEncoding::LinearF32, parallel)?;
                         // The same notes for every band: keep the first.
@@ -88,7 +97,22 @@ pub(crate) fn develop(
                         Ok(())
                     }
                     None => process::develop_planar_rows(img, info, (0, 0), &params, parallel, out),
+                };
+                // Highlight reconstruction works on the camera values the correction samples.
+                if develop_params.recon.is_active() {
+                    let w = out.len() / 3 / (z - a);
+                    par::for_each_row_chunk(out, 3 * w, 16, parallel, |first, chunk| {
+                        for (i, row) in chunk.chunks_exact_mut(3 * w).enumerate() {
+                            let y = rect.y as usize + (first + i) * rows;
+                            for x in 0..w {
+                                let mut c = [row[x], row[w + x], row[2 * w + x]];
+                                develop_params.recon.apply(rect.x as usize + x * rows, y, &mut c);
+                                (row[x], row[w + x], row[2 * w + x]) = (c[0], c[1], c[2]);
+                            }
+                        }
+                    });
                 }
+                developed
             };
             let mut camera_rows = Window::new(width, height, step);
             let mut out = process::Banded::new(area.width, area.height, enc, params.orientation)?;
@@ -130,7 +154,20 @@ pub(crate) fn develop(
                 }
                 None => process::develop_encoded(img, info, (0, 0), &camera, RgbEncoding::LinearF32, parallel)?,
             };
-            let RawPixelData::F32(rgb) = pixels else { unreachable!("f32 develop") };
+            let RawPixelData::F32(mut rgb) = pixels else { unreachable!("f32 develop") };
+            if params.recon.is_active() {
+                let stride = step as usize;
+                par::for_each_row_chunk(&mut rgb, 3 * width, 16, parallel, |first, chunk| {
+                    for (i, row) in chunk.chunks_exact_mut(3 * width).enumerate() {
+                        let y = window.y as usize + (first + i) * stride;
+                        for (x, p) in row.chunks_exact_mut(3).enumerate() {
+                            let mut c = [p[0], p[1], p[2]];
+                            params.recon.apply(window.x as usize + x * stride, y, &mut c);
+                            p.copy_from_slice(&c);
+                        }
+                    }
+                });
+            }
             let prepared = engine::prepare(&plan, rgb, width, height, step, parallel, &mut report.notes);
             let mut out = vec![0f32; area.width * area.height * 3];
             report.invalid_pixels =

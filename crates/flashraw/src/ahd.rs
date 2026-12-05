@@ -41,6 +41,8 @@ const CHUNK: usize = 192;
 #[derive(Clone)]
 pub(crate) struct Plan {
     col: [u8; 4],
+    /// The balanced mosaic is clipped at this level (1: white; infinite: not at all).
+    pub(crate) clip: f32,
 }
 
 impl Plan {
@@ -57,7 +59,7 @@ impl Plan {
         let greens = (col[0] == 1 && col[3] == 1) || (col[1] == 1 && col[2] == 1);
         let others = |a: u8, b: u8| (a == 0 && b == 2) || (a == 2 && b == 0);
         let ok = greens && if col[0] == 1 { others(col[1], col[2]) } else { others(col[0], col[3]) };
-        ok.then_some(Plan { col })
+        ok.then_some(Plan { col, clip: 1.0 })
     }
 
     /// The colour (0 R, 1 G, 2 B) of each position of the 2x2 pattern, indexed by `(y & 1) * 2 + (x & 1)`.
@@ -146,7 +148,7 @@ impl Plan {
             for j in 0..bw {
                 let x = xa + j - HALO;
                 let c = self.col[(y & 1) * 2 + (x & 1)] as usize;
-                m[i * bw + j] = (row[x] * wb[c]).min(1.0);
+                m[i * bw + j] = (row[x] * wb[c]).min(self.clip);
             }
         }
         let mut work = Work::new(er, CHUNK + 2 * HALO);
