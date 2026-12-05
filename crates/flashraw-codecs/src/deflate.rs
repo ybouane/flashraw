@@ -35,9 +35,10 @@ pub fn inflate_zlib(data: &[u8], max_out: usize) -> Result<Vec<u8>> {
 
 /// Inflate the zlib stream `data` into `out` and return the number of bytes produced.
 ///
-/// The stream must end (final block and matching Adler-32) within `data` and its output must fit in `out`; bytes of
-/// `out` past the produced length are left as they were, and input after the end of the stream is ignored. On
-/// failure ([`Error::CorruptFile`]) the content of `out` is unspecified.
+/// The stream must end (final block and matching Adler-32) within `data` and its output must fit in `out`; input
+/// after the end of the stream is ignored. Bytes of `out` past the produced length are unspecified (the inflater
+/// copies in blocks, and on some architectures writes a little past the end), as is all of `out` on failure
+/// ([`Error::CorruptFile`]).
 pub fn inflate_zlib_into(data: &[u8], out: &mut [u8]) -> Result<usize> {
     match zlib_rs::decompress_slice(out, data, zlib_rs::InflateConfig::default()) {
         (produced, zlib_rs::ReturnCode::Ok) => Ok(produced.len()),
@@ -468,7 +469,7 @@ mod tests {
         assert_eq!(inflate_zlib(&z, 100).unwrap(), b"hello");
         let mut out = [0xEEu8; 8];
         assert_eq!(inflate_zlib_into(&z, &mut out).unwrap(), 5);
-        assert_eq!(&out, b"hello\xEE\xEE\xEE");
+        assert_eq!(&out[..5], b"hello");
     }
 
     #[test]
