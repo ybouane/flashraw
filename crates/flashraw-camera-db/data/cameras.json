@@ -18371,7 +18371,13 @@
       "make": "NIKON CORPORATION",
       "model": "NIKON D810A",
       "canonical_make": "Nikon",
-      "canonical_model": "D810A"
+      "canonical_model": "D810A",
+      "image_crops": [
+        {
+          "area": [7380, 4928],
+          "crop": [12, 8, 7360, 4912]
+        }
+      ]
     },
     {
       "make": "NIKON CORPORATION",
