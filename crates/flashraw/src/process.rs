@@ -1528,6 +1528,39 @@ pub fn develop(
     Ok(Developed { width: ow, height: oh, rgb: out })
 }
 
+/// [`develop`] without a gain map into a caller's buffer, each row as its red, then its
+/// green, then its blue samples.
+pub(crate) fn develop_planar_rows(
+    img: &RawImage,
+    info: &FrameInfo,
+    origin: (u32, u32),
+    params: &DevelopParams,
+    parallel: bool,
+    out: &mut [f32],
+) -> Result<()> {
+    let (crop, ow, oh) = output_dims(img, params)?;
+    let (ow, oh) = (ow as usize, oh as usize);
+    if out.len() != ow * oh * 3 {
+        return Err(Error::InvalidArgument("develop buffer of another size".into()));
+    }
+    let k = kernel(img, info, origin, params, crop);
+    let rl = ow * 3;
+    par::for_each_row_chunk(out, rl, k.strip_rows(), parallel, |first, chunk| {
+        let mut cache = RowCache::new(img.width as usize * img.cpp as usize);
+        let n = chunk.len() / rl;
+        k.strip_to(&mut cache, first, n, ow, &mut |i, x0, px| {
+            let (red, rest) = chunk[i * rl..(i + 1) * rl].split_at_mut(ow);
+            let (green, blue) = rest.split_at_mut(ow);
+            let n = px.len();
+            let channels = red[x0..x0 + n].iter_mut().zip(&mut green[x0..x0 + n]).zip(&mut blue[x0..x0 + n]);
+            for (((r, g), b), p) in channels.zip(px) {
+                (*r, *g, *b) = (p[0], p[1], p[2]);
+            }
+        });
+    });
+    Ok(())
+}
+
 /// Fused develop straight to oriented RGBA8 in the colour space of `params` (sRGB by default;
 /// no intermediate RGB image).
 /// Returns `(width, height, pixels)` after orientation.
@@ -2142,6 +2175,126 @@ pub(crate) fn encode_image(
             (w, h, ch, RawPixelData::F16(px))
         }
         RgbEncoding::LinearF32 => (d.width, d.height, ch, RawPixelData::F32(d.rgb)),
+    }
+}
+
+/// An output image filled band by band: what [`encode_image`] produces, for a producer that
+/// never holds the whole linear image.
+pub(crate) struct Banded {
+    enc: RgbEncoding,
+    orientation: Orientation,
+    /// Size before orientation.
+    width: usize,
+    height: usize,
+    data: RawPixelData,
+}
+
+impl Banded {
+    pub(crate) fn new(width: usize, height: usize, enc: RgbEncoding, orientation: Orientation) -> Result<Self> {
+        let orientation = if enc.oriented() { orientation } else { Orientation::Normal };
+        let n = width
+            .checked_mul(height)
+            .and_then(|n| n.checked_mul(enc.channels() as usize))
+            .ok_or_else(|| Error::LimitExceeded(format!("{width}x{height} output")))?;
+        let data = match enc {
+            RgbEncoding::Rgba8 => RawPixelData::U8(vec![0; n]),
+            RgbEncoding::Srgb16 | RgbEncoding::Linear16 => RawPixelData::U16(vec![0; n]),
+            RgbEncoding::LinearF16 => RawPixelData::F16(vec![0; n]),
+            RgbEncoding::LinearF32 => RawPixelData::F32(vec![0.0; n]),
+        };
+        Ok(Banded { enc, orientation, width, height, data })
+    }
+
+    /// Encode `band`, rows `first..` of the linear image (after colour conversion), into place;
+    /// the display encodings go through `tone` first, which changes the band.
+    pub(crate) fn put(
+        &mut self,
+        first: usize,
+        band: &mut Developed,
+        curve: &OutputCurve,
+        tone: Option<&crate::tone::ToneMap>,
+        parallel: bool,
+    ) {
+        if let Some(t) = tone.filter(|_| self.enc.oriented()) {
+            t.apply_image(band, parallel);
+        }
+        let at = Place { first, width: self.width, height: self.height, orientation: self.orientation, parallel };
+        let src = &band.rgb[..];
+        match (self.enc, &mut self.data) {
+            (RgbEncoding::Rgba8, RawPixelData::U8(out)) => with_encoder8!(curve, |enc| at.place(src, out, enc)),
+            (RgbEncoding::Srgb16, RawPixelData::U16(out)) => with_encoder16!(curve, |enc| at.place(src, out, enc)),
+            (RgbEncoding::Linear16, RawPixelData::U16(out)) => at.place(src, out, Sample(linear16)),
+            (RgbEncoding::LinearF16, RawPixelData::F16(out)) => at.place(src, out, Sample(f32_to_f16)),
+            (RgbEncoding::LinearF32, RawPixelData::F32(out)) => at.place(src, out, Sample(|v: f32| v)),
+            _ => unreachable!("the buffer was made for the encoding"),
+        }
+    }
+
+    /// `(width, height, channels, pixels)` after orientation.
+    pub(crate) fn finish(self) -> (u32, u32, u32, RawPixelData) {
+        let (w, h) = (self.width as u32, self.height as u32);
+        let (w, h) = if self.orientation.swaps_dimensions() { (h, w) } else { (w, h) };
+        (w, h, self.enc.channels(), self.data)
+    }
+}
+
+/// Where the rows of a band go in the oriented output.
+struct Place {
+    first: usize,
+    width: usize,
+    height: usize,
+    orientation: Orientation,
+    parallel: bool,
+}
+
+impl Place {
+    fn place<T: Copy + Send, const N: usize>(&self, src: &[f32], out: &mut [T], enc: impl Encode<T, N>) {
+        use Orientation as O;
+        let (w, h, first, o) = (self.width, self.height, self.first, self.orientation);
+        let rows = src.len() / (w * 3);
+        let pixel = |x: usize, y: usize| -> [f32; 3] {
+            let p = &src[(y * w + x) * 3..][..3];
+            [p[0], p[1], p[2]]
+        };
+        // The band's rows read downwards in the output (rows) or leftwards (columns).
+        let reversed = matches!(o, O::FlipV | O::Rotate180 | O::Rotate90 | O::Transverse);
+        if o.swaps_dimensions() {
+            // The band is a range of columns of the output; each output row is a source column.
+            let from = if reversed { h - first - rows } else { first };
+            par::for_each_row_chunk(out, h * N, 64, self.parallel, |top, chunk| {
+                for (i, line) in chunk.chunks_exact_mut(h * N).enumerate() {
+                    let oy = top + i;
+                    let sx = if matches!(o, O::Transverse | O::Rotate270) { w - 1 - oy } else { oy };
+                    for (k, px) in line[from * N..(from + rows) * N].chunks_exact_mut(N).enumerate() {
+                        let sy = if reversed { rows - 1 - k } else { k };
+                        px.copy_from_slice(&enc.px(pixel(sx, sy)));
+                    }
+                }
+            });
+        } else {
+            let from = if reversed { h - first - rows } else { first };
+            let mirrored = matches!(o, O::FlipH | O::Rotate180);
+            par::for_each_row_chunk(
+                &mut out[from * w * N..(from + rows) * w * N],
+                w * N,
+                16,
+                self.parallel,
+                |top, chunk| {
+                    // The encoders take whole pixels.
+                    let mut row = vec![[0f32; 3]; w];
+                    for (i, line) in chunk.chunks_exact_mut(w * N).enumerate() {
+                        let sy = if reversed { rows - 1 - (top + i) } else { top + i };
+                        for (d, p) in row.iter_mut().zip(src[sy * w * 3..(sy + 1) * w * 3].chunks_exact(3)) {
+                            *d = [p[0], p[1], p[2]];
+                        }
+                        if mirrored {
+                            row.reverse();
+                        }
+                        enc.run(&row, line);
+                    }
+                },
+            );
+        }
     }
 }
 

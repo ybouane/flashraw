@@ -173,25 +173,41 @@ the calibration as recorded and adds no zoom of its own.
 
 ## Resampling and performance
 
-Source positions are computed on a grid every 16 pixels and interpolated (within a hundredth of
-a pixel of the model for real lenses), then sampled bilinearly, with Catmull-Rom (default) or
-with Lanczos-3. Where the mapping shrinks by more than a quarter, four positions are averaged.
-The correction runs on the CPU, in parallel; there is no GPU or hand-written SIMD kernel yet.
+Source positions are computed on a grid and interpolated: every 16 output pixels, or every 8 or 4
+where a curve is strong enough that interpolating would be more than 0.02 pixels off. Gains are
+tables over the squared radius, sized the same way (relative error below 2·10⁻⁵). Samples are
+taken bilinearly, with Catmull-Rom (default) or with Lanczos-3. Where the mapping shrinks by more
+than a quarter, four positions are averaged.
 
-It costs several times a plain develop. Measured on a Ryzen 7 9700X, `rgba8`, default options
-(distortion and aberration, bicubic):
+**Streaming.** A correction that is one warp with gains around it (every maker's, and DNG warps
+with vignetting) runs in bands of output rows: each band demosaics only the camera rows it
+samples (rows it shares with the previous band are kept), resamples them from planar rows, and
+encodes straight into the output. No full-resolution camera or linear image exists, so peak
+memory is that of the plain develop. Distortion and aberration are one resampling; without
+aberration the three channels share positions and weights. DNGs with pixel opcodes between the
+lens operations, or with a list 2 that needs the whole frame, use the whole-image form. The two
+give the same pixels to floating-point rounding (tested).
+
+The filters are written as fixed-size lanes that the compiler turns into SSE2, NEON or
+WebAssembly SIMD, and the row loop is also compiled for AVX2 on x86-64 (about 10 % faster). The
+correction runs on the CPU; there is no GPU kernel.
+
+It still costs several times a plain develop, nearly all of it in the per-pixel resampling.
+Measured on a Ryzen 7 9700X (8 cores, 16 threads), `rgba8`, default options (distortion and
+aberration, bicubic), median of 5:
 
 | file | threads | plain | corrected | peak memory, plain / corrected |
 |---|---|---|---|---|
-| 33 MP Sony ARW | 16 | 87 ms | 329 ms | 475 / 918 MB |
-| 33 MP Sony ARW | 1 | 0.50 s | 2.15 s | |
-| 47 MP Panasonic RW2 | 16 | 125 ms | 458 ms | 676 / 1311 MB |
-| 47 MP Panasonic RW2 | 1 | 0.70 s | 3.00 s | |
+| 33 MP Sony ARW | 16 | 91 ms | 290 ms | 498 / 499 MB |
+| 33 MP Sony ARW | 1 | 0.51 s | 1.6 s | 438 / 438 MB |
+| 47 MP Panasonic RW2 | 16 | 124 ms | 420 ms | 710 / 710 MB |
+| 47 MP Panasonic RW2 | 1 | 0.72 s | 2.2 s | 642 / 643 MB |
 
-The extra memory is the demosaiced camera image the geometry samples from.
+(The first implementation held two full-resolution float images: 350 ms and 963 MB on the
+33 MP file, 2.2 s on one thread.)
 
-`FlashRaw::lens_sampling_grid` returns the same grid for use in a shader, and
-`flashraw::lens::correct_image` applies it to a linear image you developed yourself.
+`FlashRaw::lens_sampling_grid` returns the grid for use in a shader, and
+`flashraw::lens::correct_image` applies the correction to a linear image you developed yourself.
 
 ## Limitations
 

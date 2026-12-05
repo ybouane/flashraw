@@ -1,11 +1,13 @@
-//! The develop of an RGB output with lens correction: camera values of the whole active
-//! area, the correction, then white balance, colour conversion, levels and encoding.
+//! The develop of an RGB output with lens correction: camera values, the correction, then
+//! white balance, colour conversion, levels and encoding. A single warp (with gains around it)
+//! streams ([`super::stream`]); anything else works on the whole camera image.
 
-use super::engine::{self, Area};
-use super::{LensReport, Plan, PlanStep};
+use super::engine::{self, Area, SamplingGrid};
+use super::stream::{self, Stream, Window};
+use super::{LensCrop, LensReport, Plan, PlanStep};
 use crate::process::{self, DevelopParams, Developed, RgbEncoding};
 use crate::{Demosaic, RawPixelData, opcodes};
-use flashraw_core::{FrameInfo, RawImage, Rect, Result};
+use flashraw_core::{FrameInfo, RawImage, Rect, Result, par};
 
 /// `img` is the whole sensor buffer and `params.crop` the output area without correction.
 /// Returns `(width, height, channels, pixels, report)`.
@@ -30,21 +32,9 @@ pub(crate) fn develop(
         plan.to_mut().steps.retain(|s| !matches!(s, PlanStep::Opcodes(_)));
     }
     let camera = DevelopParams { crop: window, ..params.camera_rgb() };
-    let (width, height, _, pixels) = match lists {
-        Some(lists) => {
-            let mut before = lists.without_list3();
-            let r = before.develop(img, info, (0, 0), &camera, RgbEncoding::LinearF32, parallel)?;
-            lists.notes.extend(before.into_notes());
-            if plan.found.source == Some(super::LensSource::DngOpcodes) {
-                lists.notes.push("OpcodeList3: run by the lens correction".to_string());
-            }
-            r
-        }
-        None => process::develop_encoded(img, info, (0, 0), &camera, RgbEncoding::LinearF32, parallel)?,
-    };
-    let RawPixelData::F32(rgb) = pixels else { unreachable!("f32 develop") };
-    let (width, height) = (width as usize, height as usize);
     let step = if params.demosaic == Demosaic::HalfSize { 2.0 } else { 1.0 };
+    // The camera image the correction samples: the active area, possibly halved.
+    let (width, height) = (window.width as usize / step as usize, window.height as usize / step as usize);
     let size = [f64::from(info.active_area.width), f64::from(info.active_area.height)];
     // The requested area in active-area coordinates.
     let crop: Rect = params.crop.intersect(&window).unwrap_or(window);
@@ -71,7 +61,6 @@ pub(crate) fn develop(
         height: ((area[3] / step) as usize).max(1),
         step,
     };
-    let prepared = engine::prepare(&plan, rgb, width, height, step, parallel, &mut report.notes);
     let finish = |corrected: [f32; 3], measured: [f32; 3]| {
         process::finish_pixel(
             [corrected[0] * params.wb[0], corrected[1] * params.wb[1], corrected[2] * params.wb[2]],
@@ -82,15 +71,108 @@ pub(crate) fn develop(
             &params.recon,
         )
     };
-    let mut out = vec![0f32; area.width * area.height * 3];
-    report.invalid_pixels =
-        engine::finish_pass(&plan, &prepared, (width, height, step), area, &mut out, parallel, &finish);
-    drop(prepared);
-    let mut out = Developed { width: area.width as u32, height: area.height as u32, rgb: out };
-    if let Some(g) = params.gain.as_deref() {
-        g.apply_image(&mut out, parallel);
-    }
-    let (w, h, c, data) =
-        process::encode_image(out, enc, &params.curve, params.tone.as_deref(), params.orientation, parallel);
+    // The develop lists before the demosaic (1 and 2) can run on any part of the frame when
+    // their list 2 works row by row; others need the whole frame.
+    let mut before = lists.as_ref().map(|l| l.without_list3());
+    let streamable = before.as_ref().is_none_or(|b| b.streams_list2());
+    let one_pass = engine::one_pass(&plan).filter(|_| streamable);
+    let (w, h, c, data) = match one_pass {
+        Some(pass) => {
+            let grid = pass.warp.map(|warp| {
+                let cell = engine::cell_for(warp, area, plan.distortion, plan.aberration);
+                SamplingGrid::new(Some(warp), area, plan.distortion, plan.aberration, cell, parallel)
+            });
+            let stream = Stream::new(
+                grid.as_ref(),
+                area,
+                &pass.source_gains,
+                &pass.destination_gains,
+                plan.options.resampling,
+                plan.options.crop == LensCrop::ExpandCanvas,
+            );
+            let mut notes = None;
+            // Camera RGB rows `a..z` of the image.
+            let mut develop = |a: usize, z: usize, out: &mut [f32]| -> Result<()> {
+                let rows = step as usize;
+                let rect = Rect::new(window.x, window.y + (a * rows) as u32, window.width, ((z - a) * rows) as u32);
+                let params = DevelopParams { crop: rect, ..camera.clone() };
+                match before.as_mut() {
+                    Some(lists) => {
+                        let r = lists.develop(img, info, (0, 0), &params, RgbEncoding::LinearF32, parallel)?;
+                        // The same notes for every band: keep the first.
+                        let said = std::mem::take(&mut lists.notes);
+                        notes.get_or_insert(said);
+                        let RawPixelData::F32(rgb) = r.3 else { unreachable!("f32 develop") };
+                        // As rows of planes.
+                        let w = rgb.len() / 3 / (z - a);
+                        for (row, px) in out.chunks_exact_mut(3 * w).zip(rgb.chunks_exact(3 * w)) {
+                            for x in 0..w {
+                                (row[x], row[w + x], row[2 * w + x]) = (px[3 * x], px[3 * x + 1], px[3 * x + 2]);
+                            }
+                        }
+                        Ok(())
+                    }
+                    None => process::develop_planar_rows(img, info, (0, 0), &params, parallel, out),
+                }
+            };
+            let mut camera_rows = Window::new(width, height, step);
+            let mut out = process::Banded::new(area.width, area.height, enc, params.orientation)?;
+            let mut band = Developed { width: area.width as u32, height: 0, rgb: Vec::new() };
+            let rows = stream::band_rows();
+            for j0 in (0..area.height).step_by(rows) {
+                let j1 = (j0 + rows).min(area.height);
+                let (lo, hi) = stream.source_rows(&camera_rows, j0, j1);
+                camera_rows.cover(lo, hi, &mut develop)?;
+                band.height = (j1 - j0) as u32;
+                band.rgb.resize((j1 - j0) * area.width * 3, 0.0);
+                report.invalid_pixels += stream.render(&camera_rows, j0, &mut band.rgb, parallel, &finish);
+                if let Some(g) = params.gain.as_deref() {
+                    par::for_each_row_chunk(&mut band.rgb, area.width * 3, 8, parallel, |first, chunk| {
+                        for (i, line) in chunk.chunks_exact_mut(area.width * 3).enumerate() {
+                            g.apply(j0 + first + i, 0, line);
+                        }
+                    });
+                }
+                out.put(j0, &mut band, &params.curve, params.tone.as_deref(), parallel);
+                // A cancelled decode stops here rather than after the last band.
+                flashraw_core::cancel::check()?;
+            }
+            if let (Some(lists), Some(said)) = (lists, notes) {
+                lists.notes.extend(said);
+                note_list3(&plan, lists);
+            }
+            out.finish()
+        }
+        None => {
+            // Several passes (or pixel opcodes) over the whole camera image.
+            let (_, _, _, pixels) = match lists {
+                Some(lists) => {
+                    let mut before = lists.without_list3();
+                    let r = before.develop(img, info, (0, 0), &camera, RgbEncoding::LinearF32, parallel)?;
+                    lists.notes.extend(before.into_notes());
+                    note_list3(&plan, lists);
+                    r
+                }
+                None => process::develop_encoded(img, info, (0, 0), &camera, RgbEncoding::LinearF32, parallel)?,
+            };
+            let RawPixelData::F32(rgb) = pixels else { unreachable!("f32 develop") };
+            let prepared = engine::prepare(&plan, rgb, width, height, step, parallel, &mut report.notes);
+            let mut out = vec![0f32; area.width * area.height * 3];
+            report.invalid_pixels =
+                engine::finish_pass(&plan, &prepared, (width, height, step), area, &mut out, parallel, &finish);
+            drop(prepared);
+            let mut out = Developed { width: area.width as u32, height: area.height as u32, rgb: out };
+            if let Some(g) = params.gain.as_deref() {
+                g.apply_image(&mut out, parallel);
+            }
+            process::encode_image(out, enc, &params.curve, params.tone.as_deref(), params.orientation, parallel)
+        }
+    };
     Ok((w, h, c, data, report))
+}
+
+fn note_list3(plan: &Plan, lists: &mut opcodes::Lists) {
+    if plan.found.source == Some(super::LensSource::DngOpcodes) {
+        lists.notes.push("OpcodeList3: run by the lens correction".to_string());
+    }
 }

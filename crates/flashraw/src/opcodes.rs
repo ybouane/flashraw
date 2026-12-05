@@ -47,6 +47,12 @@ impl Lists {
         Lists { ops: [self.ops[0].clone(), self.ops[1].clone(), Vec::new()], notes: Vec::new() }
     }
 
+    /// Whether list 2 works row by row, so that the develop can run on any part of the frame
+    /// without a normalised copy of all of it.
+    pub(crate) fn streams_list2(&self) -> bool {
+        self.ops[1].iter().all(|o| o.is_row_local())
+    }
+
     /// Whether list `i` (0-based) holds an opcode that would change pixels.
     pub fn has_pixel_ops(&self, i: usize) -> bool {
         self.ops[i].iter().any(|o| o.is_pixel_opcode())

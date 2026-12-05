@@ -8,11 +8,41 @@ use flashraw_codecs::dng_opcodes::{self, PlaneImage};
 use flashraw_core::par;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Output pixels between two nodes of the position grid: the correction is smooth, so that
-/// linear interpolation between nodes stays within a hundredth of a pixel of the model.
-const CELL: usize = 16;
+/// Output pixels between two nodes of the position grid. The correction is smooth: for real
+/// lenses linear interpolation between nodes this far apart stays within a hundredth of a
+/// pixel of the model; [`cell_for`] takes a finer grid where it would not.
+pub(super) const CELL: usize = 16;
+/// The interpolation error a grid may have, in source pixels.
+const GRID_ERROR: f64 = 0.02;
+
+/// The grid spacing for a mapping: [`CELL`], halved (down to 4) while the interpolated
+/// position at the middle of a cell, where it is worst, is more than [`GRID_ERROR`] off.
+pub(super) fn cell_for(warp: &Warp, area: Area, distortion: f64, aberration: f64) -> usize {
+    let source = |c: usize, i: f64, j: f64| warp.source_with(c, area.position(i, j), distortion, aberration);
+    let worst = |cell: usize| {
+        let c = cell as f64;
+        // Cells on a 17 x 17 lattice over the image, edges and centre included.
+        let at = |k: usize, len: usize| ((len.saturating_sub(cell) * k / 16) as f64 / c).floor() * c;
+        let mut worst = 0.0f64;
+        for ky in 0..=16 {
+            for kx in 0..=16 {
+                let (x, y) = (at(kx, area.width), at(ky, area.height));
+                for ch in 0..3 {
+                    let corners =
+                        [source(ch, x, y), source(ch, x + c, y), source(ch, x, y + c), source(ch, x + c, y + c)];
+                    let middle = source(ch, x + c / 2.0, y + c / 2.0);
+                    let error: [f64; 2] =
+                        std::array::from_fn(|k| corners.iter().map(|p| p[k]).sum::<f64>() / 4.0 - middle[k]);
+                    worst = worst.max(error[0].hypot(error[1]));
+                }
+            }
+        }
+        worst
+    };
+    [CELL, CELL / 2].into_iter().find(|&cell| worst(cell) <= GRID_ERROR).unwrap_or(CELL / 4)
+}
 /// A source step per output pixel above this is resampled from four positions.
-const MINIFICATION: f32 = 1.25;
+pub(super) const MINIFICATION: f32 = 1.25;
 
 /// A linear image of three interleaved channels covering the active area, at full
 /// resolution or reduced by an integer factor.
@@ -49,7 +79,7 @@ pub(crate) struct Area {
 
 impl Area {
     #[inline]
-    fn position(&self, i: f64, j: f64) -> [f64; 2] {
+    pub(super) fn position(&self, i: f64, j: f64) -> [f64; 2] {
         let half = (self.step - 1.0) * 0.5;
         [self.x + i * self.step + half, self.y + j * self.step + half]
     }
@@ -130,7 +160,7 @@ impl SamplingGrid {
     }
 
     /// Output pixels per source pixel is below `1 / MINIFICATION` around `(x, y)`.
-    fn minifies(&self, x: f32, y: f32, step: f32) -> bool {
+    pub(super) fn minifies(&self, x: f32, y: f32, step: f32) -> bool {
         let p = self.source(1, x, y);
         let right = self.source(1, x + 1.0, y);
         let down = self.source(1, x, y + 1.0);
@@ -142,7 +172,7 @@ impl SamplingGrid {
 /// Filter weights for a sample at fraction `f` past the base sample, and the offset of the
 /// first weight from the base.
 #[inline(always)]
-fn weights(kind: Resampling, f: f32, out: &mut [f32; 6]) -> (isize, usize) {
+pub(super) fn weights(kind: Resampling, f: f32, out: &mut [f32; 6]) -> (isize, usize) {
     match kind {
         Resampling::Bilinear => {
             out[0] = 1.0 - f;
@@ -240,43 +270,55 @@ pub(crate) struct Gain<'a> {
 
 /// A [`Gain`] tabulated over the squared radius, so that applying it per sample costs a
 /// lookup instead of the evaluation of a curve.
-struct GainTable {
+pub(super) struct GainTable {
     center: [f32; 2],
     aspect: f32,
     /// Table index per squared pixel distance.
     scale: f32,
     values: Vec<f32>,
+    /// The largest table position read.
+    last: f32,
     clamp: bool,
 }
 
-const GAIN_STEPS: usize = 4096;
+/// Table sizes tried for a gain, the smallest whose interpolation is accurate enough.
+const GAIN_STEPS: [usize; 3] = [1024, 4096, 16384];
+/// The interpolation error a gain table may have, relative to the gain.
+const GAIN_ERROR: f64 = 2e-5;
 /// The table reaches this normalised radius; positions beyond it keep its last gain.
 const GAIN_REACH: f64 = 1.5;
 
 impl GainTable {
-    fn new(gain: &Gain<'_>) -> Self {
+    pub(super) fn new(gain: &Gain<'_>) -> Self {
         let model = gain.model;
         let reach2 = GAIN_REACH * GAIN_REACH;
-        let values = (0..=GAIN_STEPS)
-            .map(|i| {
-                let r = (reach2 * i as f64 / GAIN_STEPS as f64).sqrt();
-                1.0 + (model.at_radius(r) as f32 - 1.0) * gain.strength
+        // The gain at table position `u` (entries) of a table of `steps` intervals.
+        let at = |u: f64, steps: usize| {
+            let r = (reach2 * u / steps as f64).sqrt();
+            1.0 + (model.at_radius(r) - 1.0) * f64::from(gain.strength)
+        };
+        let accurate = |&steps: &usize| {
+            (0..steps).step_by(steps / 512).all(|i| {
+                let (a, b, middle) = (at(i as f64, steps), at(i as f64 + 1.0, steps), at(i as f64 + 0.5, steps));
+                ((a + b) / 2.0 - middle).abs() <= GAIN_ERROR * middle.abs()
             })
-            .collect();
+        };
+        let steps = GAIN_STEPS.into_iter().find(accurate).unwrap_or(GAIN_STEPS[GAIN_STEPS.len() - 1]);
         GainTable {
             center: model.center.map(|v| v as f32),
             aspect: model.pixel_aspect as f32,
-            scale: (GAIN_STEPS as f64 / (reach2 * model.radius * model.radius)) as f32,
-            values,
+            scale: (steps as f64 / (reach2 * model.radius * model.radius)) as f32,
+            values: (0..=steps).map(|i| at(i as f64, steps) as f32).collect(),
+            last: steps as f32 - 0.001,
             clamp: gain.clamp,
         }
     }
 
     #[inline(always)]
-    fn apply(&self, v: f32, at: [f32; 2]) -> f32 {
+    pub(super) fn apply(&self, v: f32, at: [f32; 2]) -> f32 {
         let dx = at[0] - self.center[0];
         let dy = (at[1] - self.center[1]) * self.aspect;
-        let u = ((dx * dx + dy * dy) * self.scale).min(GAIN_STEPS as f32 - 0.001);
+        let u = ((dx * dx + dy * dy) * self.scale).min(self.last);
         let i = u as usize;
         let (a, b) = (self.values[i], self.values[i + 1]);
         let v = v * (a + (b - a) * (u - i as f32));
@@ -496,6 +538,36 @@ pub(crate) fn output_area(
     }
 }
 
+/// A plan that is a single pass over the camera image: at most one warp, gains before it
+/// (applied at the source positions) and after it (at the destination positions), and no pixel
+/// opcodes, which need whole images. Such plans are streamed ([`super::stream`]).
+pub(crate) struct OnePass<'a> {
+    pub warp: Option<&'a Warp>,
+    pub source_gains: Vec<Gain<'a>>,
+    pub destination_gains: Vec<Gain<'a>>,
+}
+
+pub(crate) fn one_pass(plan: &Plan) -> Option<OnePass<'_>> {
+    let mut warps = plan.steps.iter().enumerate().filter_map(|(i, s)| match s {
+        PlanStep::Warp(w) => Some((i, w)),
+        _ => None,
+    });
+    let warp = warps.next();
+    if warps.next().is_some() || plan.steps.iter().any(|s| matches!(s, PlanStep::Opcodes(_))) {
+        return None;
+    }
+    let at = warp.map_or(plan.steps.len(), |w| w.0);
+    let mut source_gains = Vec::new();
+    let mut destination_gains = Vec::new();
+    for (i, step) in plan.steps.iter().enumerate() {
+        if let PlanStep::Gain(model, clamp) = step {
+            let g = Gain { model, strength: plan.vignetting as f32, clamp: *clamp };
+            if i < at { source_gains.push(g) } else { destination_gains.push(g) }
+        }
+    }
+    Some(OnePass { warp: warp.map(|w| w.1), source_gains, destination_gains })
+}
+
 /// The camera-space image after the steps before the final pass, and what that pass does.
 pub(crate) struct Prepared<'a> {
     pub rgb: Vec<f32>,
@@ -569,7 +641,14 @@ pub(crate) fn prepare<'a>(
                 rgb = out;
             }
             PlanStep::Warp(w) => {
-                let grid = SamplingGrid::new(Some(w), canvas, plan.distortion, plan.aberration, CELL, parallel);
+                let grid = SamplingGrid::new(
+                    Some(w),
+                    canvas,
+                    plan.distortion,
+                    plan.aberration,
+                    cell_for(w, canvas, plan.distortion, plan.aberration),
+                    parallel,
+                );
                 let pass = Pass {
                     grid: Some(&grid),
                     area: canvas,
@@ -611,8 +690,10 @@ pub(crate) fn finish_pass(
     finish: &(impl Fn([f32; 3], [f32; 3]) -> [f32; 3] + Sync),
 ) -> u64 {
     // Without geometry the grid is the identity, which is only needed for shifted areas.
-    let grid =
-        prepared.final_warp.map(|w| SamplingGrid::new(Some(w), area, plan.distortion, plan.aberration, CELL, parallel));
+    let grid = prepared.final_warp.map(|w| {
+        let cell = cell_for(w, area, plan.distortion, plan.aberration);
+        SamplingGrid::new(Some(w), area, plan.distortion, plan.aberration, cell, parallel)
+    });
     let pass = Pass {
         grid: grid.as_ref(),
         area,
@@ -763,6 +844,32 @@ mod tests {
             }
         }
         assert!(worst < 0.05, "{worst}");
+    }
+
+    #[test]
+    fn the_grid_is_finer_where_the_mapping_curves_more() {
+        // A mild lens on a large image keeps the usual spacing; an extreme curve on a small
+        // image does not.
+        let mut mild = warp(vec![1.0, 0.0, -0.05]);
+        (mild.center, mild.radius) = ([2559.5, 1919.5], 3200.0);
+        assert_eq!(cell_for(&mild, area(5120, 3840), 1.0, 1.0), CELL);
+        let mut strong = warp(vec![1.0, 0.0, -0.6, 0.0, 0.4]);
+        (strong.center, strong.radius) = ([255.5, 191.5], 320.0);
+        let cell = cell_for(&strong, area(512, 384), 1.0, 1.0);
+        assert!(cell < CELL, "{cell}");
+        let grid = SamplingGrid::new(Some(&strong), area(512, 384), 1.0, 1.0, cell, false);
+        let fixed = SamplingGrid::new(Some(&strong), area(512, 384), 1.0, 1.0, CELL, false);
+        let error = |g: &SamplingGrid| {
+            let mut worst = 0.0f64;
+            for y in (0..384).step_by(3) {
+                for x in (0..512).step_by(3) {
+                    let (s, m) = (g.source(1, x as f32, y as f32), strong.source(1, [x as f64, y as f64]));
+                    worst = worst.max((f64::from(s[0]) - m[0]).hypot(f64::from(s[1]) - m[1]));
+                }
+            }
+            worst
+        };
+        assert!(error(&grid) < 0.05 && error(&grid) < error(&fixed), "{} {}", error(&grid), error(&fixed));
     }
 
     #[test]

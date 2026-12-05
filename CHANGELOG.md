@@ -42,6 +42,8 @@ Also:
   - Checked against the cameras' JPEGs and Adobe's DNG conversions; see
     [lens correction](docs/design/lens-correction.md) for the formulas, the coverage and the limits.
   - CPU only for now (`Backend::Auto` and the GPU backend decode on the CPU for it).
+  - It streams: only the camera rows each band of output samples are demosaiced, so peak memory is that
+    of a plain develop (33 MP: 499 MB; 290 ms against 91 ms uncorrected on a Ryzen 7 9700X).
 - **GPU safety.** Software adapters (llvmpipe, SwiftShader, WARP, browser fallback adapters) are refused
   by a forced GPU (`Backend::Gpu`, GPU-resident outputs) unless `allow_software_gpu` is set; `Backend::Auto`
   never picks one. A lost or hung device is a new error, `GpuDeviceLost` (C

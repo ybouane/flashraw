@@ -262,3 +262,115 @@ fn grid_and_external_images() {
     assert!(worst < 2e-4, "{worst}");
     assert!(flashraw::lens::correct_image(&raw, pixels(&flat), W - 1, H, &bilinear()).is_err());
 }
+
+/// The same pixels to rounding: one code, in a very few samples, or 2e-6.
+fn assert_close(a: &RawFrame, b: &RawFrame, what: &str) {
+    let far = match (a.as_u8(), a.as_u16(), a.as_f32()) {
+        (Some(x), ..) => {
+            let y = b.as_u8().unwrap();
+            x.iter().zip(y).any(|(a, b)| a.abs_diff(*b) > 1)
+                || x.iter().zip(y).filter(|(a, b)| a != b).count() * 1000 > x.len()
+        }
+        (_, Some(x), _) => {
+            let y = b.as_u16().unwrap();
+            x.iter().zip(y).any(|(a, b)| a.abs_diff(*b) > 1)
+                || x.iter().zip(y).filter(|(a, b)| a != b).count() * 1000 > x.len()
+        }
+        (.., Some(x)) => x.iter().zip(pixels(b)).any(|(a, b)| (a - b).abs() > 2e-6),
+        _ => unreachable!("the tested outputs"),
+    };
+    assert!(!far, "{what}: streamed differs from plain");
+}
+
+/// The correction streams bands of rows, demosaicing a window of the camera image at a time.
+/// With a gain of 1 (and so no warp), the result is the plain develop, for every demosaic,
+/// orientation and output, on a frame many bands tall. (To rounding: the plain develop
+/// applies the white balance inside the demosaic kernel, the correction after it.)
+#[test]
+fn streamed_bands_match_a_plain_develop() {
+    const TALL: u32 = 1100;
+    for orientation in 1..=8u16 {
+        let tag = (0x0112, 3u16, 1u32, orientation.to_le_bytes().to_vec());
+        let gain = opcode_list(&[vignette(1e-12)]);
+        let bytes = dng_with(W, TALL, 2, &[0, 1, 1, 2], 3.0, &[tag.clone(), gain]);
+        let plain = dng_with(W, TALL, 2, &[0, 1, 1, 2], 3.0, &[tag]);
+        let demosaics: &[Demosaic] = if orientation == 1 || orientation == 6 {
+            &[Demosaic::Bilinear, Demosaic::Ahd, Demosaic::EdgeAware, Demosaic::HalfSize, Demosaic::Ppg, Demosaic::Rcd]
+        } else {
+            &[Demosaic::Ahd]
+        };
+        for &demosaic in demosaics {
+            for output in [OutputFormat::Rgba8, OutputFormat::Rgb16, OutputFormat::LinearRgbF32] {
+                let lens = DecodeOptions { demosaic, output, ..options(Some(bilinear())) };
+                let flat = DecodeOptions { demosaic, output, ..options(None) };
+                // A DNG's vignetting opcode is part of the decode without the lens options too:
+                // the file without it is the reference.
+                let a = decode(&bytes, lens);
+                let b = decode(&plain, flat);
+                assert!(a.lens_correction.as_ref().unwrap().vignetting, "the gain ran");
+                assert_eq!((a.width, a.height), (b.width, b.height), "{orientation} {demosaic:?} {output:?}");
+                assert_close(&a, &b, &format!("{orientation} {demosaic:?} {output:?}"));
+            }
+        }
+    }
+}
+
+/// An identity `MapPolynomial` over the whole image: a pixel opcode that changes nothing but
+/// keeps the correction on the whole-image path.
+fn no_op_pixel_opcode(w: u32, h: u32) -> (u32, Vec<u8>) {
+    let mut body: Vec<u8> = [0, 0, h, w, 0, 3, 1, 1, 1].iter().flat_map(|v: &u32| v.to_be_bytes()).collect();
+    body.extend(doubles(&[0.0, 1.0]));
+    (8, body)
+}
+
+/// The streamed renderer against the whole-image one, for warps with distortion and
+/// aberration that move content by many bands, every filter, orientation and crop.
+#[test]
+fn streamed_warps_match_the_whole_image_path() {
+    const TALL: u32 = 900;
+    let moved = [[0.82, 0.18, 0.0, 0.0], [0.8, 0.2, 0.0, 0.0], [0.79, 0.21, 0.0, 0.0]];
+    let pincushion = [[1.25, -0.22, 0.0, 0.0]; 3];
+    for (k, orientation) in [(moved, 1u16), (moved, 6), (moved, 3), (pincushion, 8), (pincushion, 1)] {
+        let tag = (0x0112, 3u16, 1u32, orientation.to_le_bytes().to_vec());
+        let make = |ops: &[(u32, Vec<u8>)]| dng_with(W, TALL, 2, &[0, 1, 1, 2], 3.0, &[tag.clone(), opcode_list(ops)]);
+        let streamed = make(&[warp(k)]);
+        let whole = make(&[warp(k), no_op_pixel_opcode(W, TALL)]);
+        for resampling in [Resampling::Bilinear, Resampling::Bicubic, Resampling::Lanczos3] {
+            for crop in [LensCrop::PreserveCanvas, LensCrop::AutoCrop, LensCrop::ExpandCanvas] {
+                let lens = LensCorrectionOptions { resampling, crop, ..Default::default() };
+                let o = DecodeOptions {
+                    demosaic: Demosaic::Ahd,
+                    output: OutputFormat::LinearRgbF32,
+                    ..options(Some(lens))
+                };
+                let (a, b) = (decode(&streamed, o.clone()), decode(&whole, o.clone()));
+                let what = format!("{orientation} {resampling:?} {crop:?}");
+                assert_eq!((a.width, a.height), (b.width, b.height), "{what}");
+                assert_eq!(
+                    a.lens_correction.as_ref().unwrap().invalid_pixels,
+                    b.lens_correction.as_ref().unwrap().invalid_pixels,
+                    "{what}"
+                );
+                let worst = pixels(&a).iter().zip(pixels(&b)).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+                assert!(worst < 5e-6, "{what}: {worst}");
+            }
+        }
+        // And the finished photo: the same encoder, so at most a code of rounding apart.
+        let o = DecodeOptions { output: OutputFormat::Rgba8, ..options(Some(Default::default())) };
+        let (a, b) = (decode(&streamed, o.clone()), decode(&whole, o));
+        let (a, b) = (a.as_u8().unwrap(), b.as_u8().unwrap());
+        assert!(a.iter().zip(b).all(|(a, b)| a.abs_diff(*b) <= 1), "{orientation}: rgba8");
+    }
+}
+
+/// A strong warp on a tall frame: the same pixels for any thread count (each band's window is
+/// rebuilt the same way).
+#[test]
+fn streamed_warps_do_not_depend_on_threads() {
+    let bytes = dng_with(W, 1300, 2, &[0, 1, 1, 2], 3.0, &[opcode_list(&[warp([[0.7, 0.3, 0.0, 0.0]; 3])])]);
+    let o = DecodeOptions { demosaic: Demosaic::Ahd, output: OutputFormat::Rgb16, ..options(Some(Default::default())) };
+    let one = decode(&bytes, DecodeOptions { threads: Some(1), ..o.clone() });
+    for threads in [Some(3), None] {
+        assert!(decode(&bytes, DecodeOptions { threads, ..o.clone() }).data == one.data, "{threads:?}");
+    }
+}

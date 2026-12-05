@@ -30,6 +30,7 @@ pub(crate) mod engine;
 mod makers;
 mod model;
 pub(crate) mod pipeline;
+mod stream;
 
 pub use engine::{CorrectedImage, SamplingGrid, correct_image};
 pub use model::{ChannelWarp, ChromaFn, GainFn, RadialFn, RadialGain, Warp};
