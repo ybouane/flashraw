@@ -55,7 +55,7 @@ const JXL = [
 const jxlRef = {};
 if (JXL.length) {
   const node = await import('../../dist/node.js');
-  for (const s of JXL) jxlRef[s.url] = fnv1a64U16((await node.decodeRaw(s.file)).data);
+  for (const s of JXL) jxlRef[s.url] = fnv1a64U16((await node.decodeRaw(s.file, { output: 'raw-u16' })).data);
 }
 const QUICK = JXL.find((s) => /my_jxl_test/.test(s.url)) ?? JXL[0];
 

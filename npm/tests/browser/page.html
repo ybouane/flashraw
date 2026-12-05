@@ -41,13 +41,16 @@
     const blob = await (await fetch(`/tests/fixtures/${name}`)).blob();
     const raw = await fr.FlashRaw.open(blob);
     const out = { device: !!(await fr.getGpuDevice()) };
+    // Bilinear: the adapter of GPU-less test hosts is software (SwiftShader), on which the
+    // default AHD demosaic takes minutes. AHD on a GPU is covered by the native tests.
+    const demosaic = 'bilinear';
     // The fixture carries a DNG opcode list (bad pixels): host outputs that it changes are
     // decoded by the CPU pipeline; without opcodes the GPU unpacks and develops.
-    out.opcodes = (await raw.decode({ backend: 'gpu', output: 'rgba8' })).backend.kind;
-    const cpu = await raw.decode({ output: 'rgba8', applyOpcodes: false });
-    const g = await raw.decode({ backend: 'gpu', output: 'rgba8', applyOpcodes: false });
+    out.opcodes = (await raw.decode({ backend: 'gpu', output: 'rgba8', demosaic })).backend.kind;
+    const cpu = await raw.decode({ output: 'rgba8', demosaic, applyOpcodes: false });
+    const g = await raw.decode({ backend: 'gpu', output: 'rgba8', demosaic, applyOpcodes: false });
     out.rgba = { kind: g.backend.kind, adapter: g.backend.gpuAdapter, fallbackReason: g.backend.fallbackReason, size: [g.width, g.height], diff: diff(cpu.data, g.data) };
-    const r = await raw.decode({ output: 'gpu-rgba8' });
+    const r = await raw.decode({ output: 'gpu-rgba8', demosaic });
     if (r instanceof fr.GpuFrame) {
       const tex = r.createTexture();
       const d = await r.download();
@@ -57,14 +60,14 @@
         downloaded: d.output, diff: diff(cpu.data, d.data),
       };
       tex.destroy();
-      const owned = (await raw.decode({ output: 'gpu-rgba8' })).detachBuffer();
+      const owned = (await raw.decode({ output: 'gpu-rgba8', demosaic })).detachBuffer();
       out.resident.detached = Number(owned.size) >= r.byteLength;
       owned.destroy();
       r.free();
     } else {
       out.resident = { gpu: false, kind: r.backend.kind, output: r.output, fallbackReason: r.backend.fallbackReason };
     }
-    out.error = await raw.decode({ output: 'gpu-rgba8', fallback: 'error' }).then((f) => { f.free?.(); return null; }, (e) => ({ name: e.name, kind: e.kind }));
+    out.error = await raw.decode({ output: 'gpu-rgba8', demosaic, fallback: 'error' }).then((f) => { f.free?.(); return null; }, (e) => ({ name: e.name, kind: e.kind }));
     raw.close();
     return out;
   }

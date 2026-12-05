@@ -52,7 +52,7 @@ function nativeDiff(file, data) {
   const dir = mkdtempSync(join(tmpdir(), 'flashraw-jxl-'));
   try {
     const out = join(dir, 'native.raw');
-    execFileSync(cliBinary(), ['decode', file, out], { stdio: 'ignore' });
+    execFileSync(cliBinary(), ['decode', file, out, '--output', 'raw-u16'], { stdio: 'ignore' });
     const b = readFileSync(out);
     const n = new Uint16Array(b.buffer, b.byteOffset, b.length >> 1);
     assert.equal(n.length, data.length);
