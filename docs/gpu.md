@@ -461,6 +461,15 @@ applications do.
 
 ## Interop
 
+**What a resident image is.** Size, channels and element type are `GpuImage::width`, `height`,
+`channels` and `format`; orientation is applied where the matching host output applies it. Colour
+is the frame's: `RawFrame::color_space` and the output asked for say it (`GpuRgba8` is encoded with
+that space's transfer curve, `GpuLinearRgbF32` is linear). Buffers belong to the context's device
+and can be used on that device only. On native, a decode returns after its submissions have
+completed, and work you submit to the same queue is ordered after FlashRaw's. A lost device
+invalidates the image (see [Device loss](#device-loss-and-hung-devices)). Settings the GPU does not
+implement fail for resident outputs rather than returning a host image.
+
 * **Native wgpu.** Hand FlashRaw your device with
   `flashraw_gpu::set_context(Arc::new(GpuContext::from_device(device, queue, &adapter_info)))`.
   Outputs are then created on your device.
