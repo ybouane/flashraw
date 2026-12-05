@@ -85,7 +85,7 @@ macro_rules! build {
         use $m::Opcode as O;
         match $s.clone() {
             Spec::Warp(planes, cx, cy) => O::WarpRectilinear { planes, cx, cy },
-            Spec::Fisheye => O::WarpFisheye,
+            Spec::Fisheye => O::WarpFisheye { planes: Vec::new(), cx: 0.5, cy: 0.5 },
             Spec::Vignette(k, cx, cy) => O::FixVignetteRadial { k, cx, cy },
             Spec::BadConst(constant, bayer_phase) => O::FixBadPixelsConstant { constant, bayer_phase },
             Spec::BadList(bayer_phase, points, rects) => O::FixBadPixelsList { bayer_phase, points, rects },
@@ -523,6 +523,6 @@ fn names_and_classes_golden() {
     assert_eq!(means, [0, 0, 1, 2, 3, 65535, 65535, 65535, 0, 0]);
 }
 
-const PARSE_DIGEST: u64 = 0xf1a7_c483_3f44_ae8f;
+const PARSE_DIGEST: u64 = 0xc4e2_dd8b_d49c_4322;
 const APPLY_DIGEST: u64 = 0x9646_0c8f_4975_4c40;
 const NAMES_DIGEST: u64 = 0x928b_b00a_392d_a395;

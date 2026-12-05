@@ -8,7 +8,8 @@
 //! The pixel-value opcodes (tables, polynomials, gain maps, per-row/column deltas and scales,
 //! radial vignetting, bad-pixel repair) are applied to an image window given in whole-image
 //! coordinates, on f32 samples or, for lists made of tables and one repair, on stored u16
-//! values. The geometric opcodes (warps, trim) are parsed and reported but never applied, and
+//! values. The geometric opcodes (warps, trim) are parsed and reported but not applied here (the `flashraw`
+//! crate's lens correction applies the warps), and
 //! unknown opcodes are reported, not rejected.
 //!
 //! Numeric conventions that make results reproducible bit for bit: f32 arithmetic for tables,
@@ -32,6 +33,17 @@ pub struct Region {
     pub col_pitch: u32,
 }
 
+/// The coefficients of one plane of a `WarpRectilinear2`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Warp2Plane {
+    /// Radial coefficients of the powers 0 to 14.
+    pub radial: [f64; 15],
+    /// Tangential coefficients.
+    pub tangential: [f64; 2],
+    /// The radius range in which the radial polynomial holds (the input is clamped to it).
+    pub valid_radius: [f64; 2],
+}
+
 /// One parsed opcode.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Opcode {
@@ -42,8 +54,21 @@ pub enum Opcode {
         cx: f64,
         cy: f64,
     },
-    /// Fisheye warp. Not applied.
-    WarpFisheye,
+    /// Fisheye model: per plane the angular polynomial `[k0..k3]`, optical centre `(cx, cy)`.
+    /// Applied only by lens correction.
+    WarpFisheye {
+        planes: Vec<[f64; 4]>,
+        cx: f64,
+        cy: f64,
+    },
+    /// The extended warp of DNG 1.6: radial polynomial of degree 14, optionally dividing.
+    /// Applied only by lens correction.
+    WarpRectilinear2 {
+        planes: Vec<Warp2Plane>,
+        cx: f64,
+        cy: f64,
+        reciprocal: bool,
+    },
     /// Radial gain `1 + k0 r^2 + ... + k4 r^10` around the relative centre `(cx, cy)`.
     FixVignetteRadial {
         k: [f64; 5],
@@ -114,7 +139,8 @@ impl Opcode {
     pub fn name(&self) -> &'static str {
         match self {
             Opcode::WarpRectilinear { .. } => "WarpRectilinear",
-            Opcode::WarpFisheye => "WarpFisheye",
+            Opcode::WarpFisheye { .. } => "WarpFisheye",
+            Opcode::WarpRectilinear2 { .. } => "WarpRectilinear2",
             Opcode::FixVignetteRadial { .. } => "FixVignetteRadial",
             Opcode::FixBadPixelsConstant { .. } => "FixBadPixelsConstant",
             Opcode::FixBadPixelsList { .. } => "FixBadPixelsList",
@@ -140,7 +166,11 @@ impl Opcode {
     pub fn is_pixel_opcode(&self) -> bool {
         !matches!(
             self,
-            Opcode::WarpRectilinear { .. } | Opcode::WarpFisheye | Opcode::TrimBounds { .. } | Opcode::Other { .. }
+            Opcode::WarpRectilinear { .. }
+                | Opcode::WarpFisheye { .. }
+                | Opcode::WarpRectilinear2 { .. }
+                | Opcode::TrimBounds { .. }
+                | Opcode::Other { .. }
         )
     }
 
@@ -255,6 +285,35 @@ impl Body<'_> {
         }
         Ok(Opcode::WarpRectilinear { planes, cx: self.f64()?, cy: self.f64()? })
     }
+    /// The plane count of a warp whose planes hold `per_plane` doubles.
+    fn warp_planes(&mut self, per_plane: u64, extra: u64) -> Result<u32> {
+        let n = self.u32()?;
+        if n == 0 || n > MAX_WARP_PLANES || (u64::from(n) * per_plane + 2) * 8 + extra > self.left() {
+            return Err(Error::corrupt("invalid warp opcode"));
+        }
+        Ok(n)
+    }
+    fn warp_fisheye(&mut self) -> Result<Opcode> {
+        let n = self.warp_planes(4, 0)?;
+        let planes =
+            (0..n).map(|_| Ok([self.f64()?, self.f64()?, self.f64()?, self.f64()?])).collect::<Result<Vec<_>>>()?;
+        Ok(Opcode::WarpFisheye { planes, cx: self.f64()?, cy: self.f64()? })
+    }
+    fn warp_rectilinear2(&mut self) -> Result<Opcode> {
+        let n = self.warp_planes(19, 4)?;
+        let mut planes = Vec::with_capacity(n as usize);
+        for _ in 0..n {
+            let mut radial = [0.0; 15];
+            for k in &mut radial {
+                *k = self.f64()?;
+            }
+            let tangential = [self.f64()?, self.f64()?];
+            let valid_radius = [self.f64()?, self.f64()?];
+            planes.push(Warp2Plane { radial, tangential, valid_radius });
+        }
+        let (cx, cy) = (self.f64()?, self.f64()?);
+        Ok(Opcode::WarpRectilinear2 { planes, cx, cy, reciprocal: self.u32()? != 0 })
+    }
 }
 
 fn decode_body(id: u32, optional: bool, body: &[u8]) -> Result<Opcode> {
@@ -262,7 +321,13 @@ fn decode_body(id: u32, optional: bool, body: &[u8]) -> Result<Opcode> {
     Ok(match id {
         // A broken warp is kept (it is reported, never applied) instead of failing the list.
         1 => b.warp_rectilinear().unwrap_or(Opcode::WarpRectilinear { planes: Vec::new(), cx: 0.5, cy: 0.5 }),
-        2 => Opcode::WarpFisheye,
+        2 => b.warp_fisheye().unwrap_or(Opcode::WarpFisheye { planes: Vec::new(), cx: 0.5, cy: 0.5 }),
+        14 => b.warp_rectilinear2().unwrap_or(Opcode::WarpRectilinear2 {
+            planes: Vec::new(),
+            cx: 0.5,
+            cy: 0.5,
+            reciprocal: false,
+        }),
         3 => {
             let k = [b.f64()?, b.f64()?, b.f64()?, b.f64()?, b.f64()?];
             Opcode::FixVignetteRadial { k, cx: b.f64()?, cy: b.f64()? }
@@ -1223,9 +1288,13 @@ mod tests {
         be(&mut b, &[0, 0, 0, 0, 0, 0, 0, 0, 9]);
         assert_eq!(parse(&list(&[(8, 0, b)])).unwrap_err().to_string(), "corrupt file: invalid MapPolynomial degree");
         // Unknown opcodes and broken warps are not errors.
-        let ops = parse(&list(&[(14, 1, vec![1, 2, 3]), (1, 0, vec![0, 0, 0, 9])])).unwrap();
-        assert_eq!(ops[0], Opcode::Other { id: 14, optional: true });
+        let broken = vec![0, 0, 0, 9];
+        let entries = [(200, 1, vec![1, 2, 3]), (1, 0, broken.clone()), (2, 0, broken.clone()), (14, 1, broken)];
+        let ops = parse(&list(&entries)).unwrap();
+        assert_eq!(ops[0], Opcode::Other { id: 200, optional: true });
         assert_eq!(ops[1], Opcode::WarpRectilinear { planes: Vec::new(), cx: 0.5, cy: 0.5 });
+        assert_eq!(ops[2], Opcode::WarpFisheye { planes: Vec::new(), cx: 0.5, cy: 0.5 });
+        assert_eq!(ops[3], Opcode::WarpRectilinear2 { planes: Vec::new(), cx: 0.5, cy: 0.5, reciprocal: false });
         assert_eq!(parse(&[0, 0, 0, 0]).unwrap(), Vec::new());
     }
 
