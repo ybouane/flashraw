@@ -109,6 +109,8 @@ export function serve(api, port) {
           return raw.thumbnail({ ...(a[0] ?? {}), zeroCopy: false });
         case 'gainTableMap':
           return raw.gainTableMap();
+        case 'lensCorrections':
+          return raw.lensCorrections();
         case 'exifBytes':
           return raw.exifBytes();
         case 'xmpBytes':
@@ -258,6 +260,9 @@ export class RemoteFlashRaw {
   }
   gainTableMap(options) {
     return this.#call('gainTableMap', [], options);
+  }
+  lensCorrections(options) {
+    return this.#call('lensCorrections', [], options);
   }
   exifBytes(options) {
     return this.#call('exifBytes', [], options);

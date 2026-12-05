@@ -1,5 +1,6 @@
 // Type definitions for `flashraw/worker`.
 import type {
+  LensCorrections,
   DecodeOptions,
   FileCapabilities,
   FrameFields,
@@ -85,6 +86,8 @@ export declare class RemoteFlashRaw {
   ): Promise<WorkerFrame<O, S>>;
   preview<T extends Omit<PreviewOptions, 'zeroCopy'> | undefined = undefined>(options?: T & CancelOption): Promise<PreviewFor<T> | null>;
   thumbnail<T extends Omit<PreviewOptions, 'zeroCopy'> | undefined = undefined>(options?: T & CancelOption): Promise<PreviewFor<T> | null>;
+  /** What the file records about its lens. */
+  lensCorrections(options?: CancelOption): Promise<LensCorrections>;
   /** The gains of the DNG gain table map, or null (see `metadata.dng.gainTableMap`). */
   gainTableMap(options?: CancelOption): Promise<Float32Array | null>;
   /** EXIF metadata as a standalone TIFF stream, or null. */

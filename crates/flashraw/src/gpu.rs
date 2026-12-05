@@ -181,20 +181,21 @@ fn select(raw: &FlashRaw<'_>, opts: &DecodeOptions) -> Result<Option<(Arc<GpuCon
     let resident = opts.output.is_gpu_resident();
     let base = opts.output.host_equivalent();
     // The PPG and RCD demosaics, the `blend` and `reconstruct` highlight modes, the white balance
-    // modes, the edge-aware demosaic's smoothing levels, the chromatic aberration correction and
-    // camera profiles run on the CPU only.
+    // modes, the edge-aware demosaic's smoothing levels, the chromatic aberration correction,
+    // lens correction and camera profiles run on the CPU only.
     if (matches!(opts.highlights, crate::Highlights::Blend | crate::Highlights::Reconstruct)
         || matches!(opts.demosaic, crate::Demosaic::Ppg | crate::Demosaic::Rcd)
         || opts.white_balance != crate::WhiteBalanceMode::AsShot
         || opts.white_balance_multipliers.is_some()
         || opts.noise_reduction != crate::NoiseReduction::Auto
         || opts.chromatic_aberration
-        || opts.camera_profile.is_some())
+        || opts.camera_profile.is_some()
+        || opts.lens_correction.is_some())
         && !matches!(base, OutputFormat::RawU16 | OutputFormat::NormalizedF32)
     {
         if resident {
             return Err(Error::NotAvailable(
-                "GPU-resident RGB output with the PPG or RCD demosaic, the blend or reconstruct highlight modes, white balance modes, a noise level, chromatic aberration correction or a camera profile".into(),
+                "GPU-resident RGB output with the PPG or RCD demosaic, the blend or reconstruct highlight modes, white balance modes, a noise level, chromatic aberration correction, lens correction or a camera profile".into(),
             ));
         }
         return Ok(None);
@@ -626,6 +627,7 @@ async fn run(
         color_space: output.as_ref().map_or(crate::ColorSpace::Srgb, |o| o.color_space),
         icc: output.as_ref().and_then(|o| o.profile_for(opts.output)),
         tone_hint: raw.tone_hint(opts),
+        lens_correction: None,
     })
 }
 

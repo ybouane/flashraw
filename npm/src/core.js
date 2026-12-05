@@ -1068,6 +1068,11 @@ export class FlashRaw {
     return this.#call((r) => r.gainTableMapGains());
   }
 
+  /** What the file records about its lens, and whether FlashRaw can correct it. */
+  async lensCorrections() {
+    return JSON.parse(this.#call((r) => r.lensCorrections()));
+  }
+
   /** EXIF metadata as a standalone TIFF stream (a copy), or `null` if the file has none. */
   async exifBytes() {
     return this.#span((r) => r.exifSpan());

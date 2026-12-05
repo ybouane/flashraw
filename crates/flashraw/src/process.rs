@@ -452,6 +452,8 @@ impl DevelopParams {
             wb: [1.0; 4],
             cam_to_rgb: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
             levels: None,
+            // The highlight modes judge the finished pixel, not this intermediate.
+            highlights: Highlights::Clip,
             // A gain table map applies to output RGB, after the colour conversion.
             gain: None,
             ..self.clone()
@@ -674,7 +676,7 @@ pub(crate) fn finish_rgb(
 /// (`measured`, which only the highlight modes read: sensor saturation shows there, not in the
 /// balanced values).
 #[inline(always)]
-fn finish_pixel(
+pub(crate) fn finish_pixel(
     balanced: [f32; 3],
     measured: [f32; 3],
     m: &[[f32; 3]; 3],

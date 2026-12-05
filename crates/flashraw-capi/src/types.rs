@@ -583,6 +583,117 @@ pub struct flashraw_decode_options {
     pub apply_gain_table_map: i32,
     /// Reserved, zero.
     pub reserved3: u32,
+    /// Lens correction of the RGB outputs from the calibration the camera embedded in the file:
+    /// a combination of `FLASHRAW_LENS_*` flags; 0 (the default, also for callers built against
+    /// an older header) applies none. CPU only (the GPU backend decodes on the CPU for it).
+    pub lens_correction: u32,
+    /// `flashraw_lens_crop`. Default `FLASHRAW_LENS_CROP_PRESERVE` (0).
+    pub lens_crop: i32,
+    /// `flashraw_lens_resampling`. Default `FLASHRAW_LENS_RESAMPLING_BICUBIC` (0).
+    pub lens_resampling: i32,
+    /// How much of the distortion correction to apply, 0 to 2 (default 1).
+    pub lens_distortion_strength: f32,
+    /// How much of the chromatic aberration correction to apply, 0 to 2 (default 1).
+    pub lens_aberration_strength: f32,
+    /// How much of the vignetting correction to apply, 0 to 2 (default 1).
+    pub lens_vignetting_strength: f32,
+}
+
+/// `flashraw_decode_options.lens_correction`: correct geometric distortion.
+pub const FLASHRAW_LENS_DISTORTION: u32 = 1;
+/// `flashraw_decode_options.lens_correction`: correct lateral chromatic aberration.
+pub const FLASHRAW_LENS_CHROMATIC_ABERRATION: u32 = 2;
+/// `flashraw_decode_options.lens_correction`: correct vignetting.
+pub const FLASHRAW_LENS_VIGNETTING: u32 = 4;
+/// `flashraw_decode_options.lens_correction`: also apply interpretations that samples do not
+/// confirm (`FLASHRAW_CORRECTION_UNVALIDATED_MODEL`).
+pub const FLASHRAW_LENS_EXPERIMENTAL: u32 = 8;
+
+/// The area returned after a geometric correction (`flashraw_decode_options.lens_crop`).
+#[repr(i32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum flashraw_lens_crop {
+    /// The same size as without correction.
+    FLASHRAW_LENS_CROP_PRESERVE = 0,
+    /// The largest centred rectangle of the same shape the recorded image fills.
+    FLASHRAW_LENS_CROP_AUTO = 1,
+    /// A canvas holding the whole corrected field of view.
+    FLASHRAW_LENS_CROP_EXPAND = 2,
+}
+
+/// Resampling of a geometric correction (`flashraw_decode_options.lens_resampling`).
+#[repr(i32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum flashraw_lens_resampling {
+    /// Catmull-Rom cubic (the default).
+    FLASHRAW_LENS_RESAMPLING_BICUBIC = 0,
+    /// Two by two samples.
+    FLASHRAW_LENS_RESAMPLING_BILINEAR = 1,
+    /// Lanczos with three lobes.
+    FLASHRAW_LENS_RESAMPLING_LANCZOS3 = 2,
+}
+
+/// Where a file's lens calibration comes from (`flashraw_lens_info.source`).
+#[repr(i32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum flashraw_lens_source {
+    FLASHRAW_LENS_SOURCE_NONE = 0,
+    FLASHRAW_LENS_SOURCE_DNG = 1,
+    FLASHRAW_LENS_SOURCE_SONY = 2,
+    FLASHRAW_LENS_SOURCE_PANASONIC = 3,
+    FLASHRAW_LENS_SOURCE_OLYMPUS = 4,
+    FLASHRAW_LENS_SOURCE_FUJIFILM = 5,
+    FLASHRAW_LENS_SOURCE_NIKON = 6,
+    FLASHRAW_LENS_SOURCE_CANON = 7,
+}
+
+/// Whether one correction can be had from a file.
+#[repr(i32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum flashraw_correction_status {
+    /// The file records none.
+    FLASHRAW_CORRECTION_NOT_PRESENT = 0,
+    /// Recorded, interpreted and confirmed on samples.
+    FLASHRAW_CORRECTION_AVAILABLE = 1,
+    /// Already part of the decoded image.
+    FLASHRAW_CORRECTION_ALREADY_APPLIED = 2,
+    /// Recorded in a form FlashRaw does not read.
+    FLASHRAW_CORRECTION_UNSUPPORTED_LAYOUT = 3,
+    /// Readable, but not confirmed: applied only with `FLASHRAW_LENS_EXPERIMENTAL`.
+    FLASHRAW_CORRECTION_UNVALIDATED_MODEL = 4,
+    /// Recorded but damaged or implausible.
+    FLASHRAW_CORRECTION_INVALID_METADATA = 5,
+}
+
+/// What a file records about its lens (`flashraw_file_lens_info`). Set `size` first.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct flashraw_lens_info {
+    /// `sizeof(flashraw_lens_info)`.
+    pub size: u32,
+    /// `flashraw_lens_source`.
+    pub source: i32,
+    /// `flashraw_correction_status` of the distortion correction.
+    pub distortion: i32,
+    /// `flashraw_correction_status` of the chromatic aberration correction.
+    pub chromatic_aberration: i32,
+    /// `flashraw_correction_status` of the vignetting correction.
+    pub vignetting: i32,
+}
+
+/// What a decode's lens correction did (`flashraw_frame_lens_report`). Set `size` first.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct flashraw_lens_report {
+    /// `sizeof(flashraw_lens_report)`.
+    pub size: u32,
+    /// `FLASHRAW_LENS_*` flags of the corrections that were applied.
+    pub applied: u32,
+    /// `x, y, width, height` of the returned image (before orientation) in the corrected
+    /// full-resolution coordinates of the active area.
+    pub area: [i64; 4],
+    /// Pixels of the image that the sensor did not record.
+    pub invalid_pixels: u64,
 }
 
 /// Size of the first published layout of each versioned struct. Callers built against an
@@ -595,6 +706,12 @@ impl Versioned for flashraw_open_options {
 }
 impl Versioned for flashraw_decode_options {
     const MIN_SIZE: usize = 64;
+}
+impl Versioned for flashraw_lens_info {
+    const MIN_SIZE: usize = 20;
+}
+impl Versioned for flashraw_lens_report {
+    const MIN_SIZE: usize = 48;
 }
 impl Versioned for flashraw_preview_info {
     const MIN_SIZE: usize = 40;
@@ -764,6 +881,66 @@ pub(crate) fn noise_reduction_from(v: i32) -> FfiResult<flashraw::NoiseReduction
     })
 }
 
+pub(crate) fn lens_from(o: &flashraw_decode_options) -> FfiResult<Option<flashraw::lens::LensCorrectionOptions>> {
+    use flashraw::lens::{LensCorrectionOptions, LensCrop, Resampling};
+    let flags = o.lens_correction;
+    if flags == 0 {
+        return Ok(None);
+    }
+    if flags > 15 {
+        return Err(FfiError::invalid(format!("unknown lens_correction flags {flags}")));
+    }
+    let crop = match o.lens_crop {
+        0 => LensCrop::PreserveCanvas,
+        1 => LensCrop::AutoCrop,
+        2 => LensCrop::ExpandCanvas,
+        v => return Err(FfiError::invalid(format!("unknown lens_crop {v}"))),
+    };
+    let resampling = match o.lens_resampling {
+        0 => Resampling::Bicubic,
+        1 => Resampling::Bilinear,
+        2 => Resampling::Lanczos3,
+        v => return Err(FfiError::invalid(format!("unknown lens_resampling {v}"))),
+    };
+    Ok(Some(LensCorrectionOptions {
+        distortion: flags & FLASHRAW_LENS_DISTORTION != 0,
+        chromatic_aberration: flags & FLASHRAW_LENS_CHROMATIC_ABERRATION != 0,
+        vignetting: flags & FLASHRAW_LENS_VIGNETTING != 0,
+        allow_experimental: flags & FLASHRAW_LENS_EXPERIMENTAL != 0,
+        crop,
+        resampling,
+        distortion_strength: o.lens_distortion_strength,
+        chromatic_aberration_strength: o.lens_aberration_strength,
+        vignetting_strength: o.lens_vignetting_strength,
+    }))
+}
+
+pub(crate) fn lens_source_code(s: Option<flashraw::lens::LensSource>) -> i32 {
+    use flashraw::lens::LensSource;
+    match s {
+        Some(LensSource::DngOpcodes) => 1,
+        Some(LensSource::Sony) => 2,
+        Some(LensSource::Panasonic) => 3,
+        Some(LensSource::Olympus) => 4,
+        Some(LensSource::Fujifilm) => 5,
+        Some(LensSource::Nikon) => 6,
+        Some(LensSource::Canon) => 7,
+        _ => 0,
+    }
+}
+
+pub(crate) fn correction_status_code(s: flashraw::lens::CorrectionStatus) -> i32 {
+    use flashraw::lens::CorrectionStatus;
+    match s {
+        CorrectionStatus::Available => 1,
+        CorrectionStatus::AlreadyApplied => 2,
+        CorrectionStatus::UnsupportedLayout => 3,
+        CorrectionStatus::UnvalidatedModel => 4,
+        CorrectionStatus::InvalidMetadata => 5,
+        _ => 0,
+    }
+}
+
 pub(crate) fn tone_from(v: i32) -> FfiResult<flashraw::Tone> {
     Ok(match v {
         0 => flashraw::Tone::Linear,
@@ -889,7 +1066,7 @@ mod tests {
         // and a reserved word, then the camera profile pointer and length, camera_profile_embedded
         // and noise_reduction, then the three white balance multipliers, then the cancel token pointer,
         // then the luma and chroma noise reduction strengths and the tone, then (after the old
-        // layout's padding) apply_gain_table_map.
+        // layout's padding) apply_gain_table_map, then the lens correction fields.
         assert_eq!(std::mem::offset_of!(flashraw_decode_options, preview_fallback), 76);
         assert_eq!(std::mem::offset_of!(flashraw_decode_options, color_space), 80);
         // The layout up to `tone`, whose size older callers pass.
@@ -897,11 +1074,18 @@ mod tests {
             .next_multiple_of(std::mem::align_of::<usize>());
         // A new field must lie beyond it: those callers did not initialise its padding.
         assert!(std::mem::offset_of!(flashraw_decode_options, apply_gain_table_map) >= up_to_tone);
+        // Then the lens correction fields, after the reserved word that ended that layout.
+        assert_eq!(
+            std::mem::offset_of!(flashraw_decode_options, lens_correction),
+            std::mem::offset_of!(flashraw_decode_options, apply_gain_table_map) + 8
+        );
         assert_eq!(
             size_of::<flashraw_decode_options>(),
-            (std::mem::offset_of!(flashraw_decode_options, apply_gain_table_map) + 8)
+            (std::mem::offset_of!(flashraw_decode_options, lens_vignetting_strength) + 4)
                 .next_multiple_of(std::mem::align_of::<usize>())
         );
+        assert_eq!(size_of::<flashraw_lens_info>(), flashraw_lens_info::MIN_SIZE);
+        assert_eq!(size_of::<flashraw_lens_report>(), flashraw_lens_report::MIN_SIZE);
         assert_eq!(size_of::<flashraw_preview_info>(), flashraw_preview_info::MIN_SIZE);
         assert_eq!(size_of::<flashraw_decode_stats>(), flashraw_decode_stats::MIN_SIZE);
         assert_eq!(size_of::<flashraw_rect>(), 16);

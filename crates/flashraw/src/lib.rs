@@ -56,6 +56,12 @@
 //! (`FlashRaw::open_path`) can raise `SIGBUS` if another process truncates the file while it is
 //! mapped; read the bytes yourself (`std::fs::read`, then [`FlashRaw::open`]) when that matters.
 //!
+//! ## Lens correction
+//!
+//! [`DecodeOptions::lens_correction`] corrects distortion, lateral chromatic aberration and
+//! vignetting from the calibration the camera embedded in the file; no lens database is used,
+//! and nothing is corrected unless asked. See the [`lens`] module.
+//!
 //! ## What the decode returns
 //!
 //! A [`RawFrame`] holds the samples ([`RawPixelData`]: u8, u16, f16 bits, f32 or a GPU buffer) and
@@ -109,6 +115,7 @@ pub mod denoise;
 mod edgeaware;
 mod frame;
 mod icc;
+pub mod lens;
 // GPU backend (see crate::gpu and docs/gpu.md).
 #[cfg(feature = "gpu")]
 pub mod gpu;
@@ -617,8 +624,25 @@ impl<'a> FlashRaw<'a> {
             }
             None => None,
         };
-        let (mut img, measured) = self.decode_window(&ctx, region.unwrap_or(full), &profiler)?;
-        let origin = region.map(|r| (r.x, r.y)).unwrap_or((0, 0));
+        // Lens correction: the plan, and whether it takes the corrected develop (which reads
+        // the whole frame, whatever region is asked for).
+        let lens_plan = opts.lens_correction.as_ref().map(|o| lens::plan(self, o));
+        let mut lens_report = lens_plan.as_ref().map(|p| p.report());
+        let lens_blocked =
+            info.cfa.and_then(|c| c.four_colour_order()).is_some() || stagger::of(self.metadata(), info).is_some();
+        let corrected = lens_plan
+            .as_ref()
+            .filter(|p| p.is_active() || p.found.source == Some(lens::LensSource::DngOpcodes))
+            .filter(|_| opts.output.is_rgb() && !lens_blocked);
+        if let Some(report) = lens_report.as_mut().filter(|_| corrected.is_none()) {
+            (report.distortion, report.chromatic_aberration, report.vignetting) = (false, false, false);
+            if lens_blocked {
+                report.notes.push("lens correction does not cover four-colour and staggered sensors".to_string());
+            }
+        }
+        let read = region.filter(|_| corrected.is_none());
+        let (mut img, measured) = self.decode_window(&ctx, read.unwrap_or(full), &profiler)?;
+        let origin = read.map(|r| (r.x, r.y)).unwrap_or((0, 0));
         let mut lists = opcodes::Lists::of(info);
         if let Some(l) = &mut lists {
             if opts.apply_opcodes {
@@ -690,6 +714,24 @@ impl<'a> FlashRaw<'a> {
                 let enc = opts.output.rgb_encoding().expect("RGB output");
                 let crop = if opts.crop { translate(info.crop) } else { Rect::full(img.width, img.height) };
                 let crop = if crop.is_empty() { Rect::full(img.width, img.height) } else { crop };
+                // A corrected region is cut from the corrected whole.
+                let crop = match region.filter(|_| corrected.is_some()) {
+                    Some(r) => crop.intersect(&r).ok_or_else(|| {
+                        Error::InvalidArgument(format!("region {r} lies outside the image area {crop}"))
+                    })?,
+                    None => crop,
+                };
+                // Where the area lies in the active area, for a decode that does not take the
+                // corrected develop.
+                if let Some(report) = lens_report.as_mut().filter(|_| corrected.is_none()) {
+                    let a = translate(info.active_area);
+                    report.area = [
+                        i64::from(crop.x) - i64::from(a.x),
+                        i64::from(crop.y) - i64::from(a.y),
+                        i64::from(crop.width),
+                        i64::from(crop.height),
+                    ];
+                }
                 let setup = output.as_ref().expect("RGB output resolved");
                 let lut = setup.lut();
                 if lut.is_some() && !enc.oriented() {
@@ -786,11 +828,27 @@ impl<'a> FlashRaw<'a> {
                     }
                 }
                 let dev_enc = if float_pass { process::RgbEncoding::LinearF32 } else { enc };
-                let developed = profiler.time(Stage::Postprocess, || match lists.as_mut().filter(|_| staged) {
-                    Some(l) => l.develop(&img, &frame_info_for_post, origin, &params, dev_enc, ctx.parallel),
-                    None => {
-                        process::develop_encoded(&img, &frame_info_for_post, origin, &params, dev_enc, ctx.parallel)
+                let developed = profiler.time(Stage::Postprocess, || match corrected {
+                    Some(plan) => {
+                        let lists = lists.as_mut().filter(|_| opts.apply_opcodes);
+                        let (w, h, c, data, report) = lens::pipeline::develop(
+                            plan,
+                            lists,
+                            &img,
+                            &frame_info_for_post,
+                            &params,
+                            dev_enc,
+                            ctx.parallel,
+                        )?;
+                        lens_report = Some(report);
+                        Ok((w, h, c, data))
                     }
+                    None => match lists.as_mut().filter(|_| staged) {
+                        Some(l) => l.develop(&img, &frame_info_for_post, origin, &params, dev_enc, ctx.parallel),
+                        None => {
+                            process::develop_encoded(&img, &frame_info_for_post, origin, &params, dev_enc, ctx.parallel)
+                        }
+                    },
                 })?;
                 let developed = match (developed, &profile_render) {
                     ((w, h, c, RawPixelData::F32(rgb)), Some(pr)) => {
@@ -889,7 +947,7 @@ impl<'a> FlashRaw<'a> {
             cpp,
             active_area: if raw_output { translate(info.active_area) } else { Rect::full(width, height) },
             crop: if raw_output { translate(info.crop) } else { Rect::full(width, height) },
-            origin,
+            origin: region.map(|r| (r.x, r.y)).unwrap_or((0, 0)),
             data,
             output: opts.output,
             bits_per_sample: info.bits_per_sample,
@@ -919,6 +977,7 @@ impl<'a> FlashRaw<'a> {
             color_space: output.as_ref().map_or(ColorSpace::Srgb, |o| o.color_space),
             icc: output.as_ref().and_then(|o| o.profile_for(opts.output)),
             tone_hint: self.tone_hint(opts),
+            lens_correction: lens_report,
         })
     }
 

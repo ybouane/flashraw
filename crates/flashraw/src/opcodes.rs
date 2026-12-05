@@ -9,7 +9,8 @@
 //! | OpcodeList2 | linear reference values (black 0, white 1), active-area coordinates | normalized, RGB |
 //! | OpcodeList3 | demosaiced camera RGB, active-area coordinates | RGB |
 //!
-//! Geometric opcodes (warps, trims) and unknown ones are not applied;
+//! Geometric opcodes (warps, trims) and unknown ones are not applied here (warps are applied
+//! by [`crate::lens`] on request);
 //! they are listed in [`crate::DecodeStatistics::opcodes`] like everything that was.
 
 use crate::process::{self, DevelopParams, Developed, RgbEncoding};
@@ -39,6 +40,11 @@ impl Lists {
             })
         });
         Some(Lists { ops, notes })
+    }
+
+    /// Lists 1 and 2 alone, for a develop whose list 3 is run by the lens correction.
+    pub(crate) fn without_list3(&self) -> Lists {
+        Lists { ops: [self.ops[0].clone(), self.ops[1].clone(), Vec::new()], notes: Vec::new() }
     }
 
     /// Whether list `i` (0-based) holds an opcode that would change pixels.

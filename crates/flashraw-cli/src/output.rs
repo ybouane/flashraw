@@ -60,6 +60,31 @@ fn opcode_lists_json(i: &FrameInfo) -> Value {
     json!({ "list1": names(&l.lists[0]), "list2": names(&l.lists[1]), "list3": names(&l.lists[2]) })
 }
 
+/// What a decode's lens correction did.
+pub fn lens_report_json(r: &flashraw::lens::LensReport) -> Value {
+    json!({
+        "source": r.source.map(|s| s.name()),
+        "distortion": r.distortion,
+        "chromatic_aberration": r.chromatic_aberration,
+        "vignetting": r.vignetting,
+        "area": r.area,
+        "invalid_pixels": r.invalid_pixels,
+        "notes": r.notes,
+    })
+}
+
+/// What lens correction the file offers.
+fn lens_json(raw: &FlashRaw) -> Value {
+    let found = raw.lens_corrections(&Default::default());
+    let part = |p: &flashraw::lens::CorrectionInfo| json!({ "status": p.status.name(), "note": p.note });
+    json!({
+        "source": found.source.map(|s| s.name()),
+        "distortion": part(&found.distortion),
+        "chromatic_aberration": part(&found.chromatic_aberration),
+        "vignetting": part(&found.vignetting),
+    })
+}
+
 pub fn info_json(path: &Path, raw: &FlashRaw) -> Value {
     let m = raw.metadata();
     json!({
@@ -85,6 +110,7 @@ pub fn info_json(path: &Path, raw: &FlashRaw) -> Value {
         "f_number": m.exposure.f_number,
         "focal_length": m.exposure.focal_length,
         "lens": m.lens.model,
+        "lens_correction": lens_json(raw),
         "capture_time": m.capture_time,
         "tone_exposure": raw.tone_exposure(),
         "gain_table_map": m.dng.as_ref().and_then(|d| d.gain_table_map_dims),
@@ -167,6 +193,16 @@ pub fn print_info(path: &Path, raw: &FlashRaw) {
     );
     if let Some(l) = &m.lens.model {
         println!("  Lens:          {l}");
+    }
+    let found = raw.lens_corrections(&Default::default());
+    if let Some(source) = found.source {
+        println!(
+            "  Lens data:     {}: distortion {}, chromatic aberration {}, vignetting {}",
+            source.name(),
+            found.distortion.status.name(),
+            found.chromatic_aberration.status.name(),
+            found.vignetting.status.name()
+        );
     }
     if let Some(t) = &m.capture_time {
         println!("  Captured:      {t}");

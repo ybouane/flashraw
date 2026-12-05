@@ -34,6 +34,27 @@
 #define FLASHRAW_ABI_VERSION 1
 
 /**
+ * `flashraw_decode_options.lens_correction`: correct geometric distortion.
+ */
+#define FLASHRAW_LENS_DISTORTION 1
+
+/**
+ * `flashraw_decode_options.lens_correction`: correct lateral chromatic aberration.
+ */
+#define FLASHRAW_LENS_CHROMATIC_ABERRATION 2
+
+/**
+ * `flashraw_decode_options.lens_correction`: correct vignetting.
+ */
+#define FLASHRAW_LENS_VIGNETTING 4
+
+/**
+ * `flashraw_decode_options.lens_correction`: also apply interpretations that samples do not
+ * confirm (`FLASHRAW_CORRECTION_UNVALIDATED_MODEL`).
+ */
+#define FLASHRAW_LENS_EXPERIMENTAL 8
+
+/**
  * Result of a fallible call. `FLASHRAW_OK` (0) is success; every other value is an error
  * whose details are available from `flashraw_last_error_message()` on the same thread.
  *
@@ -394,6 +415,130 @@ enum flashraw_tone
 typedef enum flashraw_tone flashraw_tone;
 #else
 typedef int32_t flashraw_tone;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
+ * The area returned after a geometric correction (`flashraw_decode_options.lens_crop`).
+ */
+enum flashraw_lens_crop
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : int32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+    /**
+     * The same size as without correction.
+     */
+    FLASHRAW_LENS_CROP_PRESERVE = 0,
+    /**
+     * The largest centred rectangle of the same shape the recorded image fills.
+     */
+    FLASHRAW_LENS_CROP_AUTO = 1,
+    /**
+     * A canvas holding the whole corrected field of view.
+     */
+    FLASHRAW_LENS_CROP_EXPAND = 2,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum flashraw_lens_crop flashraw_lens_crop;
+#else
+typedef int32_t flashraw_lens_crop;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
+ * Resampling of a geometric correction (`flashraw_decode_options.lens_resampling`).
+ */
+enum flashraw_lens_resampling
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : int32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+    /**
+     * Catmull-Rom cubic (the default).
+     */
+    FLASHRAW_LENS_RESAMPLING_BICUBIC = 0,
+    /**
+     * Two by two samples.
+     */
+    FLASHRAW_LENS_RESAMPLING_BILINEAR = 1,
+    /**
+     * Lanczos with three lobes.
+     */
+    FLASHRAW_LENS_RESAMPLING_LANCZOS3 = 2,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum flashraw_lens_resampling flashraw_lens_resampling;
+#else
+typedef int32_t flashraw_lens_resampling;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
+ * Where a file's lens calibration comes from (`flashraw_lens_info.source`).
+ */
+enum flashraw_lens_source
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : int32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+    FLASHRAW_LENS_SOURCE_NONE = 0,
+    FLASHRAW_LENS_SOURCE_DNG = 1,
+    FLASHRAW_LENS_SOURCE_SONY = 2,
+    FLASHRAW_LENS_SOURCE_PANASONIC = 3,
+    FLASHRAW_LENS_SOURCE_OLYMPUS = 4,
+    FLASHRAW_LENS_SOURCE_FUJIFILM = 5,
+    FLASHRAW_LENS_SOURCE_NIKON = 6,
+    FLASHRAW_LENS_SOURCE_CANON = 7,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum flashraw_lens_source flashraw_lens_source;
+#else
+typedef int32_t flashraw_lens_source;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
+ * Whether one correction can be had from a file.
+ */
+enum flashraw_correction_status
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : int32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+    /**
+     * The file records none.
+     */
+    FLASHRAW_CORRECTION_NOT_PRESENT = 0,
+    /**
+     * Recorded, interpreted and confirmed on samples.
+     */
+    FLASHRAW_CORRECTION_AVAILABLE = 1,
+    /**
+     * Already part of the decoded image.
+     */
+    FLASHRAW_CORRECTION_ALREADY_APPLIED = 2,
+    /**
+     * Recorded in a form FlashRaw does not read.
+     */
+    FLASHRAW_CORRECTION_UNSUPPORTED_LAYOUT = 3,
+    /**
+     * Readable, but not confirmed: applied only with `FLASHRAW_LENS_EXPERIMENTAL`.
+     */
+    FLASHRAW_CORRECTION_UNVALIDATED_MODEL = 4,
+    /**
+     * Recorded but damaged or implausible.
+     */
+    FLASHRAW_CORRECTION_INVALID_METADATA = 5,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum flashraw_correction_status flashraw_correction_status;
+#else
+typedef int32_t flashraw_correction_status;
 #endif // __STDC_VERSION__ >= 202311L
 #endif // __cplusplus
 
@@ -969,6 +1114,32 @@ typedef struct flashraw_color_matrix {
 } flashraw_color_matrix;
 
 /**
+ * What a file records about its lens (`flashraw_file_lens_info`). Set `size` first.
+ */
+typedef struct flashraw_lens_info {
+    /**
+     * `sizeof(flashraw_lens_info)`.
+     */
+    uint32_t size;
+    /**
+     * `flashraw_lens_source`.
+     */
+    int32_t source;
+    /**
+     * `flashraw_correction_status` of the distortion correction.
+     */
+    int32_t distortion;
+    /**
+     * `flashraw_correction_status` of the chromatic aberration correction.
+     */
+    int32_t chromatic_aberration;
+    /**
+     * `flashraw_correction_status` of the vignetting correction.
+     */
+    int32_t vignetting;
+} flashraw_lens_info;
+
+/**
  * An embedded preview (size-versioned output struct: set `size` before the call).
  */
 typedef struct flashraw_preview_info {
@@ -1189,7 +1360,56 @@ typedef struct flashraw_decode_options {
      * Reserved, zero.
      */
     uint32_t reserved3;
+    /**
+     * Lens correction of the RGB outputs from the calibration the camera embedded in the file:
+     * a combination of `FLASHRAW_LENS_*` flags; 0 (the default, also for callers built against
+     * an older header) applies none. CPU only (the GPU backend decodes on the CPU for it).
+     */
+    uint32_t lens_correction;
+    /**
+     * `flashraw_lens_crop`. Default `FLASHRAW_LENS_CROP_PRESERVE` (0).
+     */
+    int32_t lens_crop;
+    /**
+     * `flashraw_lens_resampling`. Default `FLASHRAW_LENS_RESAMPLING_BICUBIC` (0).
+     */
+    int32_t lens_resampling;
+    /**
+     * How much of the distortion correction to apply, 0 to 2 (default 1).
+     */
+    float lens_distortion_strength;
+    /**
+     * How much of the chromatic aberration correction to apply, 0 to 2 (default 1).
+     */
+    float lens_aberration_strength;
+    /**
+     * How much of the vignetting correction to apply, 0 to 2 (default 1).
+     */
+    float lens_vignetting_strength;
 } flashraw_decode_options;
+
+/**
+ * What a decode's lens correction did (`flashraw_frame_lens_report`). Set `size` first.
+ */
+typedef struct flashraw_lens_report {
+    /**
+     * `sizeof(flashraw_lens_report)`.
+     */
+    uint32_t size;
+    /**
+     * `FLASHRAW_LENS_*` flags of the corrections that were applied.
+     */
+    uint32_t applied;
+    /**
+     * `x, y, width, height` of the returned image (before orientation) in the corrected
+     * full-resolution coordinates of the active area.
+     */
+    int64_t area[4];
+    /**
+     * Pixels of the image that the sensor did not record.
+     */
+    uint64_t invalid_pixels;
+} flashraw_lens_report;
 
 /**
  * Decode statistics (size-versioned output struct: set `size` before the call).
@@ -1816,6 +2036,16 @@ bool flashraw_file_lens_focal_range(const struct flashraw_file *f, float *min, f
 size_t flashraw_file_preview_count(const struct flashraw_file *f);
 
 /**
+ * What the file records about its lens, and whether FlashRaw can correct it
+ * (`flashraw_decode_options.lens_correction`). No pixels are decoded.
+ *
+ * # Safety
+ * `f` must be NULL or a live handle; `out` a writable `flashraw_lens_info` whose `size` is set.
+ */
+flashraw_status flashraw_file_lens_info(const struct flashraw_file *f,
+                                        struct flashraw_lens_info *out);
+
+/**
  * Index of the largest embedded preview, or -1 when there is none.
  *
  * # Safety
@@ -1995,6 +2225,17 @@ bool flashraw_frame_tone_hint(const struct flashraw_frame *frame,
                               double *exposure,
                               const float **points,
                               size_t *count);
+
+/**
+ * What the lens correction of this decode did. Returns false (leaving `*out` untouched) when
+ * the decode did not ask for one, or on error.
+ *
+ * # Safety
+ * `frame` must be NULL or a live frame; `out` NULL or a writable `flashraw_lens_report` whose
+ * `size` is set.
+ */
+bool flashraw_frame_lens_report(const struct flashraw_frame *frame,
+                                struct flashraw_lens_report *out);
 
 /**
  * EXIF orientation (1-8) still to apply for display (1 for RGBA8, which has it applied).

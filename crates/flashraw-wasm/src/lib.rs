@@ -255,6 +255,11 @@ mod bindings {
             let map = self.raw.metadata().dng.as_ref().and_then(|d| d.gain_table_map.as_ref());
             map.map_or(JsValue::NULL, |m| js_sys::Float32Array::from(&m.gains[..]).into())
         }
+        /// What the file records about its lens, as JSON.
+        #[wasm_bindgen(js_name = lensCorrections)]
+        pub fn lens_corrections(&self) -> String {
+            json::lens_corrections(&self.raw.lens_corrections(&Default::default())).to_string()
+        }
         /// The sensor planes of an X3F file as stored (see `FlashRaw::foveon_sensor`).
         #[wasm_bindgen(js_name = foveonSensor)]
         pub fn foveon_sensor(&self) -> Result<JsValue, JsValue> {

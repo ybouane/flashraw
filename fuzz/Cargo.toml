@@ -132,3 +132,10 @@ path = "fuzz_targets/x3f.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "lens_correction"
+path = "fuzz_targets/lens_correction.rs"
+test = false
+doc = false
+bench = false

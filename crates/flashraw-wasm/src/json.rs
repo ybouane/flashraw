@@ -330,6 +330,21 @@ pub fn opcodes(f: &FrameInfo) -> Value {
                     "planes": planes.iter().map(|(kr, kt)| json!({ "kr": nums(kr), "kt": nums(kt) })).collect::<Vec<_>>(),
                     "center": [num(*cx), num(*cy)],
                 }),
+                Opcode::WarpFisheye { planes, cx, cy } if !planes.is_empty() => json!({
+                    "kind": "WarpFisheye",
+                    "planes": planes.iter().map(|k| json!({ "kr": nums(k) })).collect::<Vec<_>>(),
+                    "center": [num(*cx), num(*cy)],
+                }),
+                Opcode::WarpRectilinear2 { planes, cx, cy, reciprocal } if !planes.is_empty() => json!({
+                    "kind": "WarpRectilinear2",
+                    "planes": planes.iter().map(|p| json!({
+                        "kr": nums(&p.radial),
+                        "kt": nums(&p.tangential),
+                        "validRadius": nums(&p.valid_radius),
+                    })).collect::<Vec<_>>(),
+                    "center": [num(*cx), num(*cy)],
+                    "reciprocal": reciprocal,
+                }),
                 Opcode::FixVignetteRadial { k, cx, cy } => json!({
                     "kind": "FixVignetteRadial",
                     "k": nums(k),
@@ -463,6 +478,15 @@ pub fn frame(f: &RawFrame, requested_backend: &str) -> Value {
         "colorMatrices": colors(&f.color_matrices),
         "orientation": f.orientation.exif(),
         "toneHint": f.tone_hint.as_ref().map(|t| json!({ "exposure": num(t.exposure), "curve": t.curve })),
+        "lensCorrection": f.lens_correction.as_ref().map(|r| json!({
+            "source": r.source.map(|s| s.name()),
+            "distortion": r.distortion,
+            "chromaticAberration": r.chromatic_aberration,
+            "vignetting": r.vignetting,
+            "area": r.area,
+            "invalidPixels": r.invalid_pixels,
+            "notes": r.notes,
+        })),
         "backend": {
             "requested": requested_backend,
             "kind": if s.backend.gpu_adapter.is_some() { "gpu" } else { "cpu" },
@@ -479,6 +503,17 @@ pub fn frame(f: &RawFrame, requested_backend: &str) -> Value {
         "source": f.source.name(),
         "incomplete": f.is_incomplete(),
         "warnings": f.warnings().iter().map(warning).collect::<Vec<_>>(),
+    })
+}
+
+/// What a file records about its lens.
+pub fn lens_corrections(c: &flashraw::lens::LensCorrections) -> Value {
+    let part = |p: &flashraw::lens::CorrectionInfo| json!({ "status": p.status.name(), "note": p.note });
+    json!({
+        "source": c.source.map(|s| s.name()),
+        "distortion": part(&c.distortion),
+        "chromaticAberration": part(&c.chromatic_aberration),
+        "vignetting": part(&c.vignetting),
     })
 }
 

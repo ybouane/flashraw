@@ -911,3 +911,51 @@ fn a_header_without_the_cancel_field_still_works() {
         flashraw_file_free(f);
     }
 }
+
+#[test]
+fn lens_correction_options_and_reports() {
+    let f = open_path(&fixture("canon-a410-chdk.dng"));
+    let mut info = flashraw_lens_info {
+        size: std::mem::size_of::<flashraw_lens_info>() as u32,
+        source: -1,
+        distortion: -1,
+        chromatic_aberration: -1,
+        vignetting: -1,
+    };
+    // SAFETY: `f` is live for the whole test; the out pointers are valid.
+    unsafe {
+        assert_eq!(flashraw_file_lens_info(f, &mut info), flashraw_status::FLASHRAW_OK);
+        assert_eq!(info.source, flashraw_lens_source::FLASHRAW_LENS_SOURCE_NONE as i32);
+        assert_eq!(info.distortion, flashraw_correction_status::FLASHRAW_CORRECTION_NOT_PRESENT as i32);
+        let mut o = options();
+        o.output = flashraw_output_format::FLASHRAW_OUTPUT_RGBA8 as i32;
+        o.demosaic = flashraw_demosaic::FLASHRAW_DEMOSAIC_HALF_SIZE as i32;
+        let mut report = flashraw_lens_report {
+            size: std::mem::size_of::<flashraw_lens_report>() as u32,
+            applied: 99,
+            area: [0; 4],
+            invalid_pixels: 99,
+        };
+        // Not asked for: no report.
+        let fr = decode(f, &o).unwrap();
+        assert!(!flashraw_frame_lens_report(fr, &mut report));
+        flashraw_frame_free(fr);
+        o.lens_correction = FLASHRAW_LENS_DISTORTION | FLASHRAW_LENS_VIGNETTING;
+        let fr = decode(f, &o).unwrap();
+        assert!(flashraw_frame_lens_report(fr, &mut report));
+        assert_eq!((report.applied, report.invalid_pixels), (0, 0));
+        assert!(report.area[2] > 0 && report.area[3] > 0);
+        flashraw_frame_free(fr);
+        // Settings are checked, and only RGB outputs take them.
+        o.lens_crop = 7;
+        assert_eq!(decode(f, &o).unwrap_err(), flashraw_status::FLASHRAW_ERROR_INVALID_ARGUMENT);
+        o.lens_crop = 0;
+        o.lens_correction = 64;
+        assert_eq!(decode(f, &o).unwrap_err(), flashraw_status::FLASHRAW_ERROR_INVALID_ARGUMENT);
+        o.lens_correction = FLASHRAW_LENS_DISTORTION;
+        o.output = flashraw_output_format::FLASHRAW_OUTPUT_RAW_U16 as i32;
+        o.demosaic = flashraw_demosaic::FLASHRAW_DEMOSAIC_AUTO as i32;
+        assert_eq!(decode(f, &o).unwrap_err(), flashraw_status::FLASHRAW_ERROR_INVALID_ARGUMENT);
+        flashraw_file_free(f);
+    }
+}

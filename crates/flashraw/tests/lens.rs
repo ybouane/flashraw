@@ -1,0 +1,264 @@
+//! Lens correction end to end, on synthetic DNGs with warp and vignetting opcodes.
+
+use flashraw::lens::{CorrectionStatus, LensCorrectionOptions, LensCrop, LensSource, LensStep, Resampling};
+use flashraw::{Backend, DecodeOptions, Demosaic, Error, FlashRaw, OutputFormat, RawFrame, Rect};
+
+mod common;
+use common::synthetic::dng_with;
+
+const W: u32 = 192;
+const H: u32 = 128;
+
+/// `OpcodeList3` holding `(id, parameters)` entries.
+fn opcode_list(ops: &[(u32, Vec<u8>)]) -> (u16, u16, u32, Vec<u8>) {
+    let mut list = (ops.len() as u32).to_be_bytes().to_vec();
+    for (id, body) in ops {
+        for v in [*id, 0x0103_0000, 0, body.len() as u32] {
+            list.extend(v.to_be_bytes());
+        }
+        list.extend(body);
+    }
+    (0xC74E, 7, list.len() as u32, list)
+}
+
+fn doubles(v: &[f64]) -> Vec<u8> {
+    v.iter().flat_map(|x| x.to_bits().to_be_bytes()).collect()
+}
+
+/// A WarpRectilinear of three planes with the radial coefficients `k` and a centred axis.
+fn warp(k: [[f64; 4]; 3]) -> (u32, Vec<u8>) {
+    let mut body = 3u32.to_be_bytes().to_vec();
+    for plane in k {
+        body.extend(doubles(&plane));
+        body.extend(doubles(&[0.0, 0.0]));
+    }
+    body.extend(doubles(&[0.5, 0.5]));
+    (1, body)
+}
+
+fn vignette(k0: f64) -> (u32, Vec<u8>) {
+    (3, doubles(&[k0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.5]))
+}
+
+fn file(ops: &[(u32, Vec<u8>)]) -> Vec<u8> {
+    dng_with(W, H, 2, &[0, 1, 1, 2], 0.0, &[opcode_list(ops)])
+}
+
+fn options(lens: Option<LensCorrectionOptions>) -> DecodeOptions {
+    DecodeOptions {
+        lens_correction: lens,
+        demosaic: Demosaic::Bilinear,
+        backend: Backend::Cpu,
+        ..DecodeOptions::new(OutputFormat::LinearRgbF32)
+    }
+}
+
+fn decode(bytes: &[u8], opts: DecodeOptions) -> RawFrame {
+    FlashRaw::open(bytes).unwrap().decode(opts).unwrap()
+}
+
+fn pixels(f: &RawFrame) -> &[f32] {
+    f.as_f32().unwrap()
+}
+
+fn zoom(k0: f64) -> (u32, Vec<u8>) {
+    warp([[k0, 0.0, 0.0, 0.0]; 3])
+}
+
+fn bilinear() -> LensCorrectionOptions {
+    LensCorrectionOptions { resampling: Resampling::Bilinear, ..Default::default() }
+}
+
+#[test]
+fn warps_apply_only_on_request() {
+    let bytes = file(&[zoom(0.9)]);
+    let plain = file(&[]);
+    // Without the option the warp is ignored, as before.
+    assert!(pixels(&decode(&bytes, options(None))) == pixels(&decode(&plain, options(None))));
+    let flat = decode(&bytes, options(None));
+    assert!(flat.lens_correction.is_none());
+    let f = decode(&bytes, options(Some(bilinear())));
+    let report = f.lens_correction.clone().unwrap();
+    assert_eq!(report.source, Some(LensSource::DngOpcodes));
+    assert!(report.distortion && !report.chromatic_aberration && !report.vignetting);
+    assert_eq!((report.area, report.invalid_pixels), ([0, 0, W.into(), H.into()], 0));
+    assert_eq!((f.width, f.height), (W, H));
+    // The warp k0 = 0.9 samples c + 0.9 (p - c): compare with that resampling of the
+    // uncorrected image.
+    let src = pixels(&flat);
+    let (cx, cy) = (f64::from(W - 1) / 2.0, f64::from(H - 1) / 2.0);
+    let mut worst = 0.0f32;
+    for y in 2..H - 2 {
+        for x in 2..W - 2 {
+            let (sx, sy) = (cx + 0.9 * (f64::from(x) - cx), cy + 0.9 * (f64::from(y) - cy));
+            let (ix, iy) = (sx as usize, sy as usize);
+            let (fx, fy) = ((sx - ix as f64) as f32, (sy - iy as f64) as f32);
+            for c in 0..3 {
+                let at = |x: usize, y: usize| src[(y * W as usize + x) * 3 + c];
+                let top = at(ix, iy) * (1.0 - fx) + at(ix + 1, iy) * fx;
+                let bottom = at(ix, iy + 1) * (1.0 - fx) + at(ix + 1, iy + 1) * fx;
+                let want = top * (1.0 - fy) + bottom * fy;
+                worst = worst.max((pixels(&f)[((y * W + x) * 3) as usize + c] - want).abs());
+            }
+        }
+    }
+    assert!(worst < 2e-4, "{worst}");
+}
+
+#[test]
+fn an_identity_warp_changes_nothing() {
+    let bytes = file(&[zoom(1.0)]);
+    let f = decode(&bytes, options(Some(bilinear())));
+    let flat = decode(&bytes, options(None));
+    let worst = pixels(&f).iter().zip(pixels(&flat)).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+    assert!(worst < 1e-6, "{worst}");
+    let report = f.lens_correction.unwrap();
+    assert!(!report.distortion);
+    assert!(report.notes.iter().any(|n| n.starts_with("distortion not corrected")), "{:?}", report.notes);
+}
+
+#[test]
+fn per_plane_warps_correct_aberration_alone() {
+    let bytes = file(&[warp([[1.02, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0], [0.98, 0.0, 0.0, 0.0]])]);
+    let raw = FlashRaw::open(&bytes[..]).unwrap();
+    let found = raw.lens_corrections(&Default::default());
+    assert_eq!(found.chromatic_aberration.status, CorrectionStatus::Available);
+    assert_eq!(found.distortion.status, CorrectionStatus::NotPresent);
+    let [LensStep::Warp(w)] = &found.model.steps[..] else { panic!("{:?}", found.model) };
+    assert!(w.has_aberration() && !w.distorts());
+    let flat = decode(&bytes, options(None));
+    let f = decode(&bytes, options(Some(bilinear())));
+    // Green stays, red and blue move.
+    let channel = |p: &[f32], c: usize| p.iter().skip(c).step_by(3).copied().collect::<Vec<_>>();
+    let differs =
+        |c: usize| channel(pixels(&f), c).iter().zip(channel(pixels(&flat), c)).any(|(a, b)| (a - b).abs() > 1e-3);
+    assert!(differs(0) && !differs(1) && differs(2));
+    // Switched off, nothing moves.
+    let off = LensCorrectionOptions { chromatic_aberration: false, ..bilinear() };
+    let g = decode(&bytes, options(Some(off)));
+    assert!(pixels(&g).iter().zip(pixels(&flat)).all(|(a, b)| (a - b).abs() < 1e-6));
+}
+
+#[test]
+fn vignetting_follows_the_lens_setting_when_given() {
+    let bytes = file(&[vignette(0.5)]);
+    let plain = file(&[]);
+    let flat = decode(&plain, options(None));
+    // The opcode is part of the default decode.
+    let default = decode(&bytes, options(None));
+    assert!(pixels(&default) != pixels(&flat));
+    // Asked for through the lens options, it is the same correction.
+    let on = decode(&bytes, options(Some(bilinear())));
+    assert!(on.lens_correction.as_ref().unwrap().vignetting);
+    let worst = pixels(&on).iter().zip(pixels(&default)).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+    assert!(worst < 2e-3, "{worst}");
+    // Switched off there, it is left out.
+    let off = LensCorrectionOptions { vignetting: false, ..bilinear() };
+    let off = decode(&bytes, options(Some(off)));
+    assert!(pixels(&off).iter().zip(pixels(&flat)).all(|(a, b)| (a - b).abs() < 1e-6));
+    // Half strength lies in between.
+    let half = LensCorrectionOptions { vignetting_strength: 0.5, ..bilinear() };
+    let half = decode(&bytes, options(Some(half)));
+    let corner = 0;
+    assert!(pixels(&flat)[corner] < pixels(&half)[corner] && pixels(&half)[corner] < pixels(&on)[corner]);
+}
+
+#[test]
+fn crop_policies() {
+    // k0 = 1.1 reaches outside the sensor, k0 = 0.9 leaves part of it unused.
+    let outwards = file(&[zoom(1.1)]);
+    let with = |crop| options(Some(LensCorrectionOptions { crop, ..bilinear() }));
+    let keep = decode(&outwards, with(LensCrop::PreserveCanvas));
+    assert_eq!((keep.width, keep.height), (W, H));
+    assert!(keep.lens_correction.as_ref().unwrap().invalid_pixels > 0);
+    let auto = decode(&outwards, with(LensCrop::AutoCrop));
+    let report = auto.lens_correction.clone().unwrap();
+    assert!(auto.width < W && auto.height < H && auto.width > W / 2);
+    assert_eq!(report.invalid_pixels, 0);
+    assert_eq!(report.area[2..], [i64::from(auto.width), i64::from(auto.height)]);
+    let inwards = file(&[zoom(0.9)]);
+    let wide = decode(&inwards, with(LensCrop::ExpandCanvas));
+    let report = wide.lens_correction.clone().unwrap();
+    assert!(wide.width > W && wide.height > H, "{}x{}", wide.width, wide.height);
+    assert!(report.area[0] < 0 && report.area[1] < 0);
+    assert_eq!(pixels(&wide).len(), (wide.width * wide.height * 3) as usize);
+}
+
+#[test]
+fn regions_and_half_size() {
+    let bytes = file(&[vignette(0.3), zoom(0.95)]);
+    let full = decode(&bytes, options(Some(bilinear())));
+    let region = Rect::new(40, 20, 64, 48);
+    let part = decode(&bytes, DecodeOptions { region: Some(region), ..options(Some(bilinear())) });
+    assert_eq!((part.width, part.height, part.origin), (64, 48, (40, 20)));
+    for y in 0..48 {
+        let a = &pixels(&part)[y * 64 * 3..][..64 * 3];
+        let b = &pixels(&full)[((y + 20) * W as usize + 40) * 3..][..64 * 3];
+        // The grid of the region starts elsewhere: equal within its interpolation.
+        assert!(a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-4), "row {y}");
+    }
+    let half = decode(&bytes, DecodeOptions { demosaic: Demosaic::HalfSize, ..options(Some(bilinear())) });
+    assert_eq!((half.width, half.height), (W / 2, H / 2));
+    assert!(half.lens_correction.unwrap().distortion);
+    // Display outputs go through the same pass.
+    let rgba =
+        decode(&bytes, DecodeOptions { lens_correction: Some(bilinear()), ..DecodeOptions::new(OutputFormat::Rgba8) });
+    assert_eq!((rgba.width, rgba.height, rgba.cpp), (W, H, 4));
+}
+
+#[test]
+fn threads_and_filters_agree() {
+    let bytes = file(&[zoom(0.93)]);
+    for resampling in [Resampling::Bilinear, Resampling::Bicubic, Resampling::Lanczos3] {
+        let lens = LensCorrectionOptions { resampling, ..Default::default() };
+        let one = decode(&bytes, DecodeOptions { threads: Some(1), ..options(Some(lens)) });
+        let four = decode(&bytes, DecodeOptions { threads: Some(4), ..options(Some(lens)) });
+        assert!(pixels(&one) == pixels(&four), "{resampling:?}");
+    }
+}
+
+#[test]
+fn settings_are_checked() {
+    let bytes = file(&[zoom(0.9)]);
+    let raw = FlashRaw::open(&bytes[..]).unwrap();
+    let invalid = |o: DecodeOptions| matches!(raw.decode(o), Err(Error::InvalidArgument(_)));
+    let lens = Some(LensCorrectionOptions::default());
+    assert!(invalid(DecodeOptions { lens_correction: lens, ..DecodeOptions::new(OutputFormat::RawU16) }));
+    assert!(invalid(DecodeOptions { lens_correction: lens, ..DecodeOptions::new(OutputFormat::NormalizedF32) }));
+    let bad = LensCorrectionOptions { distortion_strength: 3.0, ..Default::default() };
+    assert!(invalid(options(Some(bad))));
+    assert!(invalid(DecodeOptions { chromatic_aberration: true, ..options(lens) }));
+    let estimate = LensCorrectionOptions { chromatic_aberration: false, ..Default::default() };
+    assert!(!invalid(DecodeOptions { chromatic_aberration: true, ..options(Some(estimate)) }));
+}
+
+#[test]
+fn files_without_calibration_say_so() {
+    let bytes = file(&[]);
+    let f = decode(&bytes, options(Some(bilinear())));
+    let report = f.lens_correction.clone().unwrap();
+    assert_eq!(report.source, None);
+    assert!(!report.distortion && !report.chromatic_aberration && !report.vignetting);
+    assert_eq!(report.notes.len(), 3);
+    assert!(pixels(&f) == pixels(&decode(&bytes, options(None))));
+    let raw = FlashRaw::open(&bytes[..]).unwrap();
+    assert!(raw.lens_sampling_grid(&Default::default(), 16).is_none());
+    assert!(raw.lens_corrections(&Default::default()).model.steps.is_empty());
+}
+
+#[test]
+fn grid_and_external_images() {
+    let bytes = file(&[zoom(0.9)]);
+    let raw = FlashRaw::open(&bytes[..]).unwrap();
+    let grid = raw.lens_sampling_grid(&Default::default(), 16).unwrap();
+    assert_eq!((grid.width, grid.height, grid.columns, grid.rows), (W, H, 13, 9));
+    let s = grid.source(1, 0.0, 0.0);
+    assert!((s[0] - (95.5 - 0.9 * 95.5) as f32).abs() < 1e-3 && (s[1] - (63.5 - 0.9 * 63.5) as f32).abs() < 1e-3);
+    let flat = decode(&bytes, options(None));
+    let out = flashraw::lens::correct_image(&raw, pixels(&flat), W, H, &bilinear()).unwrap();
+    assert_eq!((out.width, out.height), (W, H));
+    let decoded = decode(&bytes, options(Some(bilinear())));
+    let worst = out.rgb.iter().zip(pixels(&decoded)).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+    assert!(worst < 2e-4, "{worst}");
+    assert!(flashraw::lens::correct_image(&raw, pixels(&flat), W - 1, H, &bilinear()).is_err());
+}

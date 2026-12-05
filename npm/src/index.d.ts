@@ -587,6 +587,55 @@ export interface DecodeWarning extends Omit<CorruptInfo, 'message'> {
   message: string;
 }
 
+/** Lens correction settings (`decode({ lensCorrection })`). Everything defaults to on, strength 1. */
+export interface LensCorrectionOptions {
+  distortion?: boolean;
+  chromaticAberration?: boolean;
+  vignetting?: boolean;
+  /** 0 to 2. */
+  distortionStrength?: number;
+  chromaticAberrationStrength?: number;
+  vignettingStrength?: number;
+  /** `'preserve'` (default): same size; `'auto'`: crop to the recorded area; `'expand'`: keep the whole field of view. */
+  crop?: 'preserve' | 'auto' | 'expand';
+  /** Default `'bicubic'`. */
+  resampling?: 'bilinear' | 'bicubic' | 'lanczos3';
+  /** Also apply interpretations that samples do not confirm. */
+  allowExperimental?: boolean;
+}
+
+export type LensSource = 'dng' | 'sony' | 'panasonic' | 'olympus' | 'fujifilm' | 'nikon' | 'canon';
+
+export type CorrectionStatus =
+  | 'available'
+  | 'already-applied'
+  | 'unsupported-layout'
+  | 'unvalidated-model'
+  | 'invalid-metadata'
+  | 'not-present';
+
+/** What a file records about its lens (`FlashRaw#lensCorrections()`). */
+export interface LensCorrections {
+  source: LensSource | null;
+  distortion: { status: CorrectionStatus; note: string | null };
+  chromaticAberration: { status: CorrectionStatus; note: string | null };
+  vignetting: { status: CorrectionStatus; note: string | null };
+}
+
+/** What a decode's lens correction did. */
+export interface LensReport {
+  source: LensSource | null;
+  distortion: boolean;
+  chromaticAberration: boolean;
+  vignetting: boolean;
+  /** `[x, y, width, height]` of the image in the corrected coordinates of the active area. */
+  area: [number, number, number, number];
+  /** Pixels the sensor did not record. */
+  invalidPixels: number;
+  /** What was not corrected, and why. */
+  notes: string[];
+}
+
 export interface DecodeOptions {
   backend?: Backend;
   /** What to do when `backend: "gpu"` / a `gpu-*` output is unavailable: decode on the CPU (default) or throw. */
@@ -689,9 +738,16 @@ export interface DecodeOptions {
   whitePoint?: number;
   /**
    * Apply DNG opcode lists (bad pixels, lens-shading gain maps, vignetting) in their
-   * specified stages. Geometric opcodes are never applied. Default true.
+   * specified stages. Geometric opcodes are applied only through `lensCorrection`. Default true.
    */
   applyOpcodes?: boolean;
+  /**
+   * RGB outputs: correct distortion, chromatic aberration and vignetting from the calibration
+   * the camera embedded in the file. `true` applies what the file supports; an object chooses
+   * parts, strengths, cropping and resampling. `frame.lensCorrection` says what was done.
+   * CPU only (the WebGPU build falls back to the CPU for it). Default `false`.
+   */
+  lensCorrection?: boolean | LensCorrectionOptions;
   /**
    * `linear-rgb` outputs: multiply each pixel by the gain of the file's DNG gain table map (the
    * local tone mapping of ProRAW and other phone DNGs), for doing your own tone mapping. The
@@ -853,6 +909,8 @@ export interface FrameFields<O extends OutputFormat = OutputFormat> {
    * outputs, preview frames and camera profiles with their own tone curve.
    */
   toneHint: { exposure: number; curve: [number, number][] } | null;
+  /** What the lens correction did; `null` when none was asked for. */
+  lensCorrection: LensReport | null;
   /** Colour space of the RGB samples (`'custom'` after `outputProfile`; `'srgb'` for raw outputs). */
   colorSpace: ColorSpace | 'custom';
   /** ICC profile describing the RGB samples, for tagging files; null for raw outputs and preview frames. */
@@ -1050,6 +1108,8 @@ export declare class FlashRaw {
    * have it applied instead, see the `applyGainTableMap` decode option.
    */
   gainTableMap(): Promise<Float32Array | null>;
+  /** What the file records about its lens, and whether FlashRaw can correct it. */
+  lensCorrections(): Promise<LensCorrections>;
   /** XMP packet (UTF-8 XML bytes, a copy), or null when the file has none. */
   xmpBytes(): Promise<Uint8Array | null>;
 

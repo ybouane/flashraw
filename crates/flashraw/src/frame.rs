@@ -249,6 +249,9 @@ pub struct RawFrame {
     /// for other outputs, preview frames and decodes through a camera profile with its own tone
     /// curve.
     pub tone_hint: Option<ToneHint>,
+    /// What the lens correction did; `None` unless
+    /// [`crate::DecodeOptions::lens_correction`] was set.
+    pub lens_correction: Option<crate::lens::LensReport>,
 }
 
 impl RawFrame {

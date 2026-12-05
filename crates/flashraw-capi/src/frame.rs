@@ -76,6 +76,12 @@ pub(crate) fn default_decode_options() -> flashraw_decode_options {
         reserved2: 0,
         apply_gain_table_map: 0,
         reserved3: 0,
+        lens_correction: 0,
+        lens_crop: flashraw_lens_crop::FLASHRAW_LENS_CROP_PRESERVE as i32,
+        lens_resampling: flashraw_lens_resampling::FLASHRAW_LENS_RESAMPLING_BICUBIC as i32,
+        lens_distortion_strength: 1.0,
+        lens_aberration_strength: 1.0,
+        lens_vignetting_strength: 1.0,
     }
 }
 
@@ -133,6 +139,7 @@ pub(crate) fn to_decode_options(
         white_point: o.white_point,
         preview_fallback: o.preview_fallback != 0,
         color_space: color_space_from(o.color_space)?,
+        lens_correction: lens_from(o)?,
         output_profile: None,
         camera_profile: None,
         // SAFETY: a non-null `cancel` is a live token for the duration of the call (documented on the field).
@@ -297,6 +304,34 @@ pub unsafe extern "C" fn flashraw_frame_tone_hint(
                 *p = hint.curve.len();
             }
         }
+        Ok(true)
+    })
+}
+
+/// What the lens correction of this decode did. Returns false (leaving `*out` untouched) when
+/// the decode did not ask for one, or on error.
+///
+/// # Safety
+/// `frame` must be NULL or a live frame; `out` NULL or a writable `flashraw_lens_report` whose
+/// `size` is set.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn flashraw_frame_lens_report(
+    frame: *const flashraw_frame,
+    out: *mut flashraw_lens_report,
+) -> bool {
+    with_frame(frame, false, |f| {
+        let Some(r) = &f.frame.lens_correction else { return Ok(false) };
+        let flag = |on: bool, bit: u32| if on { bit } else { 0 };
+        let v = flashraw_lens_report {
+            size: std::mem::size_of::<flashraw_lens_report>() as u32,
+            applied: flag(r.distortion, FLASHRAW_LENS_DISTORTION)
+                | flag(r.chromatic_aberration, FLASHRAW_LENS_CHROMATIC_ABERRATION)
+                | flag(r.vignetting, FLASHRAW_LENS_VIGNETTING),
+            area: r.area,
+            invalid_pixels: r.invalid_pixels,
+        };
+        // SAFETY: caller contract on `out`.
+        unsafe { write_versioned(out, &v, "out") }?;
         Ok(true)
     })
 }

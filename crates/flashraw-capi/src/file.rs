@@ -695,6 +695,32 @@ fn preview_index(f: &flashraw_file, largest: bool) -> i64 {
     p.and_then(|p| f.raw.previews().iter().position(|x| std::ptr::eq(x, p))).map_or(-1, |i| i as i64)
 }
 
+/// What the file records about its lens, and whether FlashRaw can correct it
+/// (`flashraw_decode_options.lens_correction`). No pixels are decoded.
+///
+/// # Safety
+/// `f` must be NULL or a live handle; `out` a writable `flashraw_lens_info` whose `size` is set.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn flashraw_file_lens_info(
+    f: *const flashraw_file,
+    out: *mut flashraw_lens_info,
+) -> flashraw_status {
+    guard(|| {
+        // SAFETY: caller contract on `f`.
+        let f = unsafe { file_ref(f) }?;
+        let found = f.raw.lens_corrections(&flashraw::lens::LensCorrectionOptions::default());
+        let v = flashraw_lens_info {
+            size: std::mem::size_of::<flashraw_lens_info>() as u32,
+            source: lens_source_code(found.source),
+            distortion: correction_status_code(found.distortion.status),
+            chromatic_aberration: correction_status_code(found.chromatic_aberration.status),
+            vignetting: correction_status_code(found.vignetting.status),
+        };
+        // SAFETY: caller contract on `out`.
+        unsafe { write_versioned(out, &v, "out") }
+    })
+}
+
 /// Index of the largest embedded preview, or -1 when there is none.
 ///
 /// # Safety

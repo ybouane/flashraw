@@ -101,6 +101,12 @@ pub(crate) fn preview_frame(raw: &FlashRaw<'_>, opts: &DecodeOptions, cause: Err
         color_space: crate::ColorSpace::Srgb,
         icc: None,
         tone_hint: None,
+        lens_correction: opts.lens_correction.map(|o| {
+            let mut report = crate::lens::plan(raw, &o).report();
+            (report.distortion, report.chromatic_aberration, report.vignetting) = (false, false, false);
+            report.notes = vec!["the preview is the camera's own rendering; it was not corrected".to_string()];
+            report
+        }),
     })
 }
 

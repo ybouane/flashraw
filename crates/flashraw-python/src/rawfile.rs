@@ -433,6 +433,7 @@ impl RawFile {
             chroma_noise_reduction: 0.0,
             chromatic_aberration: false,
             apply_opcodes,
+            lens_correction: None,
             apply_gain_table_map: false,
             limits,
             corruption_policy: policy,
@@ -535,6 +536,31 @@ impl RawFile {
             )),
         }
     }
+}
+
+/// `(distortion, aberration, vignetting, their strengths, crop, resampling, experimental)`.
+type LensArgs<'py> =
+    (bool, bool, bool, (f32, f32, f32), Bound<'py, pyo3::types::PyString>, Bound<'py, pyo3::types::PyString>, bool);
+
+fn lens_options(py: Python<'_>, a: LensArgs<'_>) -> PyResult<flashraw::lens::LensCorrectionOptions> {
+    use flashraw::lens::{LensCorrectionOptions, LensCrop, Resampling};
+    let (distortion, chromatic_aberration, vignetting, strengths, crop, resampling, allow_experimental) = a;
+    let crop = crop.to_cow()?;
+    let resampling = resampling.to_cow()?;
+    Ok(LensCorrectionOptions {
+        distortion,
+        chromatic_aberration,
+        vignetting,
+        distortion_strength: strengths.0,
+        chromatic_aberration_strength: strengths.1,
+        vignetting_strength: strengths.2,
+        crop: LensCrop::from_name(&crop)
+            .ok_or_else(|| invalid(py, format!("unknown lens crop {crop:?} (expected preserve, auto or expand)")))?,
+        resampling: Resampling::from_name(&resampling).ok_or_else(|| {
+            invalid(py, format!("unknown resampling {resampling:?} (expected bilinear, bicubic or lanczos3)"))
+        })?,
+        allow_experimental,
+    })
 }
 
 #[pymethods]
@@ -701,7 +727,8 @@ impl RawFile {
         intent="perceptual", black_point_compensation=false, highlights="auto", white_balance="as-shot",
         camera_profile=None, camera_profile_embedded=false, chromatic_aberration=false,
         noise_reduction="auto", white_balance_multipliers=None, luma_noise_reduction=0.0,
-        chroma_noise_reduction=0.0, tone="auto", cancel=None, apply_gain_table_map=false
+        chroma_noise_reduction=0.0, tone="auto", cancel=None, apply_gain_table_map=false,
+        lens_correction=None
     ))]
     #[allow(clippy::too_many_arguments)]
     fn decode<'py>(
@@ -736,6 +763,7 @@ impl RawFile {
         tone: &str,
         cancel: Option<PyRef<'py, crate::cancel::PyCancelToken>>,
         apply_gain_table_map: bool,
+        lens_correction: Option<LensArgs<'py>>,
     ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
         if camera_profile.is_some() && camera_profile_embedded {
             return Err(invalid(py, "`camera_profile` is either a profile or \"embedded\", not both"));
@@ -772,12 +800,19 @@ impl RawFile {
         req.opts.tone = flashraw::Tone::parse(tone)
             .ok_or_else(|| invalid(py, format!("unknown tone {tone:?} (expected auto, linear or standard)")))?;
         req.opts.apply_gain_table_map = apply_gain_table_map;
+        req.opts.lens_correction = lens_correction.map(|l| lens_options(py, l)).transpose()?;
         req.embedded_profile = camera_profile_embedded;
         req.opts.cancel = cancel.map(|c| c.token.clone());
         if let Some(bytes) = camera_profile {
             req.opts.camera_profile = Some(flashraw::CameraProfile::from_dcp(bytes).map_err(|e| to_pyerr(py, e))?);
         }
         self.run_decode(py, req)
+    }
+
+    /// What the file records about its lens, as a dict.
+    fn lens_corrections<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let found = self.with(py, |raw| Ok(raw.lens_corrections(&Default::default())))?;
+        convert::to_py(py, &convert::lens_corrections(&found))
     }
 
     /// The gains of the DNG gain table map as native-endian float32 bytes, or `None`.

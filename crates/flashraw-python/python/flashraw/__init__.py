@@ -59,6 +59,10 @@ from ._types import (
     Exposure,
     FrameInfo,
     ToneHint,
+    LensCorrection,
+    CorrectionInfo,
+    LensCorrections,
+    LensReport,
     Gps,
     Lens,
     Metadata,
@@ -121,6 +125,10 @@ __all__ = [
     "Metadata",
     "FrameInfo",
     "ToneHint",
+    "LensCorrection",
+    "CorrectionInfo",
+    "LensCorrections",
+    "LensReport",
     "RandomAccess",
     "Capabilities",
     "TileInfo",
@@ -232,6 +240,7 @@ class Frame:
         "warnings",
         "source",
         "tone_hint",
+        "lens_correction",
         "color_space",
         "icc_profile",
         "metadata",
@@ -273,6 +282,8 @@ class Frame:
     #: Linear RGB outputs: how the finished photo would continue (:class:`ToneHint`);
     #: ``None`` otherwise.
     tone_hint: Optional[ToneHint]
+    #: What the lens correction did (:class:`LensReport`); ``None`` when none was asked for.
+    lens_correction: Optional[LensReport]
 
     def __init__(self, array: "npt.NDArray[Any]", info: Dict[str, Any], metadata: Metadata, wall_ms: float = 0.0) -> None:
         self.array = array
@@ -298,6 +309,7 @@ class Frame:
         self.warnings = tuple(DecodeWarning._from(w) for w in info["warnings"])
         self.source = info.get("source", "sensor")
         self.tone_hint = ToneHint._from(info.get("tone_hint"))
+        self.lens_correction = LensReport._from(info.get("lens_correction"))
         self.color_space = info.get("color_space", "srgb")
         self.icc_profile = info.get("icc_profile")
         self.metadata = metadata
@@ -685,6 +697,7 @@ class RawFile:
         tone: str = "auto",
         cancel: Optional["CancelToken"] = None,
         apply_gain_table_map: bool = False,
+        lens_correction: Union[bool, LensCorrection, None] = None,
     ) -> Frame:
         """Decode the sensor data. The GIL is released while decoding.
 
@@ -777,12 +790,18 @@ class RawFile:
                 file's tone curve (``metadata.dng.profile.tone_curve_points``), afterwards. Files
                 without a map are unchanged; the display outputs apply it anyway
                 (``tone="standard"``); ``"linear-rgb16"`` is rejected.
+            lens_correction: RGB outputs: correct distortion, chromatic aberration and
+                vignetting from the calibration the camera embedded in the file. ``True``
+                applies what the file supports; a :class:`LensCorrection` chooses parts,
+                strengths, cropping and resampling. :attr:`Frame.lens_correction` says what
+                was done; :meth:`lens_corrections` says what a file offers.
             cancel: a :class:`CancelToken`. Calling its ``cancel()`` from another thread makes this
                 decode raise :class:`CancelledError` soon after (within a few milliseconds, once the
                 running chunk, strip or band finishes) instead of finishing, and frees its cores.
                 A token that is already cancelled stops the decode at once.
         """
         profile, embedded = _camera_profile(camera_profile)
+        lens = LensCorrection() if lens_correction is True else lens_correction or None
         t0 = time.perf_counter()
         array, info = self._native.decode(
             output,
@@ -814,8 +833,14 @@ class RawFile:
             tone,
             cancel,
             apply_gain_table_map,
+            None if lens is None else lens._args(),
         )
         return Frame(array, info, self.metadata, (time.perf_counter() - t0) * 1e3)
+
+    def lens_corrections(self) -> LensCorrections:
+        """What the file records about its lens, and whether FlashRaw can correct it
+        (``decode(lens_correction=True)``). No pixels are decoded."""
+        return LensCorrections._from(self._native.lens_corrections())
 
     def decode_region(self, region: RectLike, output: str, **options: Any) -> Frame:
         """Decode only ``region`` (sensor-buffer coordinates); see :meth:`decode`."""

@@ -480,8 +480,16 @@ pub struct DecodeOptions {
     /// decodes on the CPU for it). Default: false.
     pub chromatic_aberration: bool,
     /// Apply DNG opcode lists (bad pixels, lens-shading gain maps, ...) in their
-    /// specified stages. Geometric opcodes are never applied. Default: true.
+    /// specified stages. Geometric opcodes are applied only through
+    /// [`DecodeOptions::lens_correction`]. Default: true.
     pub apply_opcodes: bool,
+    /// Correct the lens from the calibration the camera embedded in the file: distortion,
+    /// lateral chromatic aberration and vignetting ([`crate::lens`]). RGB outputs only; the
+    /// result of what was and was not corrected is [`crate::RawFrame::lens_correction`].
+    /// With it, a DNG's warp opcodes are applied and its `FixVignetteRadial` follows the
+    /// vignetting setting here instead of [`DecodeOptions::apply_opcodes`]. CPU only (the GPU
+    /// backend decodes on the CPU for it). Default: `None`.
+    pub lens_correction: Option<crate::lens::LensCorrectionOptions>,
     /// Apply the DNG gain table map (`ProfileGainTableMap`, the local tone mapping of ProRAW and
     /// other phone DNGs) to the linear outputs [`OutputFormat::LinearRgbF32`],
     /// [`OutputFormat::LinearRgbF16`] and [`OutputFormat::GpuLinearRgbF32`], for applications that
@@ -604,6 +612,7 @@ impl DecodeOptions {
             chroma_noise_reduction: 0.0,
             chromatic_aberration: false,
             apply_opcodes: true,
+            lens_correction: None,
             apply_gain_table_map: false,
             limits: Limits::default(),
             corruption_policy: CorruptionPolicy::Recover,
@@ -643,6 +652,7 @@ impl DecodeOptions {
             ("color_space", self.color_space != ColorSpace::Srgb),
             ("output_profile", self.output_profile.is_some()),
             ("camera_profile", self.camera_profile.is_some()),
+            ("lens_correction", self.lens_correction.is_some()),
         ];
         let not_applicable = |name: &str, why: &str| {
             Err(Error::InvalidArgument(format!("`{name}` does not apply to {} output: {why}", out.name())))
@@ -657,6 +667,16 @@ impl DecodeOptions {
             }
         } else if self.tone == Tone::Standard {
             return not_applicable("tone", "linear outputs have no tone curve (see RawFrame::tone_hint)");
+        }
+        if let Some(lens) = &self.lens_correction {
+            lens.validate()?;
+            if self.chromatic_aberration && lens.chromatic_aberration {
+                return Err(Error::InvalidArgument(
+                    "`chromatic_aberration` (estimated from the frame) and `lens_correction.chromatic_aberration` \
+                     (from the file's calibration) would correct the same thing twice; switch one off"
+                        .into(),
+                ));
+            }
         }
         // Sensor outputs keep the `Auto`s, so that resolving twice gives the same options.
         if !sensor && self.highlights == Highlights::Auto {

@@ -5,6 +5,7 @@
 //! description; the JS layer decides whether to copy the pixels out or hand back a view.
 
 use crate::json;
+use flashraw::lens::{LensCorrectionOptions, LensCrop, Resampling};
 use flashraw::x3f::CamfMode;
 use flashraw::{
     Backend, CorruptionPolicy, DecodeOptions, Demosaic, Error, FlashRaw, Limits, OpenOptions, OutputFormat,
@@ -216,6 +217,48 @@ pub fn parse_open_options(s: &str) -> ApiResult<OpenOptions> {
     Ok(OpenOptions::default().with_limits(limits_from(v.get("limits"))?).with_camf(camf).with_strict_camf(strict))
 }
 
+/// `lensCorrection`: `true`, `false` or an object of what to correct and how.
+fn parse_lens_correction(v: Option<&Value>) -> ApiResult<Option<LensCorrectionOptions>> {
+    let object = match v {
+        None | Some(Value::Null | Value::Bool(false)) => return Ok(None),
+        Some(Value::Bool(true)) => return Ok(Some(LensCorrectionOptions::default())),
+        Some(Value::Object(m)) => m,
+        Some(_) => return Err(ApiError::invalid("option `lensCorrection` must be a boolean or an object")),
+    };
+    let mut o = LensCorrectionOptions::default();
+    for (key, value) in object {
+        let flag =
+            || value.as_bool().ok_or_else(|| ApiError::invalid(format!("`lensCorrection.{key}` must be a boolean")));
+        let number = || {
+            value
+                .as_f64()
+                .map(|v| v as f32)
+                .ok_or_else(|| ApiError::invalid(format!("`lensCorrection.{key}` must be a number")))
+        };
+        let name = || value.as_str().unwrap_or_default();
+        match key.as_str() {
+            "distortion" => o.distortion = flag()?,
+            "chromaticAberration" => o.chromatic_aberration = flag()?,
+            "vignetting" => o.vignetting = flag()?,
+            "allowExperimental" => o.allow_experimental = flag()?,
+            "distortionStrength" => o.distortion_strength = number()?,
+            "chromaticAberrationStrength" => o.chromatic_aberration_strength = number()?,
+            "vignettingStrength" => o.vignetting_strength = number()?,
+            "crop" => {
+                o.crop = LensCrop::from_name(name())
+                    .ok_or_else(|| ApiError::invalid("`lensCorrection.crop` must be preserve, auto or expand"))?;
+            }
+            "resampling" => {
+                o.resampling = Resampling::from_name(name()).ok_or_else(|| {
+                    ApiError::invalid("`lensCorrection.resampling` must be bilinear, bicubic or lanczos3")
+                })?;
+            }
+            _ => return Err(ApiError::invalid(format!("unknown option `lensCorrection.{key}`"))),
+        }
+    }
+    Ok(Some(o))
+}
+
 /// Options handled by this layer on top of [`DecodeOptions`].
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct ApiExtras {
@@ -358,6 +401,7 @@ pub fn parse_decode_request(s: &str) -> ApiResult<(DecodeOptions, String, ApiExt
         Some(Value::Bool(b)) => o.apply_gain_table_map = *b,
         Some(_) => return Err(ApiError::invalid("option `applyGainTableMap` must be a boolean")),
     }
+    o.lens_correction = parse_lens_correction(v.get("lensCorrection"))?;
     match v.get("applyOpcodes") {
         None | Some(Value::Null) => {}
         Some(Value::Bool(b)) => o.apply_opcodes = *b,

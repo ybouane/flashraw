@@ -218,6 +218,20 @@ enum class tone : std::int32_t {
     auto_ = FLASHRAW_TONE_AUTO,
 };
 
+/// Area returned after a geometric lens correction (`flashraw_lens_crop`).
+enum class lens_crop : std::int32_t {
+    preserve = FLASHRAW_LENS_CROP_PRESERVE,
+    auto_ = FLASHRAW_LENS_CROP_AUTO,
+    expand = FLASHRAW_LENS_CROP_EXPAND,
+};
+
+/// Resampling of a geometric lens correction (`flashraw_lens_resampling`).
+enum class lens_resampling : std::int32_t {
+    bicubic = FLASHRAW_LENS_RESAMPLING_BICUBIC,
+    bilinear = FLASHRAW_LENS_RESAMPLING_BILINEAR,
+    lanczos3 = FLASHRAW_LENS_RESAMPLING_LANCZOS3,
+};
+
 enum class corruption_policy : std::int32_t {
     recover = FLASHRAW_CORRUPTION_RECOVER,
     strict = FLASHRAW_CORRUPTION_STRICT,
@@ -415,6 +429,13 @@ struct decode_options {
     bool camera_profile_embedded = false;
     /// Lets another thread stop the decode (see `cancel_token`).
     std::optional<flashraw::cancel_token> cancel;
+    /// Lens correction of the RGB outputs from the file's own calibration: `FLASHRAW_LENS_*`
+    /// flags (0: none).
+    std::uint32_t lens_correction = 0;
+    flashraw::lens_crop lens_crop = flashraw::lens_crop::preserve;
+    flashraw::lens_resampling lens_resampling = flashraw::lens_resampling::bicubic;
+    /// Strengths of the distortion, aberration and vignetting corrections (0 to 2).
+    std::array<float, 3> lens_strength = {1.0f, 1.0f, 1.0f};
 
     flashraw_decode_options to_c() const {
         flashraw_decode_options o;
@@ -454,6 +475,12 @@ struct decode_options {
         o.camera_profile_len = camera_profile_len;
         o.camera_profile_embedded = camera_profile_embedded ? 1 : 0;
         o.cancel = cancel ? cancel->get() : nullptr;
+        o.lens_correction = lens_correction;
+        o.lens_crop = static_cast<std::int32_t>(lens_crop);
+        o.lens_resampling = static_cast<std::int32_t>(lens_resampling);
+        o.lens_distortion_strength = lens_strength[0];
+        o.lens_aberration_strength = lens_strength[1];
+        o.lens_vignetting_strength = lens_strength[2];
         return o;
     }
 };
@@ -576,6 +603,13 @@ public:
         t.curve.reserve(count);
         for (std::size_t i = 0; i < count; ++i) t.curve.push_back({points[2 * i], points[2 * i + 1]});
         return t;
+    }
+    /// What the lens correction did (`flashraw_frame_lens_report`); empty when none was asked.
+    std::optional<flashraw_lens_report> lens_report() const {
+        flashraw_lens_report r{};
+        r.size = sizeof(r);
+        if (!flashraw_frame_lens_report(h(), &r)) return std::nullopt;
+        return r;
     }
     /// EXIF orientation still to apply (1 for RGBA8).
     std::uint32_t orientation() const { return flashraw_frame_orientation(h()); }
@@ -879,6 +913,14 @@ public:
         flashraw_camf *c = nullptr;
         detail::check(flashraw_file_camf(h(), &c));
         return camf_document(c);
+    }
+
+    /// What the file records about its lens (`flashraw_file_lens_info`).
+    flashraw_lens_info lens_info() const {
+        flashraw_lens_info i{};
+        i.size = sizeof(i);
+        detail::check(flashraw_file_lens_info(h(), &i));
+        return i;
     }
 
     /// All metadata as JSON.

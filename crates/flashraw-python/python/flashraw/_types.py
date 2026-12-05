@@ -30,6 +30,10 @@ __all__ = [
     "Metadata",
     "FrameInfo",
     "ToneHint",
+    "LensCorrection",
+    "CorrectionInfo",
+    "LensCorrections",
+    "LensReport",
     "RandomAccess",
     "Capabilities",
     "TileInfo",
@@ -543,6 +547,91 @@ class ToneHint:
     @classmethod
     def _from(cls, d: Optional[Dict[str, Any]]) -> Optional["ToneHint"]:
         return None if d is None else cls(d["exposure"], tuple((x, y) for x, y in d["curve"]))
+
+
+@dataclass(frozen=True)
+class LensCorrection:
+    """What a lens correction does: ``raw.decode(..., lens_correction=LensCorrection(...))``
+    (``lens_correction=True`` is the default instance).
+
+    The calibration is the one the camera embedded in the file. ``crop`` is ``"preserve"``
+    (same size), ``"auto"`` (crop to the recorded area) or ``"expand"`` (keep the whole field
+    of view); ``resampling`` is ``"bilinear"``, ``"bicubic"`` or ``"lanczos3"``. Strengths go
+    from 0 to 2, 1 being the calibration. ``allow_experimental`` also applies interpretations
+    that samples do not confirm."""
+
+    distortion: bool = True
+    chromatic_aberration: bool = True
+    vignetting: bool = True
+    distortion_strength: float = 1.0
+    chromatic_aberration_strength: float = 1.0
+    vignetting_strength: float = 1.0
+    crop: str = "preserve"
+    resampling: str = "bicubic"
+    allow_experimental: bool = False
+
+    def _args(self) -> Tuple[bool, bool, bool, Tuple[float, float, float], str, str, bool]:
+        strengths = (self.distortion_strength, self.chromatic_aberration_strength, self.vignetting_strength)
+        return (
+            self.distortion,
+            self.chromatic_aberration,
+            self.vignetting,
+            strengths,
+            self.crop,
+            self.resampling,
+            self.allow_experimental,
+        )
+
+
+@dataclass(frozen=True)
+class CorrectionInfo:
+    """One correction of a file. ``status`` is ``"available"``, ``"already-applied"``,
+    ``"unsupported-layout"``, ``"unvalidated-model"``, ``"invalid-metadata"`` or
+    ``"not-present"``."""
+
+    status: str
+    note: Optional[str]
+
+
+@dataclass(frozen=True)
+class LensCorrections:
+    """What a file records about its lens (:meth:`RawFile.lens_corrections`). ``source`` is
+    ``"dng"``, ``"sony"``, ``"panasonic"``, ``"olympus"``, ``"fujifilm"``, ``"nikon"``,
+    ``"canon"`` (read, not applied) or ``None``."""
+
+    source: Optional[str]
+    distortion: CorrectionInfo
+    chromatic_aberration: CorrectionInfo
+    vignetting: CorrectionInfo
+
+    @classmethod
+    def _from(cls, d: Dict[str, Any]) -> "LensCorrections":
+        def part(p: Dict[str, Any]) -> CorrectionInfo:
+            return CorrectionInfo(p["status"], p["note"])
+
+        return cls(d["source"], part(d["distortion"]), part(d["chromatic_aberration"]), part(d["vignetting"]))
+
+
+@dataclass(frozen=True)
+class LensReport:
+    """What a decode's lens correction did (:attr:`Frame.lens_correction`). ``area`` is
+    ``(x, y, width, height)`` of the image in the corrected coordinates of the active area;
+    ``invalid_pixels`` counts pixels the sensor did not record; ``notes`` says what was not
+    corrected and why."""
+
+    source: Optional[str]
+    distortion: bool
+    chromatic_aberration: bool
+    vignetting: bool
+    area: Tuple[int, int, int, int]
+    invalid_pixels: int
+    notes: Tuple[str, ...]
+
+    @classmethod
+    def _from(cls, d: Optional[Dict[str, Any]]) -> Optional["LensReport"]:
+        if d is None:
+            return None
+        return cls(**{**d, "area": tuple(d["area"]), "notes": tuple(d["notes"])})
 
 
 @dataclass(frozen=True)

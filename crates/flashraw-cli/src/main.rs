@@ -6,6 +6,7 @@ mod output;
 mod probe;
 
 use clap::{Args, Parser, Subcommand};
+use flashraw::lens::{LensCorrectionOptions, LensCrop, Resampling};
 use flashraw::{
     Backend, CameraProfile, ColorSpace, CorruptionPolicy, DecodeOptions, Demosaic, FlashRaw, Highlights, Limits,
     NoiseReduction, OpenOptions, OutputFormat, OutputProfile, Rect, RenderingIntent, Tone, WhiteBalanceMode,
@@ -79,6 +80,23 @@ struct DecodeArgs {
     /// Do not apply DNG opcode lists (bad pixels, lens shading, ...).
     #[arg(long)]
     no_opcodes: bool,
+    /// RGB outputs: correct the lens from the file's own calibration. "all" (the default when
+    /// the flag is given alone) or a list of distortion, ca, vignetting.
+    #[arg(long, value_name = "PARTS", num_args = 0..=1, default_missing_value = "all", require_equals = true)]
+    lens_correction: Option<String>,
+    /// With --lens-correction: preserve (same size), auto (crop to the recorded area) or expand
+    /// (keep the whole field of view).
+    #[arg(long, default_value = "preserve", requires = "lens_correction")]
+    lens_crop: String,
+    /// With --lens-correction: bilinear, bicubic or lanczos3.
+    #[arg(long, default_value = "bicubic", requires = "lens_correction")]
+    lens_resampling: String,
+    /// With --lens-correction: strengths of distortion, aberration and vignetting (0 to 2).
+    #[arg(long, value_name = "D,CA,V", requires = "lens_correction", value_parser = parse_multipliers_or_zero)]
+    lens_strength: Option<[f32; 3]>,
+    /// With --lens-correction: also apply interpretations samples do not confirm.
+    #[arg(long, requires = "lens_correction")]
+    lens_experimental: bool,
     /// Linear float outputs: apply the file's DNG gain table map (the display outputs apply it
     /// anyway). The baseline exposure and tone curve are left to you.
     #[arg(long)]
@@ -301,6 +319,7 @@ fn decode_options(a: &DecodeArgs, raw: Option<&FlashRaw<'_>>) -> Result<DecodeOp
         chroma_noise_reduction: a.chroma_noise_reduction,
         chromatic_aberration: a.chromatic_aberration,
         apply_opcodes: !a.no_opcodes,
+        lens_correction: lens_options(a)?,
         apply_gain_table_map: a.gain_table_map,
         corruption_policy: policy(a.strict),
         exposure: a.exposure,
@@ -310,6 +329,39 @@ fn decode_options(a: &DecodeArgs, raw: Option<&FlashRaw<'_>>) -> Result<DecodeOp
         camera_profile,
         ..DecodeOptions::new(OutputFormat::RawU16)
     })
+}
+
+fn lens_options(a: &DecodeArgs) -> Result<Option<LensCorrectionOptions>, String> {
+    let Some(parts) = &a.lens_correction else { return Ok(None) };
+    let mut o = LensCorrectionOptions::default();
+    if parts != "all" {
+        (o.distortion, o.chromatic_aberration, o.vignetting) = (false, false, false);
+        for part in parts.split(',') {
+            match part.trim() {
+                "distortion" => o.distortion = true,
+                "ca" | "chromatic-aberration" => o.chromatic_aberration = true,
+                "vignetting" => o.vignetting = true,
+                other => return Err(format!("unknown lens correction {other:?} (distortion, ca, vignetting)")),
+            }
+        }
+    }
+    o.crop = LensCrop::from_name(&a.lens_crop).ok_or_else(|| format!("unknown lens crop {:?}", a.lens_crop))?;
+    o.resampling = Resampling::from_name(&a.lens_resampling)
+        .ok_or_else(|| format!("unknown lens resampling {:?}", a.lens_resampling))?;
+    if let Some([d, c, v]) = a.lens_strength {
+        (o.distortion_strength, o.chromatic_aberration_strength, o.vignetting_strength) = (d, c, v);
+    }
+    o.allow_experimental = a.lens_experimental;
+    Ok(Some(o))
+}
+
+fn parse_multipliers_or_zero(s: &str) -> Result<[f32; 3], String> {
+    let v: Vec<f32> =
+        s.split(',').map(|t| t.trim().parse::<f32>().map_err(|e| format!("{t:?}: {e}"))).collect::<Result<_, _>>()?;
+    match v[..] {
+        [d, c, v] => Ok([d, c, v]),
+        _ => Err("expected three numbers D,CA,V".into()),
+    }
 }
 
 fn parse_multipliers(s: &str) -> Result<[f32; 3], String> {
@@ -406,6 +458,9 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             for w in frame.warnings() {
                 eprintln!("warning: {}: {w}", file.display());
             }
+            for note in frame.lens_correction.iter().flat_map(|r| &r.notes) {
+                eprintln!("lens correction: {note}");
+            }
             let fmt = format
                 .or_else(|| out.extension().map(|e| e.to_string_lossy().to_lowercase()))
                 .unwrap_or_else(|| "raw".into());
@@ -419,7 +474,8 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                     serde_json::json!({"width": frame.width, "height": frame.height, "cpp": frame.cpp, "stats": frame.stats,
                         "color_space": frame.color_space.name(), "icc_profile_bytes": frame.icc_profile().map(<[u8]>::len),
                         "white_balance": frame.white_balance, "white_balance_applied": frame.white_balance_applied,
-                        "source": frame.source.name(), "incomplete": frame.is_incomplete(), "warnings": output::warnings_json(frame.warnings())})
+                        "source": frame.source.name(), "incomplete": frame.is_incomplete(), "warnings": output::warnings_json(frame.warnings()),
+                        "lens_correction": frame.lens_correction.as_ref().map(output::lens_report_json)})
                 );
             } else {
                 eprintln!("wrote {} ({}x{}x{})", out.display(), frame.width, frame.height, frame.cpp);
