@@ -26,7 +26,7 @@ let report = frame.lens_correction.unwrap(); // what was applied, and why not ot
 | Olympus / OM System ORF | validated | validated | not read |
 | Fujifilm RAF | validated | validated | validated |
 | Nikon Z NEF | validated | validated | experimental |
-| Canon CR3 (newer bodies) | unresolved | unresolved | unresolved |
+| Canon CR3 (R5 Mark II, R6 Mark III, R50 V) | validated | not identified | experimental |
 | Canon CR2 / CRW, other formats | none read | none read | none read |
 
 *Validated* means the interpretation was checked on sample files as described below and is
@@ -63,6 +63,7 @@ offset, in pixels of the JPEG:
 | Olympus / OM | 22 | 2.38 | 0.14 |
 | Panasonic / Leica | 74 | 1.07 | 0.13 |
 | Sony | 20 | 2.54 | 0.44 |
+| Canon (CR3, camera correction on) | 11 | 3.05 | 0.36 |
 | DNG against Lightroom's preview | 11 | 0.09 to 1.49 | 0.01 to 0.21 |
 
 Single files can stay above a pixel: strong distortion on some compact cameras, and one Sony
@@ -154,10 +155,39 @@ it).
 
 ### Canon
 
-Newer CR3 files carry a record of type 14 in the timed metadata with curves and radius tables.
-One curve behaves like a falloff, but its radius unit and strength are not established, and no
-distortion model has been identified. The record is preserved and nothing is applied. No lens
-correction data has been identified in CR2 files.
+Newer CR3 files carry a record of type 14 in the timed metadata. After its 12-byte header it
+holds 16-bit words: three point counts (illumination, colour, distortion) at words 0 to 2, then
+seven slots of 23 words from word 3:
+
+| first word | contents |
+|---|---|
+| 3 | relative illumination, 8191 at the centre |
+| 26 | its positions, 0 first |
+| 49, 72 | two colour curves (16384 is unity), not interpreted |
+| 95 | their positions |
+| 118 | distortion, 16384 is unity |
+| 141 | its positions |
+
+A position counts pixels of a 36 x 24 mm sensor 6300 pixels wide (36 mm / 6300 = 5.714 um) from
+the optical centre, on every body; the file's pixel pitch comes from EXIF
+`FocalPlaneXResolution`.
+
+* Distortion: the value over 16384 at a **captured** radius is `r_s / r_d` there:
+  `r_d = r_s / c(r_s)`. No further scale: the camera keeps this one, and shrinks a pincushion
+  correction only as far as needed to stay inside the frame (`auto` does the same). Applied when
+  value 7 of maker note tag 0x4016, the camera's distortion correction setting, is 1.
+* Illumination (experimental): gain `8191 / v`. The camera JPEGs show 45 to 90 % of it.
+* Aberration: none identified. The two colour curves, read as magnifications, would be tens of
+  pixels; the aberration measured in the raws is under one pixel.
+
+Checked on 11 files from the R5 Mark II, R6 Mark III and R50 V with five RF lenses (20, 28, 45,
+and 24-70 at 70 mm), 7 of them not used to derive the model. Against the camera JPEG, up to about
+2000 position units (11 mm from the centre) the radius ratio agrees within 0.0002 to 0.001.
+Farther out, on the 20 mm lens the camera corrects up to 0.7 % more than the curve, about 25
+pixels at the extreme corners (uncorrected they are about 90 pixels off); the other lenses stay
+within 0.1 %, with a few pixels at the corners. Files with the camera's setting off are not
+corrected, so their curves are not checked. No record of this kind was found in CR2 files or
+older CR3 files, and the PowerShot V1 writes it empty.
 
 ## Output area
 

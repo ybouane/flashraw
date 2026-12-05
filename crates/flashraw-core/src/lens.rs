@@ -25,13 +25,19 @@ pub enum EmbeddedLensData {
     Canon(CanonLensData),
 }
 
-/// Canon: the correction record of the CR3 timed metadata. Its curves are not interpreted.
+/// Canon: the correction record of the CR3 timed metadata, and what is needed to read it.
 #[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub struct CanonLensData {
     /// The whole `CTMD` record of type 14, header included.
     pub correction_record: Vec<u8>,
+    /// EXIF `FocalPlaneXResolution`: pixels per [`Self::focal_plane_resolution_unit`].
+    pub focal_plane_x_resolution: Option<f64>,
+    /// EXIF `FocalPlaneResolutionUnit` (2 inch, 3 centimetre).
+    pub focal_plane_resolution_unit: Option<u16>,
+    /// Value 7 of maker note tag 0x4016: the camera's distortion correction setting.
+    pub distortion_setting: Option<u32>,
 }
 
 /// Sony: the correction tables of the raw image directory. Each starts with its own count.

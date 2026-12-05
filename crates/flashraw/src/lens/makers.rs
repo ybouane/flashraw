@@ -3,7 +3,9 @@
 
 use super::CorrectionStatus;
 use super::model::{ChromaFn, GainFn, RadialFn, interpolate, invert_forward};
-use flashraw_core::{EmbeddedLensData, FujiLensData, NikonLensData, OlympusLensData, PanasonicLensData, SonyLensData};
+use flashraw_core::{
+    CanonLensData, EmbeddedLensData, FujiLensData, NikonLensData, OlympusLensData, PanasonicLensData, SonyLensData,
+};
 
 /// The default crop of the frame, which the makers' radii refer to (active-area pixels).
 #[derive(Debug, Clone, Copy)]
@@ -93,7 +95,7 @@ pub(crate) fn interpret(data: &EmbeddedLensData, geometry: &Geometry) -> Calibra
         EmbeddedLensData::Olympus(d) => olympus(d, geometry),
         EmbeddedLensData::Fujifilm(d) => fuji(d, geometry),
         EmbeddedLensData::Nikon(d) => nikon(d, geometry),
-        EmbeddedLensData::Canon(_) => canon(geometry),
+        EmbeddedLensData::Canon(d) => canon(d, geometry),
         _ => Calibration::none(geometry),
     };
     // A curve that folds the image over cannot be applied.
@@ -450,12 +452,98 @@ fn nikon(data: &NikonLensData, g: &Geometry) -> Calibration {
 
 // ----------------------------------------------------------------------------------- Canon
 
-/// Canon records curves whose meaning is not established: nothing is applied.
-fn canon(g: &Geometry) -> Calibration {
+/// Sample positions of the CTMD record count pixels of a 36 x 24 mm sensor that is 6300
+/// pixels wide.
+const CANON_UNIT_UM: f64 = 36_000.0 / 6300.0;
+
+/// The curves of a type-14 record. After its 12-byte header it holds 16-bit words: three
+/// point counts (falloff, colour, distortion), then seven slots of 23 words: falloff and its
+/// positions, two colour curves and their positions, the distortion curve and its positions.
+struct CanonRecord {
+    falloff: Vec<[f64; 2]>,
+    distortion: Vec<[f64; 2]>,
+}
+
+/// `[position, value]` of the curve whose values start at word `values` and positions at word
+/// `positions`; positions ascend from the centre.
+fn canon_curve(words: &[u16], n: usize, values: usize, positions: usize) -> Option<Vec<[f64; 2]>> {
+    let p = words.get(positions..positions + n)?;
+    let v = words.get(values..values + n)?;
+    (p[0] == 0 && p.windows(2).all(|w| w[1] > w[0]))
+        .then(|| p.iter().zip(v).map(|(&p, &v)| [f64::from(p), f64::from(v)]).collect())
+}
+
+fn canon_record(record: &[u8]) -> Option<CanonRecord> {
+    const HEADER: usize = 12;
+    const SLOT: usize = 23;
+    const WORDS: usize = 3 + 7 * SLOT;
+    let words: Vec<u16> =
+        record.get(HEADER..HEADER + 2 * WORDS)?.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+    // The curve of `words[count]` points in slot `i`, with its positions in the next.
+    let curve = |count: usize, i: usize| {
+        let n = usize::from(words[count]);
+        let slot = |i: usize| 3 + i * SLOT;
+        (2..=SLOT).contains(&n).then(|| canon_curve(&words, n, slot(i), slot(i + 1))).flatten()
+    };
+    Some(CanonRecord { falloff: curve(0, 0)?, distortion: curve(2, 5)? })
+}
+
+fn canon(data: &CanonLensData, g: &Geometry) -> Calibration {
     let mut c = Calibration::none(g);
-    c.distortion = unsupported("no distortion model has been identified in Canon files");
-    c.aberration = unsupported("the correction record's colour curves are not understood");
-    c.vignetting = unsupported("a falloff curve is recorded, but its radius unit and strength are unconfirmed");
+    c.aberration = unsupported("no chromatic aberration data has been identified in Canon files");
+    // Some compacts write a record of no points.
+    if data.correction_record.get(12..14) == Some(&[0, 0]) {
+        return c;
+    }
+    let Some(record) = canon_record(&data.correction_record) else {
+        c.distortion = unsupported("lens correction record of unknown layout");
+        c.vignetting = unsupported("lens correction record of unknown layout");
+        return c;
+    };
+    // Pixels per position unit, from the pixel pitch the file records.
+    let pitch = match (data.focal_plane_x_resolution, data.focal_plane_resolution_unit) {
+        (Some(r), Some(2)) if r > 0.0 => Some(25_400.0 / r),
+        (Some(r), Some(3)) if r > 0.0 => Some(10_000.0 / r),
+        _ => None,
+    };
+    let Some(pitch) = pitch.filter(|p| (1.0..=12.0).contains(p)) else {
+        c.distortion = invalid("no plausible pixel pitch to place the curves");
+        c.vignetting = invalid("no plausible pixel pitch to place the curves");
+        return c;
+    };
+    let radius = c.radius;
+    let normalised = |points: &[[f64; 2]], to: &dyn Fn(f64) -> f64| -> Vec<[f64; 2]> {
+        points.iter().map(|&[p, v]| [p * CANON_UNIT_UM / pitch / radius, to(v)]).collect()
+    };
+
+    let curve = &record.distortion;
+    c.distortion = if curve.iter().any(|&[_, v]| !(0.7 * 16384.0..=1.3 * 16384.0).contains(&v)) {
+        invalid("distortion values out of range")
+    } else if curve.iter().all(|&[_, v]| v == 16384.0) {
+        absent()
+    } else if data.distortion_setting != Some(1) {
+        Part::Missing(CorrectionStatus::NotPresent, "the camera's distortion correction was off")
+    } else {
+        // Captured radius over corrected radius, by captured radius.
+        let ratio = normalised(curve, &|v| v / 16384.0);
+        match invert_forward(|s| s / interpolate(&ratio, s), needed(g, radius), MAX_RADIUS) {
+            Some(f) => Part::Ready(f),
+            None => invalid("the distortion curve cannot be inverted over the image"),
+        }
+    };
+
+    // Relative illumination, 8191 at the centre.
+    let falloff = &record.falloff;
+    c.vignetting = if falloff.iter().all(|&[_, v]| v == 8191.0) {
+        absent()
+    } else if falloff[0][1] != 8191.0 || falloff.iter().any(|&[_, v]| !(256.0..=8191.0).contains(&v)) {
+        invalid("illumination values out of range")
+    } else {
+        Part::Experimental(
+            GainFn::Illumination(normalised(falloff, &|v| v / 8191.0)),
+            "the camera's JPEGs show only part of this gain (45 to 90 %); its strength is unconfirmed",
+        )
+    };
     c
 }
 
@@ -663,5 +751,72 @@ mod tests {
             (f.chromatic_aberration, f.vignetting) = (f.distortion.clone(), f.distortion.clone());
             interpret(&EmbeddedLensData::Fujifilm(f), &G);
         }
+        // Canon records of any length, and full ones with any word damaged.
+        let full = canon_data(3).correction_record;
+        for len in 0..full.len() {
+            let mut data = canon_data(3);
+            data.correction_record.truncate(len);
+            interpret(&EmbeddedLensData::Canon(data), &G);
+        }
+        for at in (12..full.len() - 1).step_by(2) {
+            for word in [0u16, 1, 255, 8191, 16384, u16::MAX] {
+                let mut data = canon_data(3);
+                data.correction_record[at..at + 2].copy_from_slice(&word.to_le_bytes());
+                interpret(&EmbeddedLensData::Canon(data), &G);
+            }
+        }
+    }
+
+    /// A type-14 record of three points: distortion 1, 0.975, 0.9 and illumination 1, 0.75,
+    /// 0.5 at positions 0, 2000 and 4000.
+    fn canon_data(n: u16) -> CanonLensData {
+        let mut words = vec![0u16; 164];
+        words[..3].copy_from_slice(&[n, n, n + u16::from(n > 0)]);
+        if n == 3 {
+            let mut slot = |i: usize, values: &[u16]| words[3 + i * 23..][..values.len()].copy_from_slice(values);
+            slot(0, &[8191, 6143, 4096]);
+            slot(1, &[0, 2000, 4000]);
+            // The distortion curve has a point more than the others.
+            slot(5, &[16384, 15974, 14746, 14000]);
+            slot(6, &[0, 2000, 4000, 5000]);
+        }
+        let mut data = CanonLensData::default();
+        data.correction_record = [vec![0u8; 12], words.iter().flat_map(|w| w.to_le_bytes()).collect()].concat();
+        // 6 um pixels, per centimetre.
+        data.focal_plane_x_resolution = Some(10_000.0 / 6.0);
+        data.focal_plane_resolution_unit = Some(3);
+        data.distortion_setting = Some(1);
+        data
+    }
+
+    #[test]
+    fn canon_curves_are_read_at_the_captured_radius() {
+        let c = canon(&canon_data(3), &G);
+        // Position 2000 is 2000 * 36 mm / 6300 from the centre: so many 6 um pixels.
+        let captured = 2000.0 * (36_000.0 / 6300.0) / 6.0;
+        let ratio = 15974.0 / 16384.0;
+        let corrected = captured / ratio / c.radius;
+        let f = ready(&c.distortion).eval(corrected);
+        assert!((f - ratio).abs() < 1e-5, "{f} {ratio}");
+        assert!((f * corrected - captured / c.radius).abs() < 1e-5);
+        let Part::Experimental(GainFn::Illumination(light), _) = &c.vignetting else { panic!("{:?}", c.vignetting) };
+        assert!((interpolate(light, captured / c.radius) - 6143.0 / 8191.0).abs() < 1e-6);
+        assert_eq!(status(&c.aberration), Some(CorrectionStatus::UnsupportedLayout));
+    }
+
+    #[test]
+    fn canon_applies_nothing_it_cannot_read() {
+        let mut off = canon_data(3);
+        off.distortion_setting = Some(0);
+        assert_eq!(status(&canon(&off, &G).distortion), Some(CorrectionStatus::NotPresent));
+        let empty = canon(&canon_data(0), &G);
+        assert_eq!(status(&empty.distortion), Some(CorrectionStatus::NotPresent));
+        assert_eq!(status(&empty.vignetting), Some(CorrectionStatus::NotPresent));
+        let mut no_pitch = canon_data(3);
+        no_pitch.focal_plane_x_resolution = None;
+        assert_eq!(status(&canon(&no_pitch, &G).distortion), Some(CorrectionStatus::InvalidMetadata));
+        let mut short = canon_data(3);
+        short.correction_record.truncate(100);
+        assert_eq!(status(&canon(&short, &G).distortion), Some(CorrectionStatus::UnsupportedLayout));
     }
 }

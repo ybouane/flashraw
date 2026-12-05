@@ -379,7 +379,8 @@ CLI: `flashraw decode photo.rw2 out.jpg --output rgba8 --lens-correction`. Pytho
 | Olympus / OM System ORF | ✅ | ✅ | — |
 | Fujifilm RAF | ✅ | ✅ | ✅ |
 | Nikon Z NEF | ✅ | ✅ | 🧪 |
-| Canon and other formats | — | — | — |
+| Canon CR3 (R5 Mark II, R6 Mark III, R50 V) | ✅ | — | 🧪 |
+| Canon CR2 and other formats | — | — | — |
 
 ✅ checked against sample files · 🧪 experimental, applied only with `allow_experimental` ·
 — not available. "Checked" covers the bodies sampled, not every camera of a maker; a file with

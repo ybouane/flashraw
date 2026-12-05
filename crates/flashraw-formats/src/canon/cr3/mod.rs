@@ -77,13 +77,19 @@ fn timed_notes(data: &[u8], cr3: &Cr3) -> Vec<CanonMakernote> {
     notes
 }
 
-/// The record of type 14, in which newer bodies keep lens correction curves (kept as stored;
-/// not interpreted).
-fn timed_lens_record(data: &[u8], cr3: &Cr3) -> Option<EmbeddedLensData> {
+/// The record of type 14, in which newer bodies keep lens correction curves, with the EXIF
+/// and maker note values that its interpretation needs (all kept as stored).
+fn timed_lens_record(data: &[u8], cr3: &Cr3, exif: Option<&Ifd>, makernote: Option<&Ifd>) -> Option<EmbeddedLensData> {
     const LENS: u16 = 14;
+    const FOCAL_PLANE_X_RESOLUTION: u16 = 0xA20E;
+    const FOCAL_PLANE_RESOLUTION_UNIT: u16 = 0xA210;
+    const CORRECTION_SETTINGS: u16 = 0x4016;
     let (_, record) = timed_records(data, cr3).find(|(ty, r)| *ty == LENS && r.len() <= 4096)?;
     let mut lens = CanonLensData::default();
     lens.correction_record = record.to_vec();
+    lens.focal_plane_x_resolution = exif.and_then(|i| i.f64(FOCAL_PLANE_X_RESOLUTION));
+    lens.focal_plane_resolution_unit = exif.and_then(|i| i.u32(FOCAL_PLANE_RESOLUTION_UNIT)).map(|v| v as u16);
+    lens.distortion_setting = makernote.and_then(|i| i.get(CORRECTION_SETTINGS)).and_then(|e| e.u32(7));
     Some(EmbeddedLensData::Canon(lens))
 }
 
@@ -226,7 +232,7 @@ pub fn open<'a>(data: &'a [u8], opts: &OpenOptions) -> Result<Box<dyn RawDecoder
     info.white_level = WhiteLevel::uniform(hdr.white_level());
     info.orientation = ifd0.and_then(|i| i.u32(tags::ORIENTATION)).map(Orientation::from_exif).unwrap_or_default();
 
-    meta.lens_calibration = timed_lens_record(data, &cr3);
+    meta.lens_calibration = timed_lens_record(data, &cr3, first_ifd(&tiffs[1]), first_ifd(&tiffs[2]));
     // Maker note: lens, firmware and white balance.
     let mn = merged_note(first_ifd(&tiffs[2]), timed_notes(data, &cr3));
     if let Some(mn) = &mn {

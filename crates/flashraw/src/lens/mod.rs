@@ -222,7 +222,7 @@ pub enum LensSource {
     Fujifilm,
     /// Nikon's `NikonNEFInfo`.
     Nikon,
-    /// The correction record of a Canon CR3 (read, not applied).
+    /// The correction record of a Canon CR3.
     Canon,
 }
 

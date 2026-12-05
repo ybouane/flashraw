@@ -374,3 +374,35 @@ fn streamed_warps_do_not_depend_on_threads() {
         assert!(decode(&bytes, DecodeOptions { threads, ..o.clone() }).data == one.data, "{threads:?}");
     }
 }
+
+/// The curve of a real Canon file: the radius the correction samples, against the camera's.
+#[test]
+fn canon_distortion_of_a_real_file() {
+    let mut fixtures = common::fixtures::Fixtures::new("lens::canon_distortion_of_a_real_file");
+    let Some(path) = fixtures.get("Canon/Canon EOS R50 V/IMG_0034.CR3") else { return };
+    let raw = FlashRaw::open_path(path).unwrap();
+    let found = raw.lens_corrections(&LensCorrectionOptions::default());
+    assert_eq!(found.distortion.status, CorrectionStatus::Available);
+    assert_eq!(found.vignetting.status, CorrectionStatus::UnvalidatedModel);
+    assert_eq!(found.chromatic_aberration.status, CorrectionStatus::UnsupportedLayout);
+    let [LensStep::Warp(warp)] = &found.model.steps[..] else { panic!("{:?}", found.model.steps) };
+    // Measured on the camera's own JPEG: 2046 px from the centre the captured radius is
+    // 0.9862 of the corrected one, 2877 px out 0.9769.
+    for (captured, ratio) in [(2046.0, 0.9862), (2877.0, 0.9769)] {
+        let corrected = captured / ratio;
+        let source = warp.source(1, [warp.center[0] + corrected, warp.center[1]]);
+        let got = (source[0] - warp.center[0]) / corrected;
+        assert!((got - ratio).abs() < 0.001, "{corrected}: {got} {ratio}");
+    }
+}
+
+/// A Canon file whose camera had the correction switched off gets no warp.
+#[test]
+fn canon_correction_switched_off() {
+    let mut fixtures = common::fixtures::Fixtures::new("lens::canon_correction_switched_off");
+    let Some(path) = fixtures.get("Canon/Canon EOS R6 Mark III/IMG_4241.CR3") else { return };
+    let raw = FlashRaw::open_path(path).unwrap();
+    let found = raw.lens_corrections(&LensCorrectionOptions::default());
+    assert_eq!(found.distortion.status, CorrectionStatus::NotPresent);
+    assert!(found.model.steps.is_empty(), "{:?}", found.model.steps);
+}
