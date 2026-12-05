@@ -68,7 +68,7 @@ class _RawFile:
         cancel: Optional[CancelToken] = None,
         apply_gain_table_map: bool = False,
         lens_correction: Optional[
-            Tuple[bool, bool, bool, Tuple[float, float, float], str, str, bool]
+            Tuple[bool, bool, bool, Tuple[float, float, float], str, str, bool, str]
         ] = None,
         allow_software_gpu: bool = False,
     ) -> Tuple[npt.NDArray[Any], Dict[str, Any]]: ...

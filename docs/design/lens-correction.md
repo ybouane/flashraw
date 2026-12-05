@@ -16,6 +16,29 @@ let report = frame.lens_correction.unwrap(); // what was applied, and why not ot
 
 `FlashRaw::lens_corrections()` says what a file offers without decoding pixels.
 
+## The camera's own settings
+
+A file can record calibration while the camera's correction was switched off. The two are reported
+apart: `CorrectionInfo::status` says whether there is calibration FlashRaw can apply, and
+`CorrectionInfo::camera_setting` whether the camera corrected its own picture (`None` where the
+file does not say). `LensCorrectionOptions::policy` decides what counts:
+
+* `On` (default): everything asked for that there is calibration for. Asking for lens correction is
+  itself the request.
+* `Camera`: only what the camera corrected; a part recorded as off is left alone, with a note.
+* `Off`: as without lens options.
+
+| maker | where the setting is | "off" | calibration when off |
+|---|---|---|---|
+| Sony | 0x7036, 0x7034, 0x7031 | 0, 0, 256 | recorded |
+| Nikon | distortion block, mode byte | 2 | recorded (mode 0: none at all) |
+| Canon | maker note 0x4016, value 7 | 0 | recorded; not checked against a picture |
+| Panasonic, Leica | `DistortionInfo` flags | low four bits 0 | **not recorded** (all zero): unavailable |
+| Olympus, Fujifilm, DNG | not read | | |
+
+DNG warp opcodes are applied only with lens correction, as before; `FixVignetteRadial` stays part of
+the decode without lens options (and with `Off`).
+
 ## Coverage
 
 | source | distortion | aberration | vignetting |

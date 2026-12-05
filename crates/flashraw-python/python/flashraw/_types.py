@@ -558,7 +558,9 @@ class LensCorrection:
     (same size), ``"auto"`` (crop to the recorded area) or ``"expand"`` (keep the whole field
     of view); ``resampling`` is ``"bilinear"``, ``"bicubic"`` or ``"lanczos3"``. Strengths go
     from 0 to 2, 1 being the calibration. ``allow_experimental`` also applies interpretations
-    that samples do not confirm."""
+    that samples do not confirm. ``policy`` is ``"on"`` (correct what is asked for, whatever
+    the camera was set to), ``"camera"`` (only what the camera corrected in its own picture)
+    or ``"off"``."""
 
     distortion: bool = True
     chromatic_aberration: bool = True
@@ -569,8 +571,9 @@ class LensCorrection:
     crop: str = "preserve"
     resampling: str = "bicubic"
     allow_experimental: bool = False
+    policy: str = "on"
 
-    def _args(self) -> Tuple[bool, bool, bool, Tuple[float, float, float], str, str, bool]:
+    def _args(self) -> Tuple[bool, bool, bool, Tuple[float, float, float], str, str, bool, str]:
         strengths = (self.distortion_strength, self.chromatic_aberration_strength, self.vignetting_strength)
         return (
             self.distortion,
@@ -580,6 +583,7 @@ class LensCorrection:
             self.crop,
             self.resampling,
             self.allow_experimental,
+            self.policy,
         )
 
 
@@ -587,17 +591,19 @@ class LensCorrection:
 class CorrectionInfo:
     """One correction of a file. ``status`` is ``"available"``, ``"already-applied"``,
     ``"unsupported-layout"``, ``"unvalidated-model"``, ``"invalid-metadata"`` or
-    ``"not-present"``."""
+    ``"not-present"``. ``camera_setting`` says whether the camera corrected this in its own
+    picture, ``None`` where the file does not say."""
 
     status: str
     note: Optional[str]
+    camera_setting: Optional[bool] = None
 
 
 @dataclass(frozen=True)
 class LensCorrections:
     """What a file records about its lens (:meth:`RawFile.lens_corrections`). ``source`` is
     ``"dng"``, ``"sony"``, ``"panasonic"``, ``"olympus"``, ``"fujifilm"``, ``"nikon"``,
-    ``"canon"`` (read, not applied) or ``None``."""
+    ``"canon"`` or ``None``."""
 
     source: Optional[str]
     distortion: CorrectionInfo
@@ -607,7 +613,7 @@ class LensCorrections:
     @classmethod
     def _from(cls, d: Dict[str, Any]) -> "LensCorrections":
         def part(p: Dict[str, Any]) -> CorrectionInfo:
-            return CorrectionInfo(p["status"], p["note"])
+            return CorrectionInfo(p["status"], p["note"], p["camera_setting"])
 
         return cls(d["source"], part(d["distortion"]), part(d["chromatic_aberration"]), part(d["vignetting"]))
 

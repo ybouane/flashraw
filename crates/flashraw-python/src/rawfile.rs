@@ -539,16 +539,28 @@ impl RawFile {
     }
 }
 
-/// `(distortion, aberration, vignetting, their strengths, crop, resampling, experimental)`.
-type LensArgs<'py> =
-    (bool, bool, bool, (f32, f32, f32), Bound<'py, pyo3::types::PyString>, Bound<'py, pyo3::types::PyString>, bool);
+/// `(distortion, aberration, vignetting, their strengths, crop, resampling, experimental,
+/// policy)`.
+type LensArgs<'py> = (
+    bool,
+    bool,
+    bool,
+    (f32, f32, f32),
+    Bound<'py, pyo3::types::PyString>,
+    Bound<'py, pyo3::types::PyString>,
+    bool,
+    Bound<'py, pyo3::types::PyString>,
+);
 
 fn lens_options(py: Python<'_>, a: LensArgs<'_>) -> PyResult<flashraw::lens::LensCorrectionOptions> {
-    use flashraw::lens::{LensCorrectionOptions, LensCrop, Resampling};
-    let (distortion, chromatic_aberration, vignetting, strengths, crop, resampling, allow_experimental) = a;
+    use flashraw::lens::{LensCorrectionOptions, LensCrop, LensPolicy, Resampling};
+    let (distortion, chromatic_aberration, vignetting, strengths, crop, resampling, allow_experimental, policy) = a;
+    let policy = policy.to_cow()?;
     let crop = crop.to_cow()?;
     let resampling = resampling.to_cow()?;
     Ok(LensCorrectionOptions {
+        policy: LensPolicy::from_name(&policy)
+            .ok_or_else(|| invalid(py, format!("unknown lens policy {policy:?} (expected on, camera or off)")))?,
         distortion,
         chromatic_aberration,
         vignetting,

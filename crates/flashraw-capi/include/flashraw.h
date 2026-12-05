@@ -424,6 +424,35 @@ typedef int32_t flashraw_tone;
 #endif // __cplusplus
 
 /**
+ * Whether the camera's own correction settings count (`flashraw_decode_options.lens_policy`).
+ */
+enum flashraw_lens_policy
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : int32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+    /**
+     * Correct everything asked for that the file has calibration for (the default).
+     */
+    FLASHRAW_LENS_POLICY_ON = 0,
+    /**
+     * Correct only what the camera corrected in its own picture.
+     */
+    FLASHRAW_LENS_POLICY_CAMERA = 1,
+    /**
+     * Correct nothing.
+     */
+    FLASHRAW_LENS_POLICY_OFF = 2,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum flashraw_lens_policy flashraw_lens_policy;
+#else
+typedef int32_t flashraw_lens_policy;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
  * The area returned after a geometric correction (`flashraw_decode_options.lens_crop`).
  */
 enum flashraw_lens_crop
@@ -1146,6 +1175,19 @@ typedef struct flashraw_lens_info {
      * `flashraw_correction_status` of the vignetting correction.
      */
     int32_t vignetting;
+    /**
+     * Whether the camera corrected distortion in its own picture: 1 yes, 0 no, -1 not
+     * recorded.
+     */
+    int32_t distortion_camera_setting;
+    /**
+     * The same for chromatic aberration.
+     */
+    int32_t chromatic_aberration_camera_setting;
+    /**
+     * The same for vignetting.
+     */
+    int32_t vignetting_camera_setting;
 } flashraw_lens_info;
 
 /**
@@ -1402,6 +1444,10 @@ typedef struct flashraw_decode_options {
      * is forced. Default 0.
      */
     uint32_t allow_software_gpu;
+    /**
+     * `flashraw_lens_policy` of the lens correction. Default `FLASHRAW_LENS_POLICY_ON` (0).
+     */
+    int32_t lens_policy;
 } flashraw_decode_options;
 
 /**

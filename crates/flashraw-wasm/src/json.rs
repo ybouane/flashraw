@@ -510,7 +510,7 @@ pub fn frame(f: &RawFrame, requested_backend: &str) -> Value {
 
 /// What a file records about its lens.
 pub fn lens_corrections(c: &flashraw::lens::LensCorrections) -> Value {
-    let part = |p: &flashraw::lens::CorrectionInfo| json!({ "status": p.status.name(), "note": p.note });
+    let part = |p: &flashraw::lens::CorrectionInfo| json!({ "status": p.status.name(), "cameraSetting": p.camera_setting, "note": p.note });
     json!({
         "source": c.source.map(|s| s.name()),
         "distortion": part(&c.distortion),

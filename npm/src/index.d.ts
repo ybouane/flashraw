@@ -602,6 +602,11 @@ export interface LensCorrectionOptions {
   resampling?: 'bilinear' | 'bicubic' | 'lanczos3';
   /** Also apply interpretations that samples do not confirm. */
   allowExperimental?: boolean;
+  /**
+   * `'on'` (default): correct what is asked for, whatever the camera was set to; `'camera'`:
+   * only what the camera corrected in its own picture; `'off'`: nothing.
+   */
+  policy?: 'on' | 'camera' | 'off';
 }
 
 export type LensSource = 'dng' | 'sony' | 'panasonic' | 'olympus' | 'fujifilm' | 'nikon' | 'canon';
@@ -617,9 +622,17 @@ export type CorrectionStatus =
 /** What a file records about its lens (`FlashRaw#lensCorrections()`). */
 export interface LensCorrections {
   source: LensSource | null;
-  distortion: { status: CorrectionStatus; note: string | null };
-  chromaticAberration: { status: CorrectionStatus; note: string | null };
-  vignetting: { status: CorrectionStatus; note: string | null };
+  distortion: CorrectionInfo;
+  chromaticAberration: CorrectionInfo;
+  vignetting: CorrectionInfo;
+}
+
+/** One correction of a file. */
+export interface CorrectionInfo {
+  status: CorrectionStatus;
+  /** Whether the camera corrected this in its own picture; `null` where the file does not say. */
+  cameraSetting: boolean | null;
+  note: string | null;
 }
 
 /** What a decode's lens correction did. */

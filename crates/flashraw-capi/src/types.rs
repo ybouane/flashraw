@@ -604,6 +604,8 @@ pub struct flashraw_decode_options {
     /// adapter, which they refuse by default. `FLASHRAW_ERROR_INVALID_ARGUMENT` where no GPU
     /// is forced. Default 0.
     pub allow_software_gpu: u32,
+    /// `flashraw_lens_policy` of the lens correction. Default `FLASHRAW_LENS_POLICY_ON` (0).
+    pub lens_policy: i32,
 }
 
 /// `flashraw_decode_options.lens_correction`: correct geometric distortion.
@@ -615,6 +617,18 @@ pub const FLASHRAW_LENS_VIGNETTING: u32 = 4;
 /// `flashraw_decode_options.lens_correction`: also apply interpretations that samples do not
 /// confirm (`FLASHRAW_CORRECTION_UNVALIDATED_MODEL`).
 pub const FLASHRAW_LENS_EXPERIMENTAL: u32 = 8;
+
+/// Whether the camera's own correction settings count (`flashraw_decode_options.lens_policy`).
+#[repr(i32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum flashraw_lens_policy {
+    /// Correct everything asked for that the file has calibration for (the default).
+    FLASHRAW_LENS_POLICY_ON = 0,
+    /// Correct only what the camera corrected in its own picture.
+    FLASHRAW_LENS_POLICY_CAMERA = 1,
+    /// Correct nothing.
+    FLASHRAW_LENS_POLICY_OFF = 2,
+}
 
 /// The area returned after a geometric correction (`flashraw_decode_options.lens_crop`).
 #[repr(i32)]
@@ -686,6 +700,13 @@ pub struct flashraw_lens_info {
     pub chromatic_aberration: i32,
     /// `flashraw_correction_status` of the vignetting correction.
     pub vignetting: i32,
+    /// Whether the camera corrected distortion in its own picture: 1 yes, 0 no, -1 not
+    /// recorded.
+    pub distortion_camera_setting: i32,
+    /// The same for chromatic aberration.
+    pub chromatic_aberration_camera_setting: i32,
+    /// The same for vignetting.
+    pub vignetting_camera_setting: i32,
 }
 
 /// What a decode's lens correction did (`flashraw_frame_lens_report`). Set `size` first.
@@ -715,7 +736,7 @@ impl Versioned for flashraw_decode_options {
     const MIN_SIZE: usize = 64;
 }
 impl Versioned for flashraw_lens_info {
-    const MIN_SIZE: usize = 20;
+    const MIN_SIZE: usize = 32;
 }
 impl Versioned for flashraw_lens_report {
     const MIN_SIZE: usize = 48;
@@ -889,7 +910,7 @@ pub(crate) fn noise_reduction_from(v: i32) -> FfiResult<flashraw::NoiseReduction
 }
 
 pub(crate) fn lens_from(o: &flashraw_decode_options) -> FfiResult<Option<flashraw::lens::LensCorrectionOptions>> {
-    use flashraw::lens::{LensCorrectionOptions, LensCrop, Resampling};
+    use flashraw::lens::{LensCorrectionOptions, LensCrop, LensPolicy, Resampling};
     let flags = o.lens_correction;
     if flags == 0 {
         return Ok(None);
@@ -897,6 +918,12 @@ pub(crate) fn lens_from(o: &flashraw_decode_options) -> FfiResult<Option<flashra
     if flags > 15 {
         return Err(FfiError::invalid(format!("unknown lens_correction flags {flags}")));
     }
+    let policy = match o.lens_policy {
+        0 => LensPolicy::On,
+        1 => LensPolicy::Camera,
+        2 => LensPolicy::Off,
+        v => return Err(FfiError::invalid(format!("unknown lens_policy {v}"))),
+    };
     let crop = match o.lens_crop {
         0 => LensCrop::PreserveCanvas,
         1 => LensCrop::AutoCrop,
@@ -910,6 +937,7 @@ pub(crate) fn lens_from(o: &flashraw_decode_options) -> FfiResult<Option<flashra
         v => return Err(FfiError::invalid(format!("unknown lens_resampling {v}"))),
     };
     Ok(Some(LensCorrectionOptions {
+        policy,
         distortion: flags & FLASHRAW_LENS_DISTORTION != 0,
         chromatic_aberration: flags & FLASHRAW_LENS_CHROMATIC_ABERRATION != 0,
         vignetting: flags & FLASHRAW_LENS_VIGNETTING != 0,
@@ -1089,7 +1117,7 @@ mod tests {
         );
         assert_eq!(
             size_of::<flashraw_decode_options>(),
-            (std::mem::offset_of!(flashraw_decode_options, allow_software_gpu) + 4)
+            (std::mem::offset_of!(flashraw_decode_options, lens_policy) + 4)
                 .next_multiple_of(std::mem::align_of::<usize>())
         );
         assert_eq!(size_of::<flashraw_lens_info>(), flashraw_lens_info::MIN_SIZE);

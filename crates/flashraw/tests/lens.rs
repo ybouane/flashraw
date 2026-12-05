@@ -1,6 +1,6 @@
 //! Lens correction end to end, on synthetic DNGs with warp and vignetting opcodes.
 
-use flashraw::lens::{CorrectionStatus, LensCorrectionOptions, LensCrop, LensSource, LensStep, Resampling};
+use flashraw::lens::{CorrectionStatus, LensCorrectionOptions, LensCrop, LensPolicy, LensSource, LensStep, Resampling};
 use flashraw::{Backend, DecodeOptions, Demosaic, Error, FlashRaw, OutputFormat, RawFrame, Rect};
 
 mod common;
@@ -396,15 +396,22 @@ fn canon_distortion_of_a_real_file() {
     }
 }
 
-/// A Canon file whose camera had the correction switched off gets no warp.
+/// A Canon file whose camera had the correction switched off still records the curves: the
+/// camera policy leaves the geometry alone, the default corrects it.
 #[test]
 fn canon_correction_switched_off() {
     let mut fixtures = common::fixtures::Fixtures::new("lens::canon_correction_switched_off");
     let Some(path) = fixtures.get("Canon/Canon EOS R6 Mark III/IMG_4241.CR3") else { return };
     let raw = FlashRaw::open_path(path).unwrap();
     let found = raw.lens_corrections(&LensCorrectionOptions::default());
-    assert_eq!(found.distortion.status, CorrectionStatus::NotPresent);
-    assert!(found.model.steps.is_empty(), "{:?}", found.model.steps);
+    assert_eq!(found.distortion.status, CorrectionStatus::Available);
+    assert_eq!(found.distortion.camera_setting, Some(false));
+    assert!(matches!(&found.model.steps[..], [LensStep::Warp(_)]), "{:?}", found.model.steps);
+    for policy in [LensPolicy::Camera, LensPolicy::Off] {
+        let found = raw.lens_corrections(&LensCorrectionOptions { policy, ..Default::default() });
+        assert_eq!(found.distortion.status, CorrectionStatus::Available);
+        assert!(found.model.steps.is_empty(), "{policy:?}: {:?}", found.model.steps);
+    }
 }
 
 /// One real file per maker, pinned: the reference radius, the green radius ratio at half and
@@ -447,4 +454,22 @@ fn maker_calibrations_of_real_files() {
             assert!((got - want).abs() < 1e-3, "{file}: channel {c}: {got}");
         }
     }
+}
+
+/// `off` is exactly the decode without lens options (the DNG's own vignetting opcode
+/// included); `camera` and `on` agree where the file records no camera setting.
+#[test]
+fn lens_policies_on_a_file_without_camera_settings() {
+    let bytes = file(&[warp([[1.0, 0.1, 0.0, 0.0]; 3]), vignette(0.3)]);
+    let with = |policy| options(Some(LensCorrectionOptions { policy, ..bilinear() }));
+    let plain = decode(&bytes, options(None));
+    let off = decode(&bytes, with(LensPolicy::Off));
+    assert!(off.lens_correction.is_none());
+    assert_eq!(pixels(&off), pixels(&plain));
+    assert_eq!(pixels(&decode(&bytes, with(LensPolicy::Camera))), pixels(&decode(&bytes, with(LensPolicy::On))));
+    // Off is no setting at all, also for sensor data.
+    let raw = FlashRaw::open(bytes.as_slice()).unwrap();
+    let off = LensCorrectionOptions { policy: LensPolicy::Off, ..Default::default() };
+    let sensor = DecodeOptions { lens_correction: Some(off), ..DecodeOptions::new(OutputFormat::RawU16) };
+    raw.decode(sensor).unwrap();
 }

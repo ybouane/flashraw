@@ -47,10 +47,43 @@ use crate::FlashRaw;
 use flashraw_core::EmbeddedLensData;
 use makers::{Geometry, Part};
 
+/// Whether the camera's own correction settings count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+#[non_exhaustive]
+pub enum LensPolicy {
+    /// Correct nothing; the decode is as without lens options.
+    Off,
+    /// Correct what the camera corrected in its own picture: a part the file records as
+    /// switched off in the camera is left alone. Parts whose setting the file does not
+    /// record are corrected.
+    Camera,
+    /// Correct everything asked for that the file has calibration for, whatever the camera
+    /// was set to. The default: lens options are themselves a request.
+    #[default]
+    On,
+}
+
+impl LensPolicy {
+    /// `"off"`, `"camera"` or `"on"`.
+    pub fn name(self) -> &'static str {
+        match self {
+            LensPolicy::Off => "off",
+            LensPolicy::Camera => "camera",
+            LensPolicy::On => "on",
+        }
+    }
+    /// The policy named as by [`LensPolicy::name`].
+    pub fn from_name(name: &str) -> Option<Self> {
+        [LensPolicy::Off, LensPolicy::Camera, LensPolicy::On].into_iter().find(|v| v.name() == name)
+    }
+}
+
 /// What to correct and how. The default corrects everything the file supports at full
 /// strength, keeps the image size and resamples bicubically.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LensCorrectionOptions {
+    /// Whether the camera's own settings count.
+    pub policy: LensPolicy,
     /// Geometric distortion.
     pub distortion: bool,
     /// Lateral (transverse) chromatic aberration.
@@ -75,6 +108,7 @@ pub struct LensCorrectionOptions {
 impl Default for LensCorrectionOptions {
     fn default() -> Self {
         LensCorrectionOptions {
+            policy: LensPolicy::On,
             distortion: true,
             chromatic_aberration: true,
             vignetting: true,
@@ -202,6 +236,9 @@ impl CorrectionStatus {
 pub struct CorrectionInfo {
     /// Whether it can be had.
     pub status: CorrectionStatus,
+    /// Whether the camera corrected this in its own picture, where the file says. It does
+    /// not change `status`: calibration may be recorded with the camera's correction off.
+    pub camera_setting: Option<bool>,
     /// Why, when it is not simply available.
     pub note: Option<String>,
 }
@@ -338,7 +375,9 @@ impl Plan {
         ] {
             let usable = info.status == CorrectionStatus::Available
                 || (info.status == CorrectionStatus::UnvalidatedModel && self.options.allow_experimental);
-            if wanted && !usable {
+            if wanted && usable && self.options.policy == LensPolicy::Camera && info.camera_setting == Some(false) {
+                notes.push(format!("{name} not corrected: the camera had this correction off"));
+            } else if wanted && !usable {
                 let why = info.note.as_deref().map(|n| format!(": {n}")).unwrap_or_default();
                 notes.push(format!("{name} not corrected ({}){why}", info.status.name()));
             }
@@ -355,7 +394,7 @@ impl Plan {
 }
 
 fn info(status: CorrectionStatus, note: &str) -> CorrectionInfo {
-    CorrectionInfo { status, note: (!note.is_empty()).then(|| note.to_string()) }
+    CorrectionInfo { status, camera_setting: None, note: (!note.is_empty()).then(|| note.to_string()) }
 }
 
 fn describe<T>(part: &Part<T>) -> CorrectionInfo {
@@ -378,13 +417,14 @@ fn usable<T>(part: Part<T>, experimental: bool) -> Option<T> {
 pub(crate) fn plan(raw: &FlashRaw<'_>, options: &LensCorrectionOptions) -> Plan {
     let info = raw.frame_info();
     let strength = |on: bool, s: f32| if on { f64::from(s) } else { 0.0 };
+    let on = options.policy != LensPolicy::Off;
     let wanted = (
-        strength(options.distortion, options.distortion_strength),
-        strength(options.chromatic_aberration, options.chromatic_aberration_strength),
-        strength(options.vignetting, options.vignetting_strength),
+        strength(on && options.distortion, options.distortion_strength),
+        strength(on && options.chromatic_aberration, options.chromatic_aberration_strength),
+        strength(on && options.vignetting, options.vignetting_strength),
     );
     let mut plan = dng::plan(raw, wanted).unwrap_or_else(|| match &raw.metadata().lens_calibration {
-        Some(data) => maker_plan(data, info, wanted, options.allow_experimental),
+        Some(data) => maker_plan(data, info, wanted, options),
         None => Plan::default(),
     });
     plan.options = *options;
@@ -406,7 +446,7 @@ fn maker_plan(
     data: &EmbeddedLensData,
     info: &flashraw_core::FrameInfo,
     (distortion, aberration, vignetting): (f64, f64, f64),
-    experimental: bool,
+    options: &LensCorrectionOptions,
 ) -> Plan {
     let (a, c) = (info.active_area, info.crop);
     let geometry = Geometry {
@@ -427,17 +467,22 @@ fn maker_plan(
         _ => None,
     };
     let cal = makers::interpret(data, &geometry);
+    let with_setting = |info: CorrectionInfo, camera_setting| CorrectionInfo { camera_setting, ..info };
+    let [distortion_set, aberration_set, vignetting_set] = cal.camera;
     let found = LensCorrections {
         source,
-        distortion: describe(&cal.distortion),
-        chromatic_aberration: describe(&cal.aberration),
-        vignetting: describe(&cal.vignetting),
+        distortion: with_setting(describe(&cal.distortion), distortion_set),
+        chromatic_aberration: with_setting(describe(&cal.aberration), aberration_set),
+        vignetting: with_setting(describe(&cal.vignetting), vignetting_set),
         model: LensModel::default(),
     };
-    let radial = usable(cal.distortion, experimental).filter(|_| distortion > 0.0);
-    let chroma = usable(cal.aberration, experimental).filter(|_| aberration > 0.0);
+    let experimental = options.allow_experimental;
+    // Under the camera policy a part the camera left alone stays alone.
+    let follows = |setting: Option<bool>| options.policy != LensPolicy::Camera || setting != Some(false);
+    let radial = usable(cal.distortion, experimental).filter(|_| distortion > 0.0 && follows(distortion_set));
+    let chroma = usable(cal.aberration, experimental).filter(|_| aberration > 0.0 && follows(aberration_set));
     let gain = usable(cal.vignetting, experimental)
-        .filter(|_| vignetting > 0.0)
+        .filter(|_| vignetting > 0.0 && follows(vignetting_set))
         .map(|gain| RadialGain { center: cal.center, radius: cal.radius, pixel_aspect: 1.0, gain })
         .filter(|g| g.is_plausible(makers::MAX_RADIUS));
     let mut plan = Plan {

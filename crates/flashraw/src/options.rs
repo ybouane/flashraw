@@ -640,6 +640,10 @@ impl DecodeOptions {
     /// Check that every setting applies to the output, and replace the `Auto` highlights and
     /// tone by what they stand for.
     pub(crate) fn resolved(mut self) -> Result<Self> {
+        // The `off` policy is no lens correction at all.
+        if self.lens_correction.is_some_and(|l| l.policy == crate::lens::LensPolicy::Off) {
+            self.lens_correction = None;
+        }
         let out = self.output;
         let sensor = out.is_sensor();
         let display = out.is_display();

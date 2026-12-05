@@ -83,6 +83,7 @@ pub(crate) fn default_decode_options() -> flashraw_decode_options {
         lens_aberration_strength: 1.0,
         lens_vignetting_strength: 1.0,
         allow_software_gpu: 0,
+        lens_policy: 0,
     }
 }
 

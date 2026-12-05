@@ -6,7 +6,7 @@ mod output;
 mod probe;
 
 use clap::{Args, Parser, Subcommand};
-use flashraw::lens::{LensCorrectionOptions, LensCrop, Resampling};
+use flashraw::lens::{LensCorrectionOptions, LensCrop, LensPolicy, Resampling};
 use flashraw::{
     Backend, CameraProfile, ColorSpace, CorruptionPolicy, DecodeOptions, Demosaic, FlashRaw, Highlights, Limits,
     NoiseReduction, OpenOptions, OutputFormat, OutputProfile, Rect, RenderingIntent, Tone, WhiteBalanceMode,
@@ -88,6 +88,10 @@ struct DecodeArgs {
     /// the flag is given alone) or a list of distortion, ca, vignetting.
     #[arg(long, value_name = "PARTS", num_args = 0..=1, default_missing_value = "all", require_equals = true)]
     lens_correction: Option<String>,
+    /// With --lens-correction: on (correct everything asked for, the default), camera (only
+    /// what the camera corrected in its own picture) or off.
+    #[arg(long, default_value = "on", requires = "lens_correction")]
+    lens_policy: String,
     /// With --lens-correction: preserve (same size), auto (crop to the recorded area) or expand
     /// (keep the whole field of view).
     #[arg(long, default_value = "preserve", requires = "lens_correction")]
@@ -350,6 +354,8 @@ fn lens_options(a: &DecodeArgs) -> Result<Option<LensCorrectionOptions>, String>
             }
         }
     }
+    o.policy =
+        LensPolicy::from_name(&a.lens_policy).ok_or_else(|| format!("unknown lens policy {:?}", a.lens_policy))?;
     o.crop = LensCrop::from_name(&a.lens_crop).ok_or_else(|| format!("unknown lens crop {:?}", a.lens_crop))?;
     o.resampling = Resampling::from_name(&a.lens_resampling)
         .ok_or_else(|| format!("unknown lens resampling {:?}", a.lens_resampling))?;

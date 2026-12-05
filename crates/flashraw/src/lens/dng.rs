@@ -131,7 +131,7 @@ pub(super) fn plan(raw: &FlashRaw<'_>, (distortion, aberration, vignetting): (f6
         vignetting: absent(),
         ..LensCorrections::default()
     };
-    let available = || CorrectionInfo { status: CorrectionStatus::Available, note: None };
+    let available = || CorrectionInfo { camera_setting: None, status: CorrectionStatus::Available, note: None };
     let damaged = || info(CorrectionStatus::InvalidMetadata, "a warp opcode is damaged");
     let mut plan = Plan::default();
     let mut ops: Vec<Opcode> = Vec::new();

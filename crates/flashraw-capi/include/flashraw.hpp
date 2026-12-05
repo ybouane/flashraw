@@ -224,6 +224,13 @@ enum class tone : std::int32_t {
     auto_ = FLASHRAW_TONE_AUTO,
 };
 
+/// Whether the camera's own lens correction settings count (`flashraw_lens_policy`).
+enum class lens_policy : std::int32_t {
+    on = FLASHRAW_LENS_POLICY_ON,
+    camera = FLASHRAW_LENS_POLICY_CAMERA,
+    off = FLASHRAW_LENS_POLICY_OFF,
+};
+
 /// Area returned after a geometric lens correction (`flashraw_lens_crop`).
 enum class lens_crop : std::int32_t {
     preserve = FLASHRAW_LENS_CROP_PRESERVE,
@@ -438,6 +445,7 @@ struct decode_options {
     /// Lens correction of the RGB outputs from the file's own calibration: `FLASHRAW_LENS_*`
     /// flags (0: none).
     std::uint32_t lens_correction = 0;
+    flashraw::lens_policy lens_policy = flashraw::lens_policy::on;
     flashraw::lens_crop lens_crop = flashraw::lens_crop::preserve;
     flashraw::lens_resampling lens_resampling = flashraw::lens_resampling::bicubic;
     /// Strengths of the distortion, aberration and vignetting corrections (0 to 2).
@@ -484,6 +492,7 @@ struct decode_options {
         o.camera_profile_embedded = camera_profile_embedded ? 1 : 0;
         o.cancel = cancel ? cancel->get() : nullptr;
         o.lens_correction = lens_correction;
+        o.lens_policy = static_cast<std::int32_t>(lens_policy);
         o.lens_crop = static_cast<std::int32_t>(lens_crop);
         o.lens_resampling = static_cast<std::int32_t>(lens_resampling);
         o.lens_distortion_strength = lens_strength[0];

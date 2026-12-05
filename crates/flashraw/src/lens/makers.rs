@@ -65,6 +65,9 @@ pub(crate) struct Calibration {
     /// Red and blue relative to green.
     pub aberration: Part<[ChromaFn; 2]>,
     pub vignetting: Part<GainFn>,
+    /// The camera's own setting for distortion, aberration and vignetting: whether it
+    /// corrected its picture. `None` where the file does not say.
+    pub camera: [Option<bool>; 3],
 }
 
 impl Calibration {
@@ -75,6 +78,7 @@ impl Calibration {
             distortion: absent(),
             aberration: absent(),
             vignetting: absent(),
+            camera: [None; 3],
         }
     }
 }
@@ -132,6 +136,14 @@ fn sony_curve(values: &[i16], to: impl Fn(f64) -> f64) -> Vec<[f64; 2]> {
 
 fn sony(data: &SonyLensData, g: &Geometry) -> Calibration {
     let mut c = Calibration::none(g);
+    // The settings of the raw directory: distortion and aberration 0 for off and 255 for no
+    // data, shading 256 and 511.
+    let setting = |value: Option<u16>, off: u16, none: u16| value.filter(|&v| v != none).map(|v| v != off);
+    c.camera = [
+        setting(data.distortion_setting, 0, 255),
+        setting(data.chromatic_aberration_setting, 0, 255),
+        setting(data.vignetting_setting, 256, 511),
+    ];
     // The radii refer to the 3:2 image even when the camera was set to another aspect.
     c.radius = g.width.max(g.height * 1.5).hypot(g.height.max(g.width / 1.5)) / 2.0;
     c.distortion = match sony_table(&data.distortion, 1) {
@@ -170,8 +182,13 @@ fn panasonic(data: &PanasonicLensData, g: &Geometry) -> Calibration {
         if radius > 0 {
             c.radius = f64::from(radius);
         }
+        // With the correction off the camera writes no coefficients (all zero).
+        c.camera[0] = Some(flags & 15 != 0);
         c.distortion = if flags & 15 == 0 {
-            Part::Missing(CorrectionStatus::NotPresent, "the file's distortion correction is switched off")
+            Part::Missing(
+                CorrectionStatus::NotPresent,
+                "the camera's correction was off and the file records no coefficients",
+            )
         } else if radius <= 0 {
             invalid("no reference radius")
         } else if [a, b, d, scale] == [0; 4] {
@@ -399,8 +416,11 @@ fn nikon(data: &NikonLensData, g: &Geometry) -> Calibration {
     } else if !d.starts_with(b"0100") {
         unsupported("DistortionInfo of an unknown version")
     } else if d.get(4) == Some(&0) {
-        Part::Missing(CorrectionStatus::NotPresent, "the file's distortion correction is switched off")
+        // Mode 0 records no coefficients.
+        absent()
     } else {
+        // Mode 2: the camera did not correct its own picture; 1 and 3: it did.
+        c.camera[0] = d.get(4).map(|&mode| mode != 2);
         match block(d).rationals([20, 28, 36, 64]) {
             None => invalid("DistortionInfo is too short"),
             Some([k1, k2, k3, q]) if [k1, k2, k3, q] == [0.0; 4] => absent(),
@@ -516,13 +536,12 @@ fn canon(data: &CanonLensData, g: &Geometry) -> Calibration {
         points.iter().map(|&[p, v]| [p * CANON_UNIT_UM / pitch / radius, to(v)]).collect()
     };
 
+    c.camera[0] = data.distortion_setting.map(|v| v != 0);
     let curve = &record.distortion;
     c.distortion = if curve.iter().any(|&[_, v]| !(0.7 * 16384.0..=1.3 * 16384.0).contains(&v)) {
         invalid("distortion values out of range")
     } else if curve.iter().all(|&[_, v]| v == 16384.0) {
         absent()
-    } else if data.distortion_setting != Some(1) {
-        Part::Missing(CorrectionStatus::NotPresent, "the camera's distortion correction was off")
     } else {
         // Captured radius over corrected radius, by captured radius.
         let ratio = normalised(curve, &|v| v / 16384.0);
@@ -783,6 +802,41 @@ mod tests {
         }
     }
 
+    /// What each maker's setting says about the camera's own picture. It does not change
+    /// whether the calibration can be applied, except where nothing is recorded.
+    #[test]
+    fn camera_settings_are_reported_apart_from_availability() {
+        let mut d = SonyLensData::default();
+        d.distortion = vec![3, 0, -164, -656];
+        for (setting, want) in [(0, Some(false)), (1, Some(true)), (17, Some(true)), (255, None)] {
+            d.distortion_setting = Some(setting);
+            let c = sony(&d, &G);
+            assert_eq!(c.camera[0], want, "sony {setting}");
+            ready(&c.distortion);
+        }
+        for (setting, want) in [(256, Some(false)), (257, Some(true)), (272, Some(true)), (511, None)] {
+            d.vignetting_setting = Some(setting);
+            assert_eq!(sony(&d, &G).camera[2], want, "sony shading {setting}");
+        }
+        // Nikon: mode 2 records the coefficients and leaves the camera's picture alone.
+        let mut n = NikonLensData::default();
+        n.distortion = rationals(84, &[(20, 1000)]);
+        for (mode, want) in [(1, Some(true)), (2, Some(false)), (3, Some(true))] {
+            n.distortion[4] = mode;
+            let c = nikon(&n, &G);
+            assert_eq!(c.camera[0], want, "nikon {mode}");
+            ready(&c.distortion);
+        }
+        n.distortion[4] = 0;
+        let c = nikon(&n, &G);
+        assert_eq!((c.camera[0], status(&c.distortion)), (None, Some(CorrectionStatus::NotPresent)));
+        let mut canon_off = canon_data(3);
+        canon_off.distortion_setting = Some(0);
+        let c = canon(&canon_off, &G);
+        assert_eq!(c.camera[0], Some(false));
+        ready(&c.distortion);
+    }
+
     #[test]
     fn damaged_blocks_never_panic() {
         for len in 0..120 {
@@ -865,9 +919,6 @@ mod tests {
 
     #[test]
     fn canon_applies_nothing_it_cannot_read() {
-        let mut off = canon_data(3);
-        off.distortion_setting = Some(0);
-        assert_eq!(status(&canon(&off, &G).distortion), Some(CorrectionStatus::NotPresent));
         let empty = canon(&canon_data(0), &G);
         assert_eq!(status(&empty.distortion), Some(CorrectionStatus::NotPresent));
         assert_eq!(status(&empty.vignetting), Some(CorrectionStatus::NotPresent));

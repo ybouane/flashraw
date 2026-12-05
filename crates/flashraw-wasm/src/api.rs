@@ -5,7 +5,7 @@
 //! description; the JS layer decides whether to copy the pixels out or hand back a view.
 
 use crate::json;
-use flashraw::lens::{LensCorrectionOptions, LensCrop, Resampling};
+use flashraw::lens::{LensCorrectionOptions, LensCrop, LensPolicy, Resampling};
 use flashraw::x3f::CamfMode;
 use flashraw::{
     Backend, CorruptionPolicy, DecodeOptions, Demosaic, Error, FlashRaw, Limits, OpenOptions, OutputFormat,
@@ -241,6 +241,10 @@ fn parse_lens_correction(v: Option<&Value>) -> ApiResult<Option<LensCorrectionOp
             "chromaticAberration" => o.chromatic_aberration = flag()?,
             "vignetting" => o.vignetting = flag()?,
             "allowExperimental" => o.allow_experimental = flag()?,
+            "policy" => {
+                o.policy = LensPolicy::from_name(name())
+                    .ok_or_else(|| ApiError::invalid("`lensCorrection.policy` must be on, camera or off"))?;
+            }
             "distortionStrength" => o.distortion_strength = number()?,
             "chromaticAberrationStrength" => o.chromatic_aberration_strength = number()?,
             "vignettingStrength" => o.vignetting_strength = number()?,

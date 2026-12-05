@@ -917,12 +917,16 @@ fn lens_correction_options_and_reports() {
         distortion: -1,
         chromatic_aberration: -1,
         vignetting: -1,
+        distortion_camera_setting: 7,
+        chromatic_aberration_camera_setting: 7,
+        vignetting_camera_setting: 7,
     };
     // SAFETY: `f` is live for the whole test; the out pointers are valid.
     unsafe {
         assert_eq!(flashraw_file_lens_info(f, &mut info), flashraw_status::FLASHRAW_OK);
         assert_eq!(info.source, flashraw_lens_source::FLASHRAW_LENS_SOURCE_NONE as i32);
         assert_eq!(info.distortion, flashraw_correction_status::FLASHRAW_CORRECTION_NOT_PRESENT as i32);
+        assert_eq!(info.distortion_camera_setting, -1);
         let mut o = options();
         o.output = flashraw_output_format::FLASHRAW_OUTPUT_RGBA8 as i32;
         o.demosaic = flashraw_demosaic::FLASHRAW_DEMOSAIC_HALF_SIZE as i32;

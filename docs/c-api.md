@@ -176,7 +176,7 @@ element type.
 Set `flashraw_decode_options.lens_correction` to a combination of `FLASHRAW_LENS_DISTORTION`,
 `FLASHRAW_LENS_CHROMATIC_ABERRATION`, `FLASHRAW_LENS_VIGNETTING` and (for unconfirmed
 interpretations) `FLASHRAW_LENS_EXPERIMENTAL`; 0, the default, corrects nothing. `lens_crop`,
-`lens_resampling` and the three `lens_*_strength` fields choose how. RGB outputs only.
+`lens_resampling` and the three `lens_*_strength` fields choose how. `lens_policy` says whether the camera's own correction settings count; `flashraw_file_lens_info` reports them. RGB outputs only.
 `flashraw_file_lens_info()` says what a file offers and `flashraw_frame_lens_report()` what a
 decode applied. C++: `decode_options::lens_correction`, `file::lens_info()`,
 `frame::lens_report()`. How each maker is read: [lens correction](design/lens-correction.md).

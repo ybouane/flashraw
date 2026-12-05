@@ -76,7 +76,7 @@ pub fn lens_report_json(r: &flashraw::lens::LensReport) -> Value {
 /// What lens correction the file offers.
 fn lens_json(raw: &FlashRaw) -> Value {
     let found = raw.lens_corrections(&Default::default());
-    let part = |p: &flashraw::lens::CorrectionInfo| json!({ "status": p.status.name(), "note": p.note });
+    let part = |p: &flashraw::lens::CorrectionInfo| json!({ "status": p.status.name(), "camera_setting": p.camera_setting, "note": p.note });
     json!({
         "source": found.source.map(|s| s.name()),
         "distortion": part(&found.distortion),
