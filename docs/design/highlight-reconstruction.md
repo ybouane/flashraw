@@ -48,9 +48,11 @@ Two real files are regression tests (`crates/flashraw/tests/highlights.rs`): a l
 Square, where the white lettering comes back and the sign is orange rather than yellow, and a tower lit
 in saturated blue, which must stay blue without turning the lamps around it pink.
 
-Cost on a Ryzen 7 9700X (16 threads, CLI writing 16-bit PPM): on two 12 MP files 141 and 151 ms
-against 68 and 90 ms with `clip`, and up to 55 MB more at peak; on a 33 MP file 411 against 173 ms
-and 100 MB more. Building the field of ratios is not yet parallel.
+Cost on a Ryzen 7 9700X (16 threads, `flashraw benchmark`, `rgba8`), `clip` against `reconstruct`:
+34 against 72 ms on a 12 MP file, 86 against 179 ms on 33 MP, 155 against 336 ms on 60 MP and 98
+against 137 ms on a 26 MP X-Trans file. Every stage of the field is parallel. A frame with no value
+above 92.5 % of white builds no field (it still develops through the staged path, which finishes each
+pixel without SIMD: 27 ms on 24 MP).
 
 ## Limits
 

@@ -23,8 +23,9 @@
 //! coloured speckles. Where no channel of the pixel is left, or the frame offers no ratio at
 //! all, there is no colour to rebuild and the pixel turns neutral.
 
-use crate::process::normalizer;
+use crate::process::{Kernel, normalizer};
 use flashraw_core::{FrameInfo, PixelData, RawImage, SensorLayout, par};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// A sample at or above this share of its channel's saturation level is clipped.
 const CLIPPED: f32 = 0.99;
@@ -142,22 +143,59 @@ struct Cell {
     max: [f32; 3],
 }
 
-/// Where the cells' maxima of channel `k` start piling up below the clipping level.
-fn pile_up(cells: &[Cell], k: usize) -> Option<f32> {
-    // Bins from one below `PILE_FROM` up to white.
-    let first = PILE_FROM - BIN;
-    let mut bins = [0u32; 16];
-    for c in cells {
-        let at = (c.max[k] - first) / BIN;
-        if (0.0..bins.len() as f32).contains(&at) {
-            bins[at as usize] += 1;
+/// Counts of the cells' maxima per channel, from one bin below [`PILE_FROM`] up to white.
+#[derive(Clone, Default)]
+struct Bins([[u32; 16]; 3]);
+
+impl Bins {
+    fn add(&mut self, c: &Cell) {
+        let first = PILE_FROM - BIN;
+        for (bins, max) in self.0.iter_mut().zip(c.max) {
+            let at = (max - first) / BIN;
+            if (0.0..bins.len() as f32).contains(&at) {
+                bins[at as usize] += 1;
+            }
         }
     }
-    let enough = (cells.len() / 50_000).max(100) as u32;
-    (1..bins.len())
-        .find(|&i| bins[i] >= enough && bins[i] >= PILE * bins[i - 1])
-        .map(|i| first + i as f32 * BIN)
-        .filter(|&level| level < CLIPPED)
+
+    fn merge(&mut self, other: &Bins) {
+        for (a, b) in self.0.iter_mut().zip(&other.0) {
+            a.iter_mut().zip(b).for_each(|(a, b)| *a += b);
+        }
+    }
+
+    /// Where channel `k` of `cells` cells starts piling up below the clipping level.
+    fn pile_up(&self, k: usize, cells: usize) -> Option<f32> {
+        let first = PILE_FROM - BIN;
+        let bins = &self.0[k];
+        let enough = (cells / 50_000).max(100) as u32;
+        (1..bins.len())
+            .find(|&i| bins[i] >= enough && bins[i] >= PILE * bins[i - 1])
+            .map(|i| first + i as f32 * BIN)
+            .filter(|&level| level < CLIPPED)
+    }
+}
+
+/// No sample below this can count as clipped: saturation levels are at least
+/// [`CLIPPED`] x [`SATURATES`] (0.9405) and a pile-up starts at [`PILE_FROM`] or above.
+const FIRST_CLIPPABLE: f32 = PILE_FROM - BIN;
+
+/// Whether any of the frame's normalised values reaches `threshold`: stops at the first.
+fn reaches(normalize: &Kernel<'_>, width: usize, height: usize, threshold: f32) -> bool {
+    let found = AtomicBool::new(false);
+    par::for_each_index(height.div_ceil(16), true, |chunk| {
+        let mut row = vec![0f32; width];
+        for y in chunk * 16..(chunk * 16 + 16).min(height) {
+            if found.load(Ordering::Relaxed) {
+                return;
+            }
+            normalize.normalize_row(y, &mut row);
+            if row.iter().any(|&v| v >= threshold) {
+                found.store(true, Ordering::Relaxed);
+            }
+        }
+    });
+    found.into_inner()
 }
 
 impl ClipField {
@@ -183,6 +221,22 @@ impl ClipField {
             return None;
         }
         let normalize = normalizer(img, info, origin);
+        // Nothing near white: nothing clipped. An empty field, without any allocation.
+        if !reaches(&normalize, w * cpp, h, FIRST_CLIPPABLE) {
+            let ratios = [None, None, None];
+            let wb = [wb[0], wb[1], wb[2]];
+            let level = [CLIPPED; 3];
+            return Some(ClipField {
+                cell,
+                block: 4,
+                cells_wide: cw,
+                cells_high: ch,
+                clipped: Vec::new(),
+                level,
+                wb,
+                ratios,
+            });
+        }
         let chan = normalize.channel_of();
         let (ox, oy) = (origin.0 as usize, origin.1 as usize);
         let mut cells = vec![Cell::default(); cw * ch];
@@ -193,6 +247,12 @@ impl ClipField {
                 for dy in 0..cell {
                     let y = (first + j) * cell + dy;
                     normalize.normalize_row(y, &mut row);
+                    // The colours of this row's columns, which repeat every pattern width
+                    // (2 or 6; both divide 6). 3 and above: not a colour counted here.
+                    let colours: [usize; 6] = std::array::from_fn(|i| {
+                        period.map_or(0, |p| chan[p.color_at(i + ox, y + oy) as usize] as usize)
+                    });
+                    let mut phase = 0;
                     for (x, (sum, n, max)) in sums.iter_mut().enumerate() {
                         for dx in 0..cell {
                             let col = x * cell + dx;
@@ -202,11 +262,12 @@ impl ClipField {
                                 max[c] = max[c].max(v);
                             };
                             match period {
-                                Some(p) => {
-                                    let c = chan[p.color_at(col + ox, y + oy) as usize] as usize;
+                                Some(_) => {
+                                    let c = colours[phase];
                                     if c < 3 {
                                         add(c, row[col]);
                                     }
+                                    phase = if phase == 5 { 0 } else { phase + 1 };
                                 }
                                 None => (0..3).for_each(|c| add(c, row[col * 3 + c])),
                             }
@@ -219,37 +280,71 @@ impl ClipField {
                 }
             }
         });
-        let observed = cells.iter().fold([0f32; 3], |m, c| std::array::from_fn(|i| m[i].max(c.max[i])));
+        // Per channel, the highest value and how the cells' maxima are spread near white.
+        let parts: Vec<([f32; 3], Bins)> = par::map(cells.chunks(cw * 64).collect(), true, |cells: &[Cell]| {
+            let (mut max, mut bins) = ([0f32; 3], Bins::default());
+            for c in cells {
+                max = std::array::from_fn(|k| max[k].max(c.max[k]));
+                bins.add(c);
+            }
+            (max, bins)
+        });
+        let (observed, bins) = parts.iter().fold(([0f32; 3], Bins::default()), |(max, mut bins), (m, b)| {
+            bins.merge(b);
+            (std::array::from_fn(|k| max[k].max(m[k])), bins)
+        });
         let level: [f32; 3] = std::array::from_fn(|k| {
             let seen = CLIPPED * observed[k].clamp(SATURATES, 1.0);
-            pile_up(&cells, k).map_or(seen, |p| p.min(seen))
+            bins.pile_up(k, cells.len()).map_or(seen, |p| p.min(seen))
         });
-        let own: Vec<u8> =
-            cells.iter().map(|c| (0..3).fold(0u8, |bits, k| bits | (u8::from(c.max[k] >= level[k]) << k))).collect();
-        let mut clipped = vec![0u8; cw * ch];
-        for y in 0..ch {
-            for x in 0..cw {
-                let mut near = 0;
-                for ny in y.saturating_sub(1)..(y + 2).min(ch) {
-                    for nx in x.saturating_sub(1)..(x + 2).min(cw) {
-                        near |= own[ny * cw + nx];
-                    }
-                }
-                clipped[y * cw + x] = near | (own[y * cw + x] << 4);
+        let mut own = vec![0u8; cw * ch];
+        par::for_each_row_chunk(&mut own, cw, 64, true, |first, rows| {
+            for (o, c) in rows.iter_mut().zip(&cells[first * cw..]) {
+                *o = (0..3).fold(0u8, |bits, k| bits | (u8::from(c.max[k] >= level[k]) << k));
             }
-        }
+        });
         let wb = [wb[0], wb[1], wb[2]];
-        // The brightness of the brightest unclipped content, for the weights.
-        let mut histogram = [0u32; 1024];
-        let top = wb.iter().copied().fold(1.0f32, f32::max);
-        let mut counted = 0u32;
-        for (c, &bits) in cells.iter().zip(&own) {
-            if bits == 0 {
-                let v = (0..3).map(|k| c.mean[k] * wb[k]).fold(0.0f32, f32::max);
-                histogram[((v / top).clamp(0.0, 1.0) * 1023.0) as usize] += 1;
-                counted += 1;
-            }
+        let mut clipped = vec![0u8; cw * ch];
+        // Blocks of about eight sensor pixels.
+        let block = if cell == 3 { 2 } else { 4 };
+        // Nothing clipped: nothing to rebuild, and no ratios to collect.
+        if own.iter().all(|&bits| bits == 0) {
+            let ratios = [None, None, None];
+            return Some(ClipField { cell, block, cells_wide: cw, cells_high: ch, clipped, level, wb, ratios });
         }
+        par::for_each_row_chunk(&mut clipped, cw, 64, true, |first, rows| {
+            for (j, row) in rows.chunks_exact_mut(cw).enumerate() {
+                let y = first + j;
+                for (x, out) in row.iter_mut().enumerate() {
+                    let mut near = 0;
+                    for ny in y.saturating_sub(1)..(y + 2).min(ch) {
+                        for nx in x.saturating_sub(1)..(x + 2).min(cw) {
+                            near |= own[ny * cw + nx];
+                        }
+                    }
+                    *out = near | (own[y * cw + x] << 4);
+                }
+            }
+        });
+        // The brightness of the brightest unclipped content, for the weights.
+        let top = wb.iter().copied().fold(1.0f32, f32::max);
+        let histograms: Vec<Vec<u32>> = par::map(
+            own.chunks(cw * 64).zip(cells.chunks(cw * 64)).collect(),
+            true,
+            |(own, cells): (&[u8], &[Cell])| {
+                let mut histogram = vec![0u32; 1024];
+                for (c, _) in cells.iter().zip(own).filter(|(_, bits)| **bits == 0) {
+                    let v = (0..3).map(|k| c.mean[k] * wb[k]).fold(0.0f32, f32::max);
+                    histogram[((v / top).clamp(0.0, 1.0) * 1023.0) as usize] += 1;
+                }
+                histogram
+            },
+        );
+        let mut histogram = vec![0u32; 1024];
+        for h in &histograms {
+            histogram.iter_mut().zip(h).for_each(|(a, b)| *a += b);
+        }
+        let counted: u32 = histogram.iter().sum();
         let mut seen = 0;
         let bright = histogram
             .iter()
@@ -259,30 +354,38 @@ impl ClipField {
             })
             .map_or(1.0, |bin| (bin as f32 + 0.5) / 1023.0 * top)
             .max(1e-3);
-        // Blocks of about eight sensor pixels.
-        let block = if cell == 3 { 2 } else { 4 };
         let (bw, bh) = (cw.div_ceil(block), ch.div_ceil(block));
-        let ratios = PAIRS.map(|(i, j)| {
-            let mut grid = Grid::empty(bw, bh);
-            for y in 0..ch {
-                for x in 0..cw {
-                    let (c, bits) = (&cells[y * cw + x], own[y * cw + x]);
-                    if bits & ((1 << i) | (1 << j)) != 0 || c.mean[i] <= 0.02 || c.mean[j] <= 0.02 {
-                        continue;
+        // Per block, `(sum, weight)` of each pair, a row of blocks at a time.
+        let mut sums = vec![[(0f32, 0f32); 3]; bw * bh];
+        par::for_each_row_chunk(&mut sums, bw, 8, true, |first, rows| {
+            for (j, row) in rows.chunks_exact_mut(bw).enumerate() {
+                let by = first + j;
+                for y in by * block..((by + 1) * block).min(ch) {
+                    for x in 0..cw {
+                        let (c, bits) = (&cells[y * cw + x], own[y * cw + x]);
+                        for (&(i, j), sum) in PAIRS.iter().zip(&mut row[x / block]) {
+                            if bits & ((1 << i) | (1 << j)) != 0 || c.mean[i] <= 0.02 || c.mean[j] <= 0.02 {
+                                continue;
+                            }
+                            let (a, b) = (c.mean[i] * wb[i], c.mean[j] * wb[j]);
+                            let weight = (a.min(b) / bright).clamp(0.0, 1.0).powi(2);
+                            sum.0 += (a.ln() - b.ln()) * weight;
+                            sum.1 += weight;
+                        }
                     }
-                    let (a, b) = (c.mean[i] * wb[i], c.mean[j] * wb[j]);
-                    let weight = (a.min(b) / bright).clamp(0.0, 1.0).powi(2);
-                    let at = (y / block) * bw + x / block;
-                    grid.values[at] += (a.ln() - b.ln()) * weight;
-                    grid.weights[at] += weight;
                 }
             }
-            for (v, w) in grid.values.iter_mut().zip(&mut grid.weights) {
-                *v /= w.max(1e-12);
-                *w /= block as f32;
+        });
+        let ratios: Vec<Option<Grid>> = par::map(vec![0usize, 1, 2], true, |pair| {
+            let mut grid = Grid::empty(bw, bh);
+            for ((v, w), sum) in grid.values.iter_mut().zip(&mut grid.weights).zip(&sums) {
+                let (value, weight) = sum[pair];
+                *v = value / weight.max(1e-12);
+                *w = weight / block as f32;
             }
             grid.fill().then_some(grid)
         });
+        let ratios: [Option<Grid>; 3] = ratios.try_into().ok()?;
         Some(ClipField { cell, block, cells_wide: cw, cells_high: ch, clipped, level, wb, ratios })
     }
 
@@ -292,7 +395,8 @@ impl ClipField {
     pub(crate) fn apply(&self, x: usize, y: usize, cam: &mut [f32; 3]) {
         let cx = (x / self.cell).min(self.cells_wide - 1);
         let cy = (y / self.cell).min(self.cells_high - 1);
-        let bits = self.clipped[cy * self.cells_wide + cx];
+        // (Empty when no sample of the frame is near white.)
+        let bits = self.clipped.get(cy * self.cells_wide + cx).copied().unwrap_or(0);
         if bits == 0 {
             return;
         }
