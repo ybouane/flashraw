@@ -645,10 +645,18 @@ impl<'a> FlashRaw<'a> {
         let plan = lens::decode_plan(self, opts);
         let blocked =
             info.cfa.and_then(|c| c.four_colour_order()).is_some() || stagger::of(self.metadata(), info).is_some();
-        let run = output.is_rgb()
-            && !blocked
-            && plan.as_ref().is_some_and(|p| p.is_active() || p.found.source == Some(lens::LensSource::DngOpcodes));
-        let used = plan.as_ref().filter(|_| run).map(|p| p.used.as_slice()).unwrap_or_default();
+        // Required warps that change nothing (identity warps are common) leave the decode on
+        // its usual path; lens options take the corrected one for any DNG with lens opcodes.
+        let active = plan.as_ref().is_some_and(|p| p.is_active());
+        let asked_dng = opts.lens_correction.is_some()
+            && plan.as_ref().is_some_and(|p| p.found.source == Some(lens::LensSource::DngOpcodes));
+        let run = output.is_rgb() && !blocked && (active || asked_dng);
+        // The entries of list 3 the plan takes care of.
+        let used = plan
+            .as_ref()
+            .filter(|_| output.is_rgb() && !(blocked && active))
+            .map(|p| p.used.as_slice())
+            .unwrap_or_default();
         let mut lists = opcodes::Lists::of(info);
         if let Some(l) = &mut lists {
             l.resolve(&opcodes::Request {
@@ -744,7 +752,9 @@ impl<'a> FlashRaw<'a> {
         // whatever region is asked for.
         let Corrections { mut lists, plan: lens_plan, run: lens_run, blocked: lens_blocked } =
             self.corrections(opts)?;
-        let mut lens_report = lens_plan.as_ref().map(|p| p.report());
+        // Reported when asked for, or when the file's warps ran.
+        let mut lens_report =
+            lens_plan.as_ref().filter(|_| opts.lens_correction.is_some() || lens_run).map(|p| p.report());
         let corrected = lens_plan.as_ref().filter(|_| lens_run);
         if let Some(report) = lens_report.as_mut().filter(|_| corrected.is_none()) {
             (report.distortion, report.chromatic_aberration, report.vignetting) = (false, false, false);

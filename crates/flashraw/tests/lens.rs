@@ -552,6 +552,16 @@ fn required_warps_are_part_of_the_developed_image() {
     assert_eq!(states(&half), [(3, 1, OpcodeState::Applied)]);
 }
 
+/// An identity warp that the file requires leaves the decode as it is.
+#[test]
+fn required_identity_warps_change_nothing() {
+    let bytes = list3(&[with_flags(REQUIRED, zoom(1.0))]);
+    let f = decode(&bytes, options(None));
+    assert!(f.lens_correction.is_none());
+    assert_eq!(states(&f), [(3, 1, OpcodeState::Applied)]);
+    assert_eq!(pixels(&f), pixels(&decode(&list3(&[]), options(None))));
+}
+
 /// A sensor output leaves list 1 to the caller; the other stages apply it.
 #[test]
 fn sensor_outputs_hold_the_samples_as_stored() {

@@ -2,7 +2,9 @@
 //! white balance, colour conversion, levels and encoding. A single warp (with gains around it)
 //! streams ([`super::stream`]); anything else works on the whole camera image.
 
-use super::engine::{self, Area, SamplingGrid};
+#[cfg(feature = "gpu")]
+use super::engine::SamplingGrid;
+use super::engine::{self, Area};
 use super::stream::{self, Stream, Window};
 use super::{LensCrop, LensReport, Plan, PlanStep};
 use crate::process::{self, DevelopParams, Developed, RgbEncoding};

@@ -253,6 +253,7 @@ impl Lists {
     }
 
     /// Whether the decode applies any pixel opcode (outside the lens correction).
+    #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
     pub fn any_pixel_ops(&self) -> bool {
         (0..3).any(|i| self.has_pixel_ops(i))
     }
