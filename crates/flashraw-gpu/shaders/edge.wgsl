@@ -212,53 +212,82 @@ fn edge_rgb(
     S[(2u + own) * E.n + idx] = tm[(l.y + 3u) * 22u + l.x + 3u];
 }
 
+// Bayer's first chroma pass and the AHD passes read 3x3 windows of several planes: each workgroup copies them once, with a
+// 1-pixel apron, into `ws` (18 x 18 per plane), instead of reading the scratch buffer up to
+// 120 times per pixel.
+const WS: u32 = 324u;
+var<workgroup> ws: array<f32, 1944>; // at most six planes
+
+// Plane slot `k` of `ws` at the offset (di, dj) from the invocation at local id `l`.
+fn wv(k: u32, l: vec3<u32>, di: i32, dj: i32) -> f32 {
+    return ws[k * WS + u32(i32(l.y) + 1 + di) * 18u + u32(i32(l.x) + 1 + dj)];
+}
+
+// Cell `t` of the apron of the workgroup `wg`, E-local.
+fn apron(wg: vec3<u32>, t: u32) -> vec2<i32> {
+    return vec2<i32>(i32(wg.y * 16u + t / 18u) - 1, i32(wg.x * 16u + t % 18u) - 1);
+}
+
 // ---- 4. Chroma: two passes ----------------------------------------------------------------
 
 // Pass 1, Bayer: green plus the gated mean of the measured differences of the 3x3 window.
 @compute @workgroup_size(16, 16)
-fn edge_bayer_d1(@builtin(global_invocation_id) gid: vec3<u32>) {
-    if (gid.x >= E.ew || gid.y >= E.eh) {
+fn edge_bayer_d1(
+    @builtin(workgroup_id) wg: vec3<u32>,
+    @builtin(local_invocation_id) l: vec3<u32>,
+    @builtin(local_invocation_index) li: u32,
+) {
+    // Slots 0-2: the filtered R, G, B (planes 2-4).
+    for (var t = li; t < 3u * WS; t += 256u) {
+        let q = apron(wg, t % WS);
+        ws[t] = ahd_at(2u + t / WS, q.x, q.y);
+    }
+    workgroupBarrier();
+    let i = i32(wg.y * 16u + l.y);
+    let j = i32(wg.x * 16u + l.x);
+    if (u32(j) >= E.ew || u32(i) >= E.eh) {
         return;
     }
-    let i = i32(gid.y);
-    let j = i32(gid.x);
     let idx = e_idx(i, j);
     let own = e_colour(i, j);
-    let gc = sp(3u, idx);
+    let gc = wv(1u, l, 0, 0);
     let inv = 1.0 / (0.2 * max(gc, 0.0) + 0.015);
+    // x: R - G, y: B - G.
+    var sw = vec2<f32>(0.0);
+    var sd = vec2<f32>(0.0);
+    var su = vec2<f32>(0.0);
+    var cnt = vec2<f32>(0.0);
+    for (var dy = -1; dy <= 1; dy++) {
+        for (var dx = -1; dx <= 1; dx++) {
+            let ii = i + dy;
+            let jj = j + dx;
+            if (!e_inside(ii, jj)) {
+                continue;
+            }
+            let c = e_colour(ii, jj);
+            if (c == 1u) {
+                continue;
+            }
+            let q = c / 2u;
+            let gk = wv(1u, l, dy, dx);
+            let dd = wv(c, l, dy, dx) - gk;
+            let e = (gk - gc) * inv;
+            let wt = 1.0 / (1.0 + e * e);
+            sw[q] += wt;
+            sd[q] += wt * dd;
+            su[q] += dd;
+            cnt[q] += 1.0;
+        }
+    }
     for (var q = 0u; q < 2u; q++) {
         let ch = q * 2u;
         var d = 0.0;
         if (own == ch) {
-            d = sp(2u + ch, idx) - gc;
-        } else {
-            var sw = 0.0;
-            var sd = 0.0;
-            var su = 0.0;
-            var cnt = 0.0;
-            for (var dy = -1; dy <= 1; dy++) {
-                for (var dx = -1; dx <= 1; dx++) {
-                    let ii = i + dy;
-                    let jj = j + dx;
-                    if (!e_inside(ii, jj) || e_colour(ii, jj) != ch) {
-                        continue;
-                    }
-                    let k = e_idx(ii, jj);
-                    let gk = sp(3u, k);
-                    let dd = sp(2u + ch, k) - gk;
-                    let e = (gk - gc) * inv;
-                    let wt = 1.0 / (1.0 + e * e);
-                    sw += wt;
-                    sd += wt * dd;
-                    su += dd;
-                    cnt += 1.0;
-                }
-            }
-            if (sw > 1e-12) {
-                d = sd / sw;
-            } else if (cnt > 0.0) {
-                d = su / cnt;
-            }
+            d = wv(ch, l, 0, 0) - gc;
+        } else if (sw[q] > 1e-12) {
+            d = sd[q] / sw[q];
+        } else if (cnt[q] > 0.0) {
+            d = su[q] / cnt[q];
         }
         S[q * E.n + idx] = d;
     }
@@ -425,22 +454,17 @@ fn ahd_green(@builtin(global_invocation_id) gid: vec3<u32>) {
     S[2u * E.n + idx] = gv;
 }
 
-// Colour difference (mosaic minus the green plane `gp`) at (i, j).
-fn ahd_df(gp: u32, i: i32, j: i32) -> f32 {
-    return ahd_at(0u, i, j) - ahd_at(gp, i, j);
-}
-
-// Candidate RGB at (i, j) from the green plane `gp` (1: H, 2: V): measured colours kept, the
-// others from the colour differences of the 3x3 window.
-fn ahd_rgb(i: i32, j: i32, gp: u32) -> vec3<f32> {
-    let c = ahd_at(0u, i, j);
-    let g = ahd_at(gp, i, j);
-    let col = e_colour(i, j);
-    let diag = g + 0.25 * (((ahd_df(gp, i - 1, j - 1) + ahd_df(gp, i - 1, j + 1)) + ahd_df(gp, i + 1, j - 1)) + ahd_df(gp, i + 1, j + 1));
-    let row = g + 0.5 * (ahd_df(gp, i, j - 1) + ahd_df(gp, i, j + 1));
-    let clm = g + 0.5 * (ahd_df(gp, i - 1, j) + ahd_df(gp, i + 1, j));
-    // A green site with red neighbours along its row.
-    let hr = col == 1u && e_colour(i, j + 1) == 0u;
+// Candidate RGB at the offset (di, dj) of the invocation, colour `col` of that pixel and `hr`
+// (a green site with red neighbours along its row): measured colours kept, the others from the
+// colour differences of the 3x3 window. `ws` slots: 0 the mosaic, `gp` the green plane. Only
+// offset (0, 0) is used, so the window stays inside the apron.
+fn ahd_rgb(l: vec3<u32>, col: u32, hr: bool, gp: u32) -> vec3<f32> {
+    let c = wv(0u, l, 0, 0);
+    let g = wv(gp, l, 0, 0);
+    let diag = g + 0.25 * ((((wv(0u, l, -1, -1) - wv(gp, l, -1, -1)) + (wv(0u, l, -1, 1) - wv(gp, l, -1, 1)))
+        + (wv(0u, l, 1, -1) - wv(gp, l, 1, -1))) + (wv(0u, l, 1, 1) - wv(gp, l, 1, 1)));
+    let row = g + 0.5 * ((wv(0u, l, 0, -1) - wv(gp, l, 0, -1)) + (wv(0u, l, 0, 1) - wv(gp, l, 0, 1)));
+    let clm = g + 0.5 * ((wv(0u, l, -1, 0) - wv(gp, l, -1, 0)) + (wv(0u, l, 1, 0) - wv(gp, l, 1, 0)));
     var red = diag;
     var blue = diag;
     if (col == 0u) {
@@ -457,15 +481,27 @@ fn ahd_rgb(i: i32, j: i32, gp: u32) -> vec3<f32> {
 }
 
 @compute @workgroup_size(16, 16)
-fn ahd_lab(@builtin(global_invocation_id) gid: vec3<u32>) {
-    if (gid.x >= E.ew || gid.y >= E.eh) {
+fn ahd_lab(
+    @builtin(workgroup_id) wg: vec3<u32>,
+    @builtin(local_invocation_id) l: vec3<u32>,
+    @builtin(local_invocation_index) li: u32,
+) {
+    // Slots 0-2: the mosaic, green along rows, green along columns (planes 0-2).
+    for (var t = li; t < 3u * WS; t += 256u) {
+        let q = apron(wg, t % WS);
+        ws[t] = ahd_at(t / WS, q.x, q.y);
+    }
+    workgroupBarrier();
+    let i = i32(wg.y * 16u + l.y);
+    let j = i32(wg.x * 16u + l.x);
+    if (u32(j) >= E.ew || u32(i) >= E.eh) {
         return;
     }
-    let i = i32(gid.y);
-    let j = i32(gid.x);
     let idx = e_idx(i, j);
+    let col = e_colour(i, j);
+    let hr = col == 1u && e_colour(i, j + 1) == 0u;
     for (var d = 0u; d < 2u; d++) {
-        let v = ahd_rgb(i, j, 1u + d);
+        let v = ahd_rgb(l, col, hr, 1u + d);
         let sr = sqrt(max(v.x, 0.0));
         let sg = sqrt(max(v.y, 0.0));
         let sb = sqrt(max(v.z, 0.0));
@@ -475,44 +511,60 @@ fn ahd_lab(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 }
 
-// Lightness step and squared chroma distance from (i, j) to (i + di, j + dj) in candidate `d`.
-fn ahd_step(d: u32, i: i32, j: i32, di: i32, dj: i32) -> vec2<f32> {
-    let b = 3u + 3u * d;
-    let l = ahd_at(b, i, j);
-    let a = ahd_at(b + 1u, i, j);
-    let c = ahd_at(b + 2u, i, j);
-    let ql = ahd_at(b, i + di, j + dj);
-    let qa = ahd_at(b + 1u, i + di, j + dj);
-    let qc = ahd_at(b + 2u, i + di, j + dj);
-    return vec2<f32>(abs(ql - l), (qa - a) * (qa - a) + (qc - c) * (qc - c));
+// Lightness step and squared chroma distance from the invocation's pixel to the one at
+// (di, dj) in candidate `d` (`ws` slots 3d .. 3d+2: L, a, b).
+fn ahd_step(l: vec3<u32>, d: u32, centre: vec3<f32>, di: i32, dj: i32) -> vec2<f32> {
+    let b = 3u * d;
+    let ql = wv(b, l, di, dj);
+    let qa = wv(b + 1u, l, di, dj);
+    let qc = wv(b + 2u, l, di, dj);
+    return vec2<f32>(abs(ql - centre.x), (qa - centre.y) * (qa - centre.y) + (qc - centre.z) * (qc - centre.z));
+}
+
+fn ahd_centre(l: vec3<u32>, d: u32) -> vec3<f32> {
+    return vec3<f32>(wv(3u * d, l, 0, 0), wv(3u * d + 1u, l, 0, 0), wv(3u * d + 2u, l, 0, 0));
 }
 
 @compute @workgroup_size(16, 16)
-fn ahd_hom(@builtin(global_invocation_id) gid: vec3<u32>) {
-    if (gid.x >= E.ew || gid.y >= E.eh) {
+fn ahd_hom(
+    @builtin(workgroup_id) wg: vec3<u32>,
+    @builtin(local_invocation_id) l: vec3<u32>,
+    @builtin(local_invocation_index) li: u32,
+) {
+    // Slots 0-5: Lab of both candidates (planes 3-8).
+    for (var t = li; t < 6u * WS; t += 256u) {
+        let q = apron(wg, t % WS);
+        ws[t] = ahd_at(3u + t / WS, q.x, q.y);
+    }
+    workgroupBarrier();
+    let i = i32(wg.y * 16u + l.y);
+    let j = i32(wg.x * 16u + l.x);
+    if (u32(j) >= E.ew || u32(i) >= E.eh) {
         return;
     }
-    let i = i32(gid.y);
-    let j = i32(gid.x);
     let idx = e_idx(i, j);
+    let c0 = ahd_centre(l, 0u);
+    let c1 = ahd_centre(l, 1u);
     // Thresholds: the smaller of the largest steps along the row in H and along the column in V.
-    let h0 = ahd_step(0u, i, j, 0, -1);
-    let h1 = ahd_step(0u, i, j, 0, 1);
-    let v0 = ahd_step(1u, i, j, -1, 0);
-    let v1 = ahd_step(1u, i, j, 1, 0);
+    let h0 = ahd_step(l, 0u, c0, 0, -1);
+    let h1 = ahd_step(l, 0u, c0, 0, 1);
+    let v0 = ahd_step(l, 1u, c1, -1, 0);
+    let v1 = ahd_step(l, 1u, c1, 1, 0);
     let el = min(max(h0.x, h1.x), max(v0.x, v1.x));
     let ec = min(max(h0.y, h1.y), max(v0.y, v1.y));
     for (var d = 0u; d < 2u; d++) {
+        var centre = c0;
+        if (d == 1u) {
+            centre = c1;
+        }
         var cnt = 0.0;
         for (var di = -1; di <= 1; di++) {
             for (var dj = -1; dj <= 1; dj++) {
                 if (di == 0 && dj == 0) {
                     continue;
                 }
-                let s = ahd_step(d, i, j, di, dj);
-                if (s.x <= el && s.y <= ec) {
-                    cnt += 1.0;
-                }
+                let s = ahd_step(l, d, centre, di, dj);
+                cnt += select(0.0, 1.0, s.x <= el && s.y <= ec);
             }
         }
         S[(9u + d) * E.n + idx] = cnt;
@@ -520,28 +572,41 @@ fn ahd_hom(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 
 @compute @workgroup_size(16, 16)
-fn ahd_blend(@builtin(global_invocation_id) gid: vec3<u32>) {
-    if (gid.x >= E.ew || gid.y >= E.eh) {
+fn ahd_blend(
+    @builtin(workgroup_id) wg: vec3<u32>,
+    @builtin(local_invocation_id) l: vec3<u32>,
+    @builtin(local_invocation_index) li: u32,
+) {
+    // Slots 0-2: the mosaic and the two green planes (0-2); 3-4: the homogeneity counts (9-10).
+    for (var t = li; t < 5u * WS; t += 256u) {
+        let q = apron(wg, t % WS);
+        let k = t / WS;
+        ws[t] = ahd_at(select(k, k + 6u, k >= 3u), q.x, q.y);
+    }
+    workgroupBarrier();
+    let i = i32(wg.y * 16u + l.y);
+    let j = i32(wg.x * 16u + l.x);
+    if (u32(j) >= E.ew || u32(i) >= E.eh) {
         return;
     }
-    let i = i32(gid.y);
-    let j = i32(gid.x);
     let idx = e_idx(i, j);
     // Homogeneity summed over the 3x3 window (small integers: exact in any order).
     var sh = 0.0;
     var sv = 0.0;
     for (var di = -1; di <= 1; di++) {
         for (var dj = -1; dj <= 1; dj++) {
-            sh += ahd_at(9u, i + di, j + dj);
-            sv += ahd_at(10u, i + di, j + dj);
+            sh += wv(3u, l, di, dj);
+            sv += wv(4u, l, di, dj);
         }
     }
     var w = 0.5;
     if (sh + sv > 0.0) {
         w = sh / (sh + sv);
     }
-    let a = ahd_rgb(i, j, 1u);
-    let b = ahd_rgb(i, j, 2u);
+    let col = e_colour(i, j);
+    let hr = col == 1u && e_colour(i, j + 1) == 0u;
+    let a = ahd_rgb(l, col, hr, 1u);
+    let b = ahd_rgb(l, col, hr, 2u);
     S[5u * E.n + idx] = w * a.x + (1.0 - w) * b.x;
     S[6u * E.n + idx] = w * a.y + (1.0 - w) * b.y;
     S[7u * E.n + idx] = w * a.z + (1.0 - w) * b.z;
