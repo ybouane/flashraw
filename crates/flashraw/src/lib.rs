@@ -242,7 +242,8 @@ impl<'a> FlashRaw<'a> {
         // it so the decoder is dropped first, and no `&mut` access to `source` is ever
         // exposed. Extending the slice lifetime to 'a is therefore sound.
         let bytes: &'a [u8] = unsafe { std::slice::from_raw_parts(bytes.as_ptr(), bytes.len()) };
-        let decoder = flashraw_formats::open(bytes, &options)?;
+        // Not part of whatever decode this thread may be in (see `flashraw_core::cancel`).
+        let decoder = flashraw_core::cancel::scope(None, || flashraw_formats::open(bytes, &options))?;
         let parse_ms = flashraw_core::profile::now_ms() - t0;
         Ok(FlashRaw {
             decoder,
@@ -264,7 +265,7 @@ impl<'a> FlashRaw<'a> {
     /// # Errors
     /// [`Error::UnsupportedFormat`] for other formats.
     pub fn foveon_sensor(&self) -> Result<x3f::FoveonSensor> {
-        let sensor = || x3f::sensor(self.bytes(), &self.limits, true);
+        let sensor = || flashraw_core::cancel::scope(None, || x3f::sensor(self.bytes(), &self.limits, true));
         if self.options.camf != x3f::CamfMode::Full || self.camf.get().is_some() {
             return sensor();
         }
@@ -289,7 +290,9 @@ impl<'a> FlashRaw<'a> {
         if let Some(c) = self.camf.get() {
             return Ok(c.clone());
         }
-        let c = x3f::camf_document(self.bytes(), self.options.strict_camf)?.map(std::sync::Arc::new);
+        // Cached for good, so it must not stop for the token of a decode it runs inside.
+        let c = flashraw_core::cancel::scope(None, || x3f::camf_document(self.bytes(), self.options.strict_camf))?
+            .map(std::sync::Arc::new);
         Ok(self.camf.get_or_init(|| c).clone())
     }
 
@@ -473,7 +476,7 @@ impl<'a> FlashRaw<'a> {
         let b = self.preview_bytes(p)?;
         match p.encoding {
             PreviewEncoding::Jpeg => {
-                let d = flashraw_codecs::jpeg::decode(b, &self.limits)?;
+                let d = flashraw_core::cancel::scope(None, || flashraw_codecs::jpeg::decode(b, &self.limits))?;
                 let rgb = if d.components == 1 {
                     let mut rgb = Vec::with_capacity(d.data.len() * 3);
                     rgb.extend(d.data.iter().flat_map(|&v| [v, v, v]));

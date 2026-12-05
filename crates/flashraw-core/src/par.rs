@@ -7,7 +7,7 @@ use crate::cancel::{self, CancelToken};
 pub const PAR_MIN_SAMPLES: usize = 1 << 18;
 
 /// The cancel token of the thread that called a helper, carried to the pool workers the helper
-/// uses (a worker has its own thread-local token, which is empty until this sets it).
+/// uses (a worker has its own thread-local token, which each unit replaces with this one).
 ///
 /// A cancelled decode stops handing out work: [`Link::run`] skips a unit once the token is
 /// cancelled, so the units still queued cost nothing. The skipped units leave their output
@@ -25,11 +25,13 @@ impl Link {
         self.0.as_ref().is_some_and(CancelToken::is_cancelled)
     }
 
-    /// Make the token current on this thread for the life of the guard.
+    /// Make the token, or the lack of one, current on this thread for the life of the guard.
+    /// A worker waiting inside one decode picks up units of others, so a unit without a token
+    /// has to clear the one the thread holds.
     #[inline]
     #[cfg(feature = "rayon")]
-    fn enter(&self) -> Option<cancel::Scope> {
-        self.0.as_ref().map(|t| cancel::enter(Some(t.clone())))
+    fn enter(&self) -> cancel::Scope {
+        cancel::enter(self.0.clone())
     }
 
     /// Run `f` as one unit of work on this thread, unless the decode was cancelled (then `None`).
@@ -432,6 +434,20 @@ mod tests {
         });
         assert_eq!(r, 7);
         assert_eq!(threads(), outer);
+    }
+
+    #[cfg(feature = "rayon")]
+    #[test]
+    fn a_unit_does_not_see_another_decodes_token() {
+        // What a worker holds when it picks up a unit of a decode without a token while it
+        // waits inside a cancelled one.
+        let other = CancelToken::new();
+        other.cancel();
+        let link = Link(None);
+        cancel::scope(Some(&other), || {
+            assert_eq!(link.run_with(cancel::is_cancelled), Some(false));
+            assert!(cancel::is_cancelled(), "the thread gets its token back");
+        });
     }
 
     #[test]

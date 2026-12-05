@@ -25,6 +25,13 @@
 - **`highlights` and `tone` default to `auto`**: standard tone on finished photos and none on linear
   outputs, as before; highlights clip, as before. (`auto` highlights may change in a later minor version.)
 
+Fixed:
+
+- **Cancelling one decode could affect another** (since 0.4.0). A pool thread kept the cancel token of
+  the decode it was working for when it picked up work of a decode without a token, so cancelling the
+  first could make the second fail with `Cancelled` or return an incomplete image without an error.
+  Applications that cancel decodes while others run should upgrade.
+
 Also:
 
 - **Lens correction can follow the camera or override it** (`LensCorrectionOptions::policy`,
