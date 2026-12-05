@@ -260,6 +260,20 @@ pub enum GpuOp<'a> {
     /// Black-subtracted, white-normalised f32 samples (sensor layout).
     Normalize,
     Develop(DevelopSpec<'a>),
+    /// The demosaiced image the lens correction samples ([`GpuContext::lens`]): white
+    /// balanced RGB f32, clipped at sensor saturation, without matrix, levels, tone or
+    /// orientation. `wb` and `crop` of the spec apply; its colour settings are ignored.
+    CameraRgb(DevelopSpec<'a>),
+}
+
+impl<'a> GpuOp<'a> {
+    /// The develop of the two develop operations.
+    pub(crate) fn develop(&self) -> Option<&DevelopSpec<'a>> {
+        match self {
+            GpuOp::Develop(d) | GpuOp::CameraRgb(d) => Some(d),
+            _ => None,
+        }
+    }
 }
 
 /// Per-stage timings of one run, in milliseconds.
@@ -289,12 +303,52 @@ pub struct GpuRun {
     pub kernels: Vec<(&'static str, f64)>,
 }
 
+/// Append the tables of the output encoding to the kernels' float (`tab`) and integer (`lut`)
+/// tables, and point `p` at them: the tone curve, the 16-bit and the 8-bit transfer curves.
+pub(crate) fn output_tables(
+    ctx: &GpuContext,
+    p: &mut Params,
+    tab: &mut Vec<f32>,
+    lut: &mut Vec<u32>,
+    curve: Option<GpuCurve>,
+    tone: Option<GpuTone<'_>>,
+    out_mode: u32,
+) {
+    if let Some(t) = tone.filter(|t| matches!(out_mode, 0 | 2) && !t.table.is_empty()) {
+        p.off_tone = tab.len() as u32;
+        p.tone = 1;
+        p.tone_n = t.table.len() as u32;
+        tab.extend(t.table.iter().flatten());
+        let m = t.to_prophoto;
+        p.tm0 = [m[0][0], m[0][1], m[0][2], 0.0];
+        p.tm1 = [m[1][0], m[1][1], m[1][2], 0.0];
+        p.tm2 = [m[2][0], m[2][1], m[2][2], 0.0];
+        p.tw = [t.white[0], t.white[1], t.white[2], 0.0];
+        p.tk = [t.xmax, t.scale, 0.0, 0.0];
+    }
+    if out_mode == 2 {
+        p.off_srgb16 = tab.len() as u32;
+        match curve {
+            Some(c) if c.lut16.len() == kernels::srgb16_table().len() => tab.extend_from_slice(c.lut16),
+            _ => tab.extend_from_slice(kernels::srgb16_table()),
+        }
+    }
+    p.off_srgb = lut.len() as u32;
+    match curve {
+        Some(c) if out_mode == 0 && c.lut8.len() > 1 => {
+            p.srgb_n = (c.lut8.len() - 1) as u32;
+            lut.extend(c.lut8.iter().map(|&v| v as u32));
+        }
+        _ => lut.extend_from_slice(&ctx.srgb),
+    }
+}
+
 /// Work items (input samples for the half-size develop, developed pixels otherwise) of one row
 /// of a band: the unit of [`Algorithm`] costs.
 fn out_px_per_row(op: &GpuOp<'_>, p: &Params, row_samples: u64) -> u64 {
     match op {
         GpuOp::Unpack | GpuOp::Normalize => row_samples,
-        GpuOp::Develop(d) => p.dev_w as u64 * if d.half_size { 4 } else { 1 },
+        GpuOp::Develop(d) | GpuOp::CameraRgb(d) => p.dev_w as u64 * if d.half_size { 4 } else { 1 },
     }
 }
 
@@ -585,7 +639,15 @@ impl GpuContext {
                 let key = PipelineKey { kernel: Kernel::Normalize, input_mode, order, use_lut, layout: 0, out_mode: 0 };
                 (key, w, h, cpp, GpuPixelFormat::F32)
             }
-            GpuOp::Develop(d) => {
+            GpuOp::Develop(spec) | GpuOp::CameraRgb(spec) => {
+                // The camera image keeps the demosaic and the balance of the spec only.
+                let camera = matches!(op, GpuOp::CameraRgb(_));
+                let mut d = *spec;
+                if camera {
+                    d.output = DevelopOutput::LinearRgbF32;
+                    d.cam_to_rgb = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+                    (d.levels, d.curve, d.tone, d.neutral_highlights) = (None, None, None, false);
+                }
                 let crop = d.crop.clamp_to(w, h);
                 let (dw, dh) = if d.half_size { (crop.width / 2, crop.height / 2) } else { (crop.width, crop.height) };
                 if dw == 0 || dh == 0 {
@@ -596,7 +658,7 @@ impl GpuContext {
                 p.dev_w = dw;
                 p.dev_h = dh;
                 p.wb = d.wb;
-                p.neutral = u32::from(d.neutral_highlights);
+                p.highlights = if camera { 2 } else { u32::from(d.neutral_highlights) };
                 curve = d.curve;
                 tone = d.tone;
                 let m = d.cam_to_rgb;
@@ -680,25 +742,6 @@ impl GpuContext {
                 (key, ow, oh, ch, fmt)
             }
         };
-        if let Some(t) = tone.filter(|t| matches!(key.out_mode, 0 | 2) && !t.table.is_empty()) {
-            p.off_tone = calib.tab.len() as u32;
-            p.tone = 1;
-            p.tone_n = t.table.len() as u32;
-            calib.tab.extend(t.table.iter().flatten());
-            let m = t.to_prophoto;
-            p.tm0 = [m[0][0], m[0][1], m[0][2], 0.0];
-            p.tm1 = [m[1][0], m[1][1], m[1][2], 0.0];
-            p.tm2 = [m[2][0], m[2][1], m[2][2], 0.0];
-            p.tw = [t.white[0], t.white[1], t.white[2], 0.0];
-            p.tk = [t.xmax, t.scale, 0.0, 0.0];
-        }
-        if key.out_mode == 2 {
-            p.off_srgb16 = calib.tab.len() as u32;
-            match curve {
-                Some(c) if c.lut16.len() == kernels::srgb16_table().len() => calib.tab.extend_from_slice(c.lut16),
-                _ => calib.tab.extend_from_slice(kernels::srgb16_table()),
-            }
-        }
         let bps = format.bytes_per_sample() as u64;
         let out_bytes = out_w as u64 * out_h as u64 * channels as u64 * bps;
         // Rotated RGBA8: a band of developed rows is a column band of the output.
@@ -734,14 +777,7 @@ impl GpuContext {
             lut.extend(l.iter().map(|&v| v as u32));
             p.lut_len = l.len() as u32;
         }
-        p.off_srgb = lut.len() as u32;
-        match curve {
-            Some(c) if key.out_mode == 0 && c.lut8.len() > 1 => {
-                p.srgb_n = (c.lut8.len() - 1) as u32;
-                lut.extend(c.lut8.iter().map(|&v| v as u32));
-            }
-            _ => lut.extend_from_slice(&self.srgb),
-        }
+        output_tables(self, &mut p, &mut calib.tab, &mut lut, curve, tone, key.out_mode);
         p.off_cfa = lut.len() as u32;
         lut.extend_from_slice(&sites);
 
@@ -772,7 +808,7 @@ impl GpuContext {
         };
         let slices: Vec<InputSlice<'_>> = bands.iter().map(slice_of).collect();
         let in_max = slices.iter().map(|s| round4(s.bytes.len() as u64)).max().unwrap_or(4);
-        let develop = matches!(op, GpuOp::Develop(_));
+        let develop = op.develop().is_some();
         // Output binding of each band: (output rectangle, byte offset, byte size) and the
         // `dst_*` parameters.
         let mut params = Vec::with_capacity(bands.len());
@@ -932,10 +968,7 @@ impl GpuContext {
                         smooth_on: (e.beta > 0.0) as u32,
                         beta: e.beta,
                         pad: [0.0; 3],
-                        wb: match op {
-                            GpuOp::Develop(d) => d.wb,
-                            _ => [1.0; 4],
-                        },
+                        wb: op.develop().map_or([1.0; 4], |d| d.wb),
                     });
                     info_b.push((n, (ew.div_ceil(16), eh.div_ceil(16)), round4(n as u64 * e.planes() * 4).max(16)));
                 }
@@ -1061,7 +1094,7 @@ impl GpuContext {
             let groups = match op {
                 GpuOp::Unpack => grid_1d((params[i].total as u64).div_ceil(2)),
                 GpuOp::Normalize => grid_1d(params[i].total as u64),
-                GpuOp::Develop(_) => (p.dev_w.div_ceil(16), (b.y1 - b.y0).div_ceil(16)),
+                GpuOp::Develop(_) | GpuOp::CameraRgb(_) => (p.dev_w.div_ceil(16), (b.y1 - b.y0).div_ceil(16)),
             };
             let edge_bg = edge_run.as_ref().map(|er| {
                 dev.create_bind_group(&wgpu::BindGroupDescriptor {

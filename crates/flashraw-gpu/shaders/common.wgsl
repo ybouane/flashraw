@@ -56,7 +56,7 @@ struct Params {
     off_tone: u32,    // tone table in `tab`: `tone_n` pairs [value, step]
     tone: u32,        // 1: the standard tone before the display encoding (OUT_MODE 0 and 2)
     tone_n: u32,
-    neutral: u32,     // develop: 1 = neutral highlights
+    highlights: u32,  // develop: 0 clip, 1 neutral, 2 camera values for the lens correction
     wb: vec4<f32>,
     m0: vec4<f32>,    // camera -> linear sRGB matrix rows
     m1: vec4<f32>,

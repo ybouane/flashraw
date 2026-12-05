@@ -31,6 +31,14 @@ mod makers;
 mod model;
 pub(crate) mod pipeline;
 mod stream;
+#[cfg(feature = "gpu")]
+pub(crate) use engine::GainTable;
+#[cfg(feature = "gpu")]
+pub(crate) use pipeline::{OnGpu, on_gpu};
+#[cfg(feature = "gpu")]
+pub(crate) fn is_one_pass(plan: &Plan) -> bool {
+    engine::one_pass(plan).is_some()
+}
 
 pub use engine::{CorrectedImage, SamplingGrid, correct_image};
 pub use model::{ChannelWarp, ChromaFn, GainFn, RadialFn, RadialGain, Warp};

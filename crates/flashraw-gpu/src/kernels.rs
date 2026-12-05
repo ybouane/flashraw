@@ -23,6 +23,15 @@ pub(crate) const EDGE_WGSL: &str = concat!(
     "\n",
     include_str!("../shaders/edge.wgsl")
 );
+/// The lens correction: `common.wgsl` + `develop.wgsl` (the encoders) + `lens.wgsl` (bind group
+/// 1 of [`LensParams`]).
+pub(crate) const LENS_WGSL: &str = concat!(
+    include_str!("../shaders/common.wgsl"),
+    "\n",
+    include_str!("../shaders/develop.wgsl"),
+    "\n",
+    include_str!("../shaders/lens.wgsl")
+);
 pub(crate) const TO_TEXTURE_WGSL: &str = include_str!("../shaders/to_texture.wgsl");
 /// The noise reduction's plane kernels (standalone, bind group 0 of [`DnParams`]).
 pub(crate) const DENOISE_WGSL: &str = include_str!("../shaders/denoise.wgsl");
@@ -38,7 +47,7 @@ pub(crate) const DENOISE_ENCODE_WGSL: &str = concat!(
 
 /// WGSL sources of every kernel module, for embedding in other runtimes (e.g. a
 /// hand-written WebGPU pipeline in JavaScript). Each entry is `(name, source)`.
-pub fn wgsl_sources() -> [(&'static str, &'static str); 7] {
+pub fn wgsl_sources() -> [(&'static str, &'static str); 8] {
     [
         ("unpack", UNPACK_WGSL),
         ("normalize", NORMALIZE_WGSL),
@@ -47,7 +56,41 @@ pub fn wgsl_sources() -> [(&'static str, &'static str); 7] {
         ("to_texture", TO_TEXTURE_WGSL),
         ("denoise", DENOISE_WGSL),
         ("denoise_encode", DENOISE_ENCODE_WGSL),
+        ("lens", LENS_WGSL),
     ]
+}
+
+/// Mirrors `struct LensGain` in `shaders/lens.wgsl`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable, Default)]
+pub(crate) struct LensGainParams {
+    pub place: [f32; 4],
+    pub offset: u32,
+    pub last: f32,
+    pub clip: u32,
+    pub pad: u32,
+}
+
+/// Mirrors `struct LensParams` in `shaders/lens.wgsl`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable, Default)]
+pub(crate) struct LensParams {
+    pub cam_w: u32,
+    pub cam_h: u32,
+    pub row0: u32,
+    pub src_word: u32,
+    pub cell: u32,
+    pub columns: u32,
+    pub rows: u32,
+    pub filter_kind: u32,
+    pub area: [f32; 4],
+    pub shared_positions: u32,
+    pub black_outside: u32,
+    pub source_gains: u32,
+    pub destination_gains: u32,
+    pub passthrough: u32,
+    pub pad: [u32; 3],
+    pub gains: [LensGainParams; 4],
 }
 
 /// Mirrors `struct Params` in `shaders/common.wgsl` (std140-compatible: 44 u32 then 10 vec4).
@@ -99,8 +142,9 @@ pub(crate) struct Params {
     pub off_tone: u32,
     pub tone: u32,
     pub tone_n: u32,
-    /// 1: neutral highlights (`flashraw::Highlights::Neutral`).
-    pub neutral: u32,
+    /// 0: clip; 1: neutral (`flashraw::Highlights::Neutral`); 2: camera values for the lens
+    /// correction ([`crate::GpuOp::CameraRgb`]).
+    pub highlights: u32,
     pub wb: [f32; 4],
     pub m0: [f32; 4],
     pub m1: [f32; 4],
@@ -445,7 +489,7 @@ mod tests {
             "off_tone",
             "tone",
             "tone_n",
-            "neutral",
+            "highlights",
             "wb",
             "m0",
             "m1",

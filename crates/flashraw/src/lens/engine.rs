@@ -270,7 +270,7 @@ pub(crate) struct Gain<'a> {
 
 /// A [`Gain`] tabulated over the squared radius, so that applying it per sample costs a
 /// lookup instead of the evaluation of a curve.
-pub(super) struct GainTable {
+pub(crate) struct GainTable {
     center: [f32; 2],
     aspect: f32,
     /// Table index per squared pixel distance.
@@ -312,6 +312,12 @@ impl GainTable {
             last: steps as f32 - 0.001,
             clamp: gain.clamp,
         }
+    }
+
+    /// The table for a shader: `(centre, aspect, entries per squared pixel, values, clip)`.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn parts(&self) -> ([f32; 2], f32, f32, &[f32], bool) {
+        (self.center, self.aspect, self.scale, &self.values, self.clamp)
     }
 
     #[inline(always)]

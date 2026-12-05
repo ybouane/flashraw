@@ -74,9 +74,27 @@
       out.resident = { gpu: false, kind: r.backend.kind, output: r.output, fallbackReason: r.backend.fallbackReason };
     }
     out.error = await raw.decode({ ...allow, output: 'gpu-rgba8', demosaic, fallback: 'error' }).then((f) => { f.free?.(); return null; }, (e) => ({ name: e.name, kind: e.kind }));
+    if (out.resident.gpu) out.lens = await lensChecks(allow);
     if (out.resident.gpu) out.loss = await lossChecks(raw, cpu, { ...allow, backend: 'gpu', output: 'rgba8', demosaic, applyOpcodes: false });
     raw.close();
     return out;
+  }
+
+  // The WebGPU lens kernel against the CPU correction, on a small synthetic DNG with a warp
+  // opcode (distortion and aberration).
+  async function lensChecks(allow) {
+    const raw = await fr.FlashRaw.open(await (await fetch('/tests/browser/lens-warp-synthetic.dng')).blob());
+    const options = { output: 'rgba8', demosaic: 'bilinear', lensCorrection: true };
+    const cpu = await raw.decode(options);
+    const gpu = await raw.decode({ ...allow, ...options, backend: 'gpu' });
+    raw.close();
+    return {
+      kind: gpu.backend.kind,
+      fallbackReason: gpu.backend.fallbackReason,
+      corrected: [gpu.lensCorrection?.distortion, gpu.lensCorrection?.chromaticAberration],
+      size: [gpu.width, gpu.height],
+      diff: diff(cpu.data, gpu.data),
+    };
   }
 
   // Device loss and the watchdog: every decode settles, and the next one gets a new device.

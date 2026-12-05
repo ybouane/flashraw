@@ -180,6 +180,8 @@ pub enum Algorithm {
     HalfSize,
     EdgeAware,
     Ahd,
+    /// The lens correction's resampling.
+    Lens,
 }
 
 impl Algorithm {
@@ -187,8 +189,8 @@ impl Algorithm {
         match op {
             GpuOp::Unpack => Algorithm::Unpack,
             GpuOp::Normalize => Algorithm::Normalize,
-            GpuOp::Develop(d) if d.half_size => Algorithm::HalfSize,
-            GpuOp::Develop(d) => match &d.edge {
+            GpuOp::Develop(d) | GpuOp::CameraRgb(d) if d.half_size => Algorithm::HalfSize,
+            GpuOp::Develop(d) | GpuOp::CameraRgb(d) => match &d.edge {
                 Some(e) if e.ahd => Algorithm::Ahd,
                 Some(_) => Algorithm::EdgeAware,
                 None => Algorithm::Bilinear,
@@ -205,6 +207,7 @@ impl Algorithm {
             Algorithm::HalfSize => 0.5,
             Algorithm::EdgeAware => EDGE_GPU_FACTOR,
             Algorithm::Ahd => AHD_GPU_FACTOR,
+            Algorithm::Lens => 4.0,
         }
     }
 }

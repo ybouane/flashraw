@@ -240,6 +240,10 @@ for (engine of ENGINES) {
         assert.equal(g.refused.kind, 'cpu', 'a software adapter is refused by default');
         assert.match(g.refused.fallbackReason, /software/);
       }
+      console.log(`# lens on the GPU: ${JSON.stringify(g.lens)}`);
+      assert.equal(g.lens.kind, 'gpu', g.lens.fallbackReason);
+      assert.deepEqual(g.lens.corrected, [true, true]);
+      assert.ok(g.lens.diff.max <= 2 && g.lens.diff.fraction < 0.01, JSON.stringify(g.lens.diff));
       const loss = g.loss;
       console.log(`# device loss: ${JSON.stringify(loss)}`);
       assert.equal(loss.timeout.kind, 'cpu');

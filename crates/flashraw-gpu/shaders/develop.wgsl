@@ -92,11 +92,24 @@ fn finish(rgb_in: vec3<f32>, dx: u32, dy: u32) {
 // `finish` for a pixel that is already white balanced (the edge-aware demosaic balances the
 // mosaic before interpolating).
 fn finish_balanced(rgb_bal: vec3<f32>, dx: u32, dy: u32) {
+    if (P.highlights == 2u) {
+        // The camera image the lens correction samples: balanced, clipped at sensor
+        // saturation (the balance, in these units), nothing else.
+        let cam = clamp(rgb_bal, vec3<f32>(0.0), P.wb.xyz);
+        store_rgb(cam.x, cam.y, cam.z, dx, dy);
+        return;
+    }
+    finish_measured(rgb_bal, rgb_bal, dx, dy);
+}
+
+// `finish_balanced` of a pixel whose saturation is judged on `measured_bal` (the lens
+// correction: the values without its vignetting gain).
+fn finish_measured(rgb_bal: vec3<f32>, measured_bal: vec3<f32>, dx: u32, dy: u32) {
     var rgb = clamp(rgb_bal, vec3<f32>(0.0), vec3<f32>(1.0));
-    if (P.neutral != 0u) {
+    if (P.highlights == 1u) {
         // Pixels at or near sensor saturation (judged as measured, before white balance) fade
         // to the brightest balanced channel (the CPU `Highlights::Neutral`).
-        let seen = rgb_bal / P.wb.xyz;
+        let seen = measured_bal / P.wb.xyz;
         let s = max(max(seen.x, seen.y), seen.z);
         if (s > 0.95) {
             let x = min((s - 0.95) / (1.0 - 0.95), 1.0);

@@ -349,8 +349,9 @@ There is no default output: you say what you want.
 
 A setting that does not apply to the output you asked for (a tone curve on sensor data, say) is an
 error, not silently ignored. Some choices run on the CPU only: the `blend` and `reconstruct`
-highlight modes, the `daylight` and `auto` white balances, PPG and RCD, camera profiles, the
-chromatic aberration correction and lens correction; the GPU backend decodes on the CPU for them. What the file
+highlight modes, the `daylight` and `auto` white balances, PPG and RCD, camera profiles and the
+chromatic aberration correction; the GPU backend decodes on the CPU for them (and for a few forms
+of lens correction). What the file
 contains matters too: Foveon and monochrome files need no demosaic, and damaged files are decoded
 as far as possible with a warning ([below](#truncated-and-corrupt-sensor-data)).
 

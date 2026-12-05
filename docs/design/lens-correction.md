@@ -189,8 +189,19 @@ lens operations, or with a list 2 that needs the whole frame, use the whole-imag
 give the same pixels to floating-point rounding (tested).
 
 The filters are written as fixed-size lanes that the compiler turns into SSE2, NEON or
-WebAssembly SIMD, and the row loop is also compiled for AVX2 on x86-64 (about 10 % faster). The
-correction runs on the CPU; there is no GPU kernel.
+WebAssembly SIMD, and the row loop is also compiled for AVX2 on x86-64 (about 10 % faster).
+
+**GPU.** `Backend::Gpu` and `Auto` (when it picks the GPU) correct single-pass plans with a
+compute kernel (`shaders/lens.wgsl`, native and WebGPU): the demosaic writes the camera image on
+the device, and the kernel samples it from the same position grid and gain tables, with all three
+filters, the four-position sampling where the mapping shrinks, and the develop kernels' colour,
+tone and orientation. No full-resolution coordinate map is built, and nothing is read back but the
+result and a four-byte count of uncovered pixels. It matches the CPU to rounding (tests on
+synthetic warps; 1 code of 65535 on a 33 MP Sony file). Regions, noise reduction, gain table maps
+and DNGs with pixel opcodes among the lens operations use the CPU. `flashraw::gpu::lens_correct_linear`
+corrects an application's own linear image on its device. On an Apple M1 Ultra the 33 MP file
+develops corrected in about 110 ms on the GPU and 250 ms on its CPU (31 and 77 ms uncorrected),
+measured while the machine was otherwise busy.
 
 It still costs several times a plain develop, nearly all of it in the per-pixel resampling.
 Measured on a Ryzen 7 9700X (8 cores, 16 threads), `rgba8`, default options (distortion and

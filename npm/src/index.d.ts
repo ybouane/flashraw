@@ -755,7 +755,8 @@ export interface DecodeOptions {
    * RGB outputs: correct distortion, chromatic aberration and vignetting from the calibration
    * the camera embedded in the file. `true` applies what the file supports; an object chooses
    * parts, strengths, cropping and resampling. `frame.lensCorrection` says what was done.
-   * CPU only (the WebGPU build falls back to the CPU for it). Default `false`.
+   * Also on WebGPU (`backend: "gpu"`), except for regions, noise reduction and DNGs with pixel
+   * opcodes, which use the CPU. Default `false`.
    */
   lensCorrection?: boolean | LensCorrectionOptions;
   /**

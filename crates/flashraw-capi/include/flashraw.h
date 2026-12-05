@@ -1372,7 +1372,8 @@ typedef struct flashraw_decode_options {
     /**
      * Lens correction of the RGB outputs from the calibration the camera embedded in the file:
      * a combination of `FLASHRAW_LENS_*` flags; 0 (the default, also for callers built against
-     * an older header) applies none. CPU only (the GPU backend decodes on the CPU for it).
+     * an older header) applies none. The GPU backend does it too, except for a region, with
+     * noise reduction or a gain table map, and DNG pixel opcodes among the lens operations.
      */
     uint32_t lens_correction;
     /**

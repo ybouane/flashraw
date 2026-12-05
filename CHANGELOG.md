@@ -41,7 +41,9 @@ Also:
     `lens_sampling_grid()` and `lens::correct_image()` serve pipelines of your own.
   - Checked against the cameras' JPEGs and Adobe's DNG conversions; see
     [lens correction](docs/design/lens-correction.md) for the formulas, the coverage and the limits.
-  - CPU only for now (`Backend::Auto` and the GPU backend decode on the CPU for it).
+  - Runs on the CPU, and on the GPU and WebGPU for single-pass corrections (every maker's, and DNG
+    warps), with `flashraw::gpu::lens_correct_linear` for images already on the device. On an Apple
+    M1 Ultra a corrected 33 MP develop takes about 110 ms on the GPU against 250 ms on the CPU.
   - It streams: only the camera rows each band of output samples are demosaiced, so peak memory is that
     of a plain develop (33 MP: 499 MB; 290 ms against 91 ms uncorrected on a Ryzen 7 9700X).
 - **GPU safety.** Software adapters (llvmpipe, SwiftShader, WARP, browser fallback adapters) are refused

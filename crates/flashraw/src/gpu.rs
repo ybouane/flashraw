@@ -24,6 +24,78 @@ pub use flashraw_gpu::{
     init, set_context, try_context, wgpu,
 };
 
+/// [`crate::lens::correct_image`] on the GPU: apply the lens corrections of `raw` to an image
+/// you developed yourself and hold on the GPU, three linear f32 channels covering the whole
+/// active area (at full or half resolution), in sensor orientation. Aberration is only right
+/// when the channels are still the camera's (before the colour matrix). The result covers the
+/// default crop, as [`crate::lens::LensCorrectionOptions::crop`] adjusts it, and stays on the
+/// device. Plans of several passes (DNG pixel opcodes among the lens operations) fail with
+/// [`Error::NotAvailable`]; use the CPU function for them.
+pub async fn lens_correct_linear(
+    raw: &FlashRaw<'_>,
+    input: &GpuImage,
+    options: &crate::lens::LensCorrectionOptions,
+) -> Result<(GpuImage, crate::lens::LensReport)> {
+    options.validate()?;
+    let info = raw.frame_info();
+    let active = info.active_area;
+    let (width, height) = (input.width(), input.height());
+    let step = if (width, height) == (active.width, active.height) {
+        1.0
+    } else if (width, height) == (active.width / 2, active.height / 2) {
+        2.0
+    } else {
+        return Err(Error::InvalidArgument(format!(
+            "the image must cover the active area ({}x{}, or half of it), not {width}x{height}",
+            active.width, active.height
+        )));
+    };
+    let plan = crate::lens::plan(raw, options);
+    let window = Rect::full(active.width, active.height);
+    let crop = Rect::new(
+        info.crop.x.saturating_sub(active.x),
+        info.crop.y.saturating_sub(active.y),
+        info.crop.width,
+        info.crop.height,
+    );
+    let c = crate::lens::on_gpu(&plan, info, (window, 0, 0), crop, step)
+        .ok_or_else(|| Error::NotAvailable("this lens correction takes several passes: use the CPU".into()))?;
+    let (source, destination) = (lens_gains(&c.source_gains), lens_gains(&c.destination_gains));
+    let ctx = input.context().clone();
+    let (run, outside) = ctx.lens(input, &lens_spec(&c, &source, &destination, None)).await?;
+    let mut report = c.report;
+    report.invalid_pixels = outside;
+    Ok((run.image, report))
+}
+
+/// The kernel's description of a correction.
+fn lens_spec<'a>(
+    c: &'a crate::lens::OnGpu,
+    source_gains: &'a [flashraw_gpu::LensGain<'a>],
+    destination_gains: &'a [flashraw_gpu::LensGain<'a>],
+    finish: Option<DevelopSpec<'a>>,
+) -> flashraw_gpu::LensSpec<'a> {
+    flashraw_gpu::LensSpec {
+        width: c.area.width as u32,
+        height: c.area.height as u32,
+        cell: c.grid.cell,
+        columns: c.grid.columns,
+        rows: c.grid.rows,
+        positions: [&c.grid.positions[0], &c.grid.positions[1], &c.grid.positions[2]],
+        origin: [c.area.x as f32, c.area.y as f32],
+        step: c.area.step as f32,
+        source_gains,
+        destination_gains,
+        filter: match c.resampling {
+            crate::lens::Resampling::Bilinear => 0,
+            crate::lens::Resampling::Bicubic => 1,
+            crate::lens::Resampling::Lanczos3 => 2,
+        },
+        black_outside: c.black_outside,
+        finish,
+    }
+}
+
 /// The global GPU context (initialised on first use on native; see [`init`] for the browser).
 pub fn context() -> Result<Arc<GpuContext>> {
     flashraw_gpu::context()
@@ -178,6 +250,39 @@ pub fn ahd_spec(info: &FrameInfo, origin: (u32, u32)) -> Option<flashraw_gpu::Ed
     process::edge_plan(info.cfa.as_ref()?, origin)?.gpu_ahd_spec()
 }
 
+fn lens_gains(tables: &[crate::lens::GainTable]) -> Vec<flashraw_gpu::LensGain<'_>> {
+    tables
+        .iter()
+        .map(|t| {
+            let (center, aspect, scale, values, clip) = t.parts();
+            flashraw_gpu::LensGain { center, aspect, scale, values, clip }
+        })
+        .collect()
+}
+
+/// The lens correction asked for, when it changes pixels of this file (four-colour and
+/// staggered sensors are not covered, see the CPU path).
+fn active_lens(raw: &FlashRaw<'_>, opts: &DecodeOptions) -> Option<crate::lens::Plan> {
+    let plan = crate::lens::plan(raw, opts.lens_correction.as_ref()?);
+    let info = raw.frame_info();
+    let blocked =
+        info.cfa.and_then(|c| c.four_colour_order()).is_some() || crate::stagger::of(raw.metadata(), info).is_some();
+    (plan.is_active() && !blocked).then_some(plan)
+}
+
+/// A lens correction the GPU kernel does not do: several passes, a region (which is cut from the
+/// corrected whole), noise reduction after it, or a gain table map.
+fn lens_needs_cpu(raw: &FlashRaw<'_>, opts: &DecodeOptions) -> bool {
+    let Some(plan) = active_lens(raw, opts) else { return false };
+    let info = raw.frame_info();
+    let gain = opts
+        .output
+        .host_equivalent()
+        .rgb_encoding()
+        .is_some_and(|enc| raw.gain_placement(opts, enc, (0, 0), info.crop, info.active_area).is_some());
+    opts.region.is_some() || denoises(opts) || gain || !crate::lens::is_one_pass(&plan)
+}
+
 /// Whether the settings can only be developed on the CPU. A GPU-resident output cannot move
 /// there, so that is an error. Every way into the GPU path asks this: the settings of a decode
 /// are never dropped to keep it on the GPU.
@@ -186,7 +291,7 @@ fn needs_cpu(raw: &FlashRaw<'_>, opts: &DecodeOptions) -> Result<bool> {
     let base = opts.output.host_equivalent();
     // The PPG and RCD demosaics, the `blend` and `reconstruct` highlight modes, the white balance
     // modes, the edge-aware demosaic's smoothing levels, the chromatic aberration correction,
-    // lens correction and camera profiles run on the CPU only.
+    // camera profiles and some lens corrections run on the CPU only.
     if (matches!(opts.highlights, crate::Highlights::Blend | crate::Highlights::Reconstruct)
         || matches!(opts.demosaic, crate::Demosaic::Ppg | crate::Demosaic::Rcd)
         || opts.white_balance != crate::WhiteBalanceMode::AsShot
@@ -194,12 +299,12 @@ fn needs_cpu(raw: &FlashRaw<'_>, opts: &DecodeOptions) -> Result<bool> {
         || opts.noise_reduction != crate::NoiseReduction::Auto
         || opts.chromatic_aberration
         || opts.camera_profile.is_some()
-        || opts.lens_correction.is_some())
+        || lens_needs_cpu(raw, opts))
         && !matches!(base, OutputFormat::RawU16 | OutputFormat::NormalizedF32)
     {
         if resident {
             return Err(Error::NotAvailable(
-                "GPU-resident RGB output with the PPG or RCD demosaic, the blend or reconstruct highlight modes, white balance modes, a noise level, chromatic aberration correction, lens correction or a camera profile".into(),
+                "GPU-resident RGB output with the PPG or RCD demosaic, the blend or reconstruct highlight modes, white balance modes, a noise level, chromatic aberration correction, a lens correction of several passes, of a region or with noise reduction, or a camera profile".into(),
             ));
         }
         return Ok(true);
@@ -578,6 +683,36 @@ async fn run(
     };
     // Frames beyond the adapter's buffer limits are processed in bands (tiled).
     live(opts)?;
+    // A lens correction develops the camera image of the active area, then resamples it.
+    let mut lens_report = None;
+    let lens = match (op, active_lens(raw, opts)) {
+        (GpuOp::Develop(d), Some(plan)) => {
+            let window = crate::opcodes::active_window(info, origin, fw, fh)
+                .ok_or_else(|| Error::corrupt("the active area lies outside the sensor"))?;
+            let step = if d.half_size { 2.0 } else { 1.0 };
+            let on_gpu = crate::lens::on_gpu(&plan, &post_info, window, rgb_crop, step)
+                .ok_or_else(|| Error::GpuUnavailable("this lens correction runs on the CPU".into()))?;
+            Some((GpuOp::CameraRgb(DevelopSpec { crop: window.0, ..d }), d, on_gpu))
+        }
+        (_, None) => {
+            // Nothing to correct (or nothing that applies): say so, as the CPU path does.
+            if let Some(o) = &opts.lens_correction {
+                let mut report = crate::lens::plan(raw, o).report();
+                (report.distortion, report.chromatic_aberration, report.vignetting) = (false, false, false);
+                let area = translate(info.active_area);
+                report.area = [
+                    i64::from(rgb_crop.x) - i64::from(area.x),
+                    i64::from(rgb_crop.y) - i64::from(area.y),
+                    i64::from(rgb_crop.width),
+                    i64::from(rgb_crop.height),
+                ];
+                lens_report = Some(report);
+            }
+            None
+        }
+        _ => None,
+    };
+    let op = lens.as_ref().map_or(op, |l| l.0);
     // With noise reduction or a gain table map the develop pass delivers linear RGB; the noise
     // reduction pass (which may do no noise reduction) encodes it, applying the gain and then
     // the levels.
@@ -599,6 +734,25 @@ async fn run(
     }
     profiler.record(Stage::GpuUpload, r.timings.upload_ms);
     profiler.record(Stage::GpuCompute, r.timings.compute_ms);
+    if let Some((_, finish, c)) = lens {
+        let (source, destination) = (lens_gains(&c.source_gains), lens_gains(&c.destination_gains));
+        let spec = lens_spec(&c, &source, &destination, Some(finish));
+        let (n, outside) = ctx.lens(&r.image, &spec).await?;
+        live(opts)?;
+        profiler.record(Stage::Postprocess, n.timings.compute_ms);
+        let mut report = c.report;
+        report.invalid_pixels = outside;
+        lens_report = Some(report);
+        r = flashraw_gpu::GpuRun {
+            kernels: r.kernels,
+            image: n.image,
+            timings: flashraw_gpu::GpuTimings {
+                compute_ms: r.timings.compute_ms + n.timings.compute_ms,
+                compile_ms: r.timings.compile_ms + n.timings.compile_ms,
+                ..r.timings
+            },
+        };
+    }
     if let Some(d) = second {
         let spec = flashraw_gpu::DenoiseSpec {
             orientation: d.orientation,
@@ -705,7 +859,7 @@ async fn run(
         color_space: output.as_ref().map_or(crate::ColorSpace::Srgb, |o| o.color_space),
         icc: output.as_ref().and_then(|o| o.profile_for(opts.output)),
         tone_hint: raw.tone_hint(opts),
-        lens_correction: None,
+        lens_correction: lens_report,
     })
 }
 

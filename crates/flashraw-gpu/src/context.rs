@@ -75,6 +75,8 @@ pub(crate) enum Kernel {
     EdgeDevelop,
     /// The output of the noise reduction (`shaders/denoise_encode.wgsl`, bind group 1 of planes).
     DenoiseEncode,
+    /// The lens correction (`shaders/lens.wgsl`, bind group 1 of its grid and gains).
+    Lens,
 }
 
 impl Kernel {
@@ -132,6 +134,9 @@ pub struct GpuContext {
     dn_pipeline_layout: wgpu::PipelineLayout,
     dn_module: OnceLock<wgpu::ShaderModule>,
     dn_pipelines: Mutex<HashMap<&'static str, wgpu::ComputePipeline>>,
+    /// Bind group 1 of the lens correction: parameters, grid, gain tables, counter.
+    pub(crate) lens_layout: wgpu::BindGroupLayout,
+    lens_pipeline_layout: wgpu::PipelineLayout,
     /// Bind group 1 of the noise reduction's output kernel: parameters and the three planes.
     pub(crate) enc_layout: wgpu::BindGroupLayout,
     enc_pipeline_layout: wgpu::PipelineLayout,
@@ -404,6 +409,15 @@ impl GpuContext {
             bind_group_layouts: &[Some(&layout), Some(&enc_layout)],
             immediate_size: 0,
         });
+        let lens_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("flashraw.lens_inputs"),
+            entries: &[uniform_entry(0), storage_entry(1, true), storage_entry(2, true), storage_entry(3, false)],
+        });
+        let lens_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("flashraw.lens"),
+            bind_group_layouts: &[Some(&layout), Some(&lens_layout)],
+            immediate_size: 0,
+        });
         let tex_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("flashraw.to_texture"),
             entries: &[
@@ -439,6 +453,8 @@ impl GpuContext {
             dn_pipelines: Mutex::default(),
             enc_layout,
             enc_pipeline_layout,
+            lens_layout,
+            lens_pipeline_layout,
             modules: Mutex::default(),
             pipelines: Mutex::default(),
             srgb: kernels::srgb_table(),
@@ -539,6 +555,7 @@ impl GpuContext {
                     Kernel::Develop | Kernel::DevelopHalf => ("flashraw.develop", kernels::DEVELOP_WGSL),
                     k if k.is_edge() => ("flashraw.edge", kernels::EDGE_WGSL),
                     Kernel::DenoiseEncode => ("flashraw.denoise_encode", kernels::DENOISE_ENCODE_WGSL),
+                    Kernel::Lens => ("flashraw.lens", kernels::LENS_WGSL),
                     _ => unreachable!("every kernel has a module"),
                 };
                 self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -573,13 +590,16 @@ impl GpuContext {
             Kernel::AhdBlend => "ahd_blend",
             Kernel::EdgeDevelop => "develop_edge",
             Kernel::DenoiseEncode => "denoise_encode",
+            Kernel::Lens => "lens",
         };
         let mut constants: Vec<(&str, f64)> = vec![
             ("INPUT_MODE", key.input_mode as f64),
             ("ORDER", key.order as f64),
             ("USE_LUT", if key.use_lut { 1.0 } else { 0.0 }),
         ];
-        if matches!(key.kernel, Kernel::Develop | Kernel::DevelopHalf | Kernel::DenoiseEncode) || key.kernel.is_edge() {
+        if matches!(key.kernel, Kernel::Develop | Kernel::DevelopHalf | Kernel::DenoiseEncode | Kernel::Lens)
+            || key.kernel.is_edge()
+        {
             constants.push(("LAYOUT", key.layout as f64));
             constants.push(("OUT_MODE", key.out_mode as f64));
         }
@@ -589,6 +609,7 @@ impl GpuContext {
             layout: Some(match key.kernel {
                 k if k.is_edge() => &self.edge_pipeline_layout,
                 Kernel::DenoiseEncode => &self.enc_pipeline_layout,
+                Kernel::Lens => &self.lens_pipeline_layout,
                 _ => &self.pipeline_layout,
             }),
             module: &module,
@@ -614,6 +635,18 @@ impl GpuContext {
     /// first dispatch; that part shows in the first run's compute time.)
     pub fn compile_ms(&self) -> f64 {
         self.compile_ns.load(Ordering::Relaxed) as f64 / 1e6
+    }
+
+    /// The lens correction kernel storing `out_mode` (see `shaders/develop.wgsl`).
+    pub(crate) fn lens_pipeline(&self, out_mode: u32) -> wgpu::ComputePipeline {
+        self.pipeline(PipelineKey {
+            kernel: Kernel::Lens,
+            input_mode: 1,
+            order: 0,
+            use_lut: false,
+            layout: 2,
+            out_mode,
+        })
     }
 
     /// A kernel of the noise reduction's plane module (`shaders/denoise.wgsl`), compiled once.

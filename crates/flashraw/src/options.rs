@@ -493,8 +493,9 @@ pub struct DecodeOptions {
     /// lateral chromatic aberration and vignetting ([`crate::lens`]). RGB outputs only; the
     /// result of what was and was not corrected is [`crate::RawFrame::lens_correction`].
     /// With it, a DNG's warp opcodes are applied and its `FixVignetteRadial` follows the
-    /// vignetting setting here instead of [`DecodeOptions::apply_opcodes`]. CPU only (the GPU
-    /// backend decodes on the CPU for it). Default: `None`.
+    /// vignetting setting here instead of [`DecodeOptions::apply_opcodes`]. The GPU backend does
+    /// it too, except for a region, with noise reduction or a gain table map, and for DNGs with
+    /// pixel opcodes among the lens operations, which use the CPU. Default: `None`.
     pub lens_correction: Option<crate::lens::LensCorrectionOptions>,
     /// Apply the DNG gain table map (`ProfileGainTableMap`, the local tone mapping of ProRAW and
     /// other phone DNGs) to the linear outputs [`OutputFormat::LinearRgbF32`],

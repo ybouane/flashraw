@@ -35,32 +35,7 @@ pub(crate) fn develop(
     let step = if params.demosaic == Demosaic::HalfSize { 2.0 } else { 1.0 };
     // The camera image the correction samples: the active area, possibly halved.
     let (width, height) = (window.width as usize / step as usize, window.height as usize / step as usize);
-    let size = [f64::from(info.active_area.width), f64::from(info.active_area.height)];
-    // The requested area in active-area coordinates.
-    let crop: Rect = params.crop.intersect(&window).unwrap_or(window);
-    let base = [
-        f64::from(crop.x - window.x) + x0 as f64,
-        f64::from(crop.y - window.y) + y0 as f64,
-        f64::from(crop.width),
-        f64::from(crop.height),
-    ];
-    let area = engine::output_area(
-        plan.final_warp(),
-        base,
-        size,
-        plan.options.crop,
-        plan.distortion,
-        plan.aberration,
-        &mut report.notes,
-    );
-    report.area = area.map(|v| v as i64);
-    let area = Area {
-        x: area[0],
-        y: area[1],
-        width: ((area[2] / step) as usize).max(1),
-        height: ((area[3] / step) as usize).max(1),
-        step,
-    };
+    let area = corrected_area(&plan, info, (window, x0, y0), params.crop, step, &mut report);
     let finish = |corrected: [f32; 3], measured: [f32; 3]| {
         process::finish_pixel(
             [corrected[0] * params.wb[0], corrected[1] * params.wb[1], corrected[2] * params.wb[2]],
@@ -169,6 +144,83 @@ pub(crate) fn develop(
         }
     };
     Ok((w, h, c, data, report))
+}
+
+/// The area a correction returns, noted in `report`: `window` is the active area of the frame
+/// (at `(x0, y0)` of the active area), `crop` the requested output area in frame coordinates.
+fn corrected_area(
+    plan: &Plan,
+    info: &FrameInfo,
+    (window, x0, y0): (Rect, usize, usize),
+    crop: Rect,
+    step: f64,
+    report: &mut LensReport,
+) -> Area {
+    let size = [f64::from(info.active_area.width), f64::from(info.active_area.height)];
+    // The requested area in active-area coordinates.
+    let crop: Rect = crop.intersect(&window).unwrap_or(window);
+    let base = [
+        f64::from(crop.x - window.x) + x0 as f64,
+        f64::from(crop.y - window.y) + y0 as f64,
+        f64::from(crop.width),
+        f64::from(crop.height),
+    ];
+    let area = engine::output_area(
+        plan.final_warp(),
+        base,
+        size,
+        plan.options.crop,
+        plan.distortion,
+        plan.aberration,
+        &mut report.notes,
+    );
+    report.area = area.map(|v| v as i64);
+    Area {
+        x: area[0],
+        y: area[1],
+        width: ((area[2] / step) as usize).max(1),
+        height: ((area[3] / step) as usize).max(1),
+        step,
+    }
+}
+
+/// A one-pass correction ready for the GPU kernel: what the CPU path samples.
+#[cfg(feature = "gpu")]
+pub(crate) struct OnGpu {
+    pub area: Area,
+    pub grid: SamplingGrid,
+    pub source_gains: Vec<engine::GainTable>,
+    pub destination_gains: Vec<engine::GainTable>,
+    pub resampling: super::Resampling,
+    pub black_outside: bool,
+    pub report: LensReport,
+}
+
+/// `plan` for the GPU kernel, `None` for a plan that takes several passes. `window` and `crop`
+/// as in [`corrected_area`].
+#[cfg(feature = "gpu")]
+pub(crate) fn on_gpu(
+    plan: &Plan,
+    info: &FrameInfo,
+    window: (Rect, usize, usize),
+    crop: Rect,
+    step: f64,
+) -> Option<OnGpu> {
+    let pass = engine::one_pass(plan)?;
+    let mut report = plan.report();
+    let area = corrected_area(plan, info, window, crop, step, &mut report);
+    let cell = pass.warp.map_or(engine::CELL, |w| engine::cell_for(w, area, plan.distortion, plan.aberration));
+    // Without a warp the grid is the identity (the area may still be shifted).
+    let grid = SamplingGrid::new(pass.warp, area, plan.distortion, plan.aberration, cell, true);
+    Some(OnGpu {
+        area,
+        grid,
+        source_gains: pass.source_gains.iter().map(engine::GainTable::new).collect(),
+        destination_gains: pass.destination_gains.iter().map(engine::GainTable::new).collect(),
+        resampling: plan.options.resampling,
+        black_outside: plan.options.crop == LensCrop::ExpandCanvas,
+        report,
+    })
 }
 
 fn note_list3(plan: &Plan, lists: &mut opcodes::Lists) {

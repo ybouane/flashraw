@@ -609,7 +609,10 @@ Reading the numbers:
 
 * **Rendering scope:** the blend and reconstruct highlight modes, the PPG and RCD demosaics, the white
   balance modes, the chromatic aberration correction and DNG camera profiles run on the
-  CPU only. Lens correction (`DecodeOptions::lens_correction`) runs on the CPU only: such decodes use the CPU even with the GPU backend. `FlashRaw::lens_sampling_grid` returns the source positions for a shader of your own.
+  CPU only. Lens correction runs on the GPU for single-pass plans
+  ([design](design/lens-correction.md#resampling-and-performance)); of a region, with noise reduction
+  or a gain table map, or with DNG pixel opcodes between the lens operations it uses the CPU.
+  `FlashRaw::lens_sampling_grid` returns the source positions for a shader of your own.
 * **Interop requires a shared device:** outputs live on the device of the context that
   produced them. Use `GpuContext::from_device` for zero-copy interop with your own
   device.
