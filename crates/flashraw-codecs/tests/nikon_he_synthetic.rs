@@ -8,6 +8,9 @@
 //! way (`synthetic.tsv` plus `valid/`, `extreme/`, `mutated/`, `deviation/` folders) to run a
 //! larger set.
 
+#[path = "../../flashraw/tests/common/fixtures.rs"]
+mod fixtures;
+
 use flashraw_codecs::nikon_he;
 use flashraw_core::{Error, Limits};
 use std::path::{Path, PathBuf};
@@ -108,7 +111,7 @@ fn fixture_streams() {
 #[test]
 fn full_synthetic_set() {
     let Some(dir) = std::env::var_os("FLASHRAW_HE_SYNTHETIC") else {
-        eprintln!("FLASHRAW_HE_SYNTHETIC not set; skipping");
+        fixtures::skip("nikon_he_synthetic", "FLASHRAW_HE_SYNTHETIC not set");
         return;
     };
     check(&load(Path::new(&dir), false));

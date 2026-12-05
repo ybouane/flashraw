@@ -9,6 +9,9 @@
 //!
 //! GPU tests print "skipped" and pass when no adapter is available.
 
+#[path = "../../flashraw/tests/common/fixtures.rs"]
+mod fixtures;
+
 use flashraw::process::{self, DevelopParams};
 use flashraw_codecs::packed::unpack_row_scalar;
 use flashraw_core::*;
@@ -30,7 +33,7 @@ fn gpu() -> Option<Arc<flashraw_gpu::GpuContext>> {
             Some(c)
         }
         Err(e) => {
-            eprintln!("skipped: {e}");
+            fixtures::skip("gpu equivalence", &format!("no GPU adapter: {e}"));
             None
         }
     }
@@ -467,7 +470,7 @@ fn tiny_context() -> Option<Arc<flashraw_gpu::GpuContext>> {
     match flashraw_gpu::block_on(flashraw_gpu::GpuContext::new()) {
         Ok(c) => Some(Arc::new(c)),
         Err(e) => {
-            eprintln!("skipped: {e}");
+            fixtures::skip("gpu equivalence", &format!("no GPU adapter: {e}"));
             None
         }
     }

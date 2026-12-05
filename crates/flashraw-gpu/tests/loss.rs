@@ -4,6 +4,9 @@
 //! frames keep it fast: losses are real (`Device::destroy`), hangs are injected so that the
 //! timeout does not have to be waited out at its default length.
 
+#[path = "../../flashraw/tests/common/fixtures.rs"]
+mod fixtures;
+
 #[path = "../../flashraw/tests/common/synthetic.rs"]
 mod synthetic;
 
@@ -19,7 +22,7 @@ fn context() -> Option<Arc<GpuContext>> {
     match flashraw_gpu::block_on(GpuContext::new()) {
         Ok(c) => Some(Arc::new(c)),
         Err(e) => {
-            eprintln!("skipped: no GPU adapter ({e})");
+            fixtures::skip("gpu loss", &format!("no GPU adapter: {e}"));
             None
         }
     }
@@ -182,7 +185,7 @@ fn photo() -> Vec<u8> {
 fn the_asynchronous_path_never_drops_settings() {
     let _global = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
     let Some(hardware) = pretend_hardware() else {
-        eprintln!("skipped: no GPU adapter");
+        fixtures::skip("gpu loss", "no GPU adapter");
         return;
     };
     flashraw::gpu::set_context(hardware);
@@ -221,7 +224,7 @@ fn software_adapters_are_refused_unless_allowed() {
         assert_eq!(raw.decode(o).unwrap_err().kind(), "InvalidArgument", "{backend:?}");
     }
     let Some(info) = flashraw_gpu::adapter_info() else {
-        eprintln!("skipped: no GPU adapter");
+        fixtures::skip("gpu loss", "no GPU adapter");
         return;
     };
     if info.class != AdapterClass::Software {
@@ -260,7 +263,7 @@ fn software_adapters_are_refused_unless_allowed() {
 fn auto_retries_on_the_cpu_and_forced_gpu_reports_the_loss() {
     let _global = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
     let Some(first) = pretend_hardware() else {
-        eprintln!("skipped: no GPU adapter");
+        fixtures::skip("gpu loss", "no GPU adapter");
         return;
     };
     assert_eq!(first.info().class, AdapterClass::Discrete);

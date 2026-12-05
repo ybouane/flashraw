@@ -4,6 +4,9 @@
 
 #![cfg(unix)]
 
+#[path = "../../flashraw/tests/common/fixtures.rs"]
+mod fixtures;
+
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -70,7 +73,7 @@ fn native_libs(dir: &std::path::Path) -> Vec<String> {
 #[test]
 fn c_example_static() {
     let Some(cc) = compiler("CC", "cc") else {
-        eprintln!("no C compiler: skipping");
+        fixtures::skip("capi examples", "no C compiler");
         return;
     };
     let lib = lib_dir().join("libflashraw_capi.a");
@@ -103,7 +106,7 @@ fn c_example_static() {
 #[test]
 fn cpp_example_shared() {
     let Some(cxx) = compiler("CXX", "c++") else {
-        eprintln!("no C++ compiler: skipping");
+        fixtures::skip("capi examples", "no C++ compiler");
         return;
     };
     let dir = out_dir("cpp");

@@ -52,6 +52,8 @@ Cargo cannot mark a test skipped at run time, so a test with missing files still
 `ok`: read the counts. Each test prints its own, and with `FLASHRAW_FIXTURE_REPORT=<absolute
 path>` all of them are collected; `tools/ci/fixtures.sh <path>` totals them (`--missing` lists
 what was not checked). `tools/ci/local.sh` does both and ends with the totals.
+A test that cannot run at all (no GPU adapter, no C compiler, an unset sample variable) reports
+itself as **skipped** with the reason, and the totals list each one.
 
 `crates/flashraw/tests/orientation.rs` checks orientation records (standard tag, vendor
 record, Auto Rotate setting), the resolved orientation, its source and each preview's

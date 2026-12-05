@@ -124,7 +124,7 @@ fn corpus_orientation_records() {
 #[test]
 fn disagreeing_orientation_records() {
     let Ok(root) = std::env::var("FLASHRAW_ORIENTATION_SAMPLES") else {
-        eprintln!("FLASHRAW_ORIENTATION_SAMPLES not set; skipping");
+        fixtures::skip("orientation", "FLASHRAW_ORIENTATION_SAMPLES not set");
         return;
     };
     // Private samples: asked for by their own variable, so absent files are only reported.

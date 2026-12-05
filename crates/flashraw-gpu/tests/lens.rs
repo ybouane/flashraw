@@ -1,6 +1,9 @@
 //! The GPU lens correction against the CPU one, on synthetic DNGs with warp and vignetting
 //! opcodes. Runs on any adapter, software ones included; skipped without one.
 
+#[path = "../../flashraw/tests/common/fixtures.rs"]
+mod fixtures;
+
 #[path = "../../flashraw/tests/common/synthetic.rs"]
 mod synthetic;
 
@@ -52,7 +55,7 @@ static GPU: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn available() -> Option<std::sync::MutexGuard<'static, ()>> {
     if !flashraw::gpu_available() {
-        eprintln!("skipped: no GPU adapter");
+        fixtures::skip("gpu lens", "no GPU adapter");
         return None;
     }
     Some(GPU.lock().unwrap_or_else(|e| e.into_inner()))

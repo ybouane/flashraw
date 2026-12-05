@@ -26,12 +26,12 @@ fn samples() -> Vec<PathBuf> {
 
 fn ready() -> Option<Vec<PathBuf>> {
     if !flashraw::gpu_available() {
-        eprintln!("skipped: no GPU adapter");
+        fixtures::skip("gpu pipeline", "no GPU adapter");
         return None;
     }
     let s = samples();
     if s.is_empty() {
-        eprintln!("skipped: no samples (set FLASHRAW_GPU_SAMPLES)");
+        fixtures::skip("gpu pipeline", "FLASHRAW_GPU_SAMPLES not set");
         return None;
     }
     Some(s)
@@ -193,7 +193,7 @@ fn resident_outputs_require_gpu_backend() {
 #[test]
 fn gpu_color_spaces_and_profile_fallback() {
     if !flashraw::gpu_available() {
-        eprintln!("skipped: no GPU adapter");
+        fixtures::skip("gpu pipeline", "no GPU adapter");
         return;
     }
     use flashraw::{ColorSpace, OutputProfile};
@@ -238,7 +238,7 @@ fn gpu_color_spaces_and_profile_fallback() {
 #[test]
 fn gpu_noise_reduction_end_to_end() {
     if !flashraw::gpu_available() {
-        eprintln!("skipped: no GPU adapter");
+        fixtures::skip("gpu pipeline", "no GPU adapter");
         return;
     }
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../npm/tests/fixtures/canon-5d3-mlv.dng");
@@ -274,7 +274,7 @@ fn gpu_noise_reduction_end_to_end() {
 #[test]
 fn gpu_tone_takes_the_camera_database_offset() {
     if !flashraw::gpu_available() {
-        eprintln!("skipped: no GPU adapter");
+        fixtures::skip("gpu pipeline", "no GPU adapter");
         return;
     }
     let mut fx = fixtures::Fixtures::new("gpu tone offset");
@@ -315,7 +315,7 @@ fn gpu_tone_takes_the_camera_database_offset() {
         }
     }
     if checked == 0 {
-        eprintln!("skipped: no corpus file with a database offset");
+        fixtures::skip("gpu pipeline", "no corpus file with a database offset");
     }
 }
 
@@ -357,7 +357,7 @@ fn gain_map_dng(curve: bool, orientation: u16) -> Vec<u8> {
 #[test]
 fn gpu_gain_table_map_matches_cpu() {
     if !flashraw::gpu_available() {
-        eprintln!("skipped: no GPU adapter");
+        fixtures::skip("gpu pipeline", "no GPU adapter");
         return;
     }
     let region = Rect { x: 101, y: 51, width: 300, height: 220 };
@@ -451,7 +451,7 @@ fn gpu_gain_table_map_matches_cpu() {
 #[test]
 fn gpu_neutral_highlights_match_cpu() {
     if !flashraw::gpu_available() {
-        eprintln!("skipped: no GPU adapter");
+        fixtures::skip("gpu pipeline", "no GPU adapter");
         return;
     }
     // A white level inside the scene's range and a strong red balance.

@@ -4,6 +4,9 @@
 
 #![cfg(unix)]
 
+#[path = "../../flashraw/tests/common/fixtures.rs"]
+mod fixtures;
+
 use raw::types::*;
 use std::mem::{offset_of, size_of};
 use std::path::PathBuf;
@@ -87,7 +90,7 @@ fn rust_layout() -> Vec<(String, String, usize)> {
 fn rust_structs_match_the_c_header() {
     let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
     if Command::new(&cc).arg("--version").output().map(|o| !o.status.success()).unwrap_or(true) {
-        eprintln!("no C compiler: skipping");
+        fixtures::skip("libraw-compat layout", "no C compiler");
         return;
     }
     let expected = rust_layout();

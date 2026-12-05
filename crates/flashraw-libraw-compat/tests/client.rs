@@ -100,7 +100,7 @@ fn run_client(exe: &Path, args: &[&str], files: &[PathBuf]) -> (i32, Vec<HashMap
 fn c_client_on_fixtures() {
     let dir = out_dir("c");
     let Some(exe) = build_c_client(&dir) else {
-        eprintln!("no C compiler: skipping");
+        fixtures::skip("libraw-compat client", "no C compiler");
         return;
     };
     let fx = |n: &str| root().join("../../npm/tests/fixtures").join(n);
@@ -141,7 +141,7 @@ fn c_client_on_fixtures() {
 #[test]
 fn cpp_client_class_interface() {
     let Some(cxx) = compiler("CXX", "c++") else {
-        eprintln!("no C++ compiler: skipping");
+        fixtures::skip("libraw-compat client", "no C++ compiler");
         return;
     };
     let dir = out_dir("cpp");

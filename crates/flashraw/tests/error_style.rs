@@ -284,7 +284,7 @@ fn files(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
 #[test]
 fn source_error_messages_follow_the_style() {
     let Some(root) = workspace_root() else {
-        eprintln!("workspace sources not present; skipping");
+        common::fixtures::skip("error_style", "workspace sources not present");
         return;
     };
     let mut sources = vec![];

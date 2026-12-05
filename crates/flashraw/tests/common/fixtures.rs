@@ -3,7 +3,8 @@
 //! `libtest` has no way to mark a test skipped at run time, so a test whose files are
 //! absent still prints `ok`. This ledger is what says how much was really checked: every
 //! fixture ends up `passed`, `failed` or `missing`, printed per test and, with
-//! `FLASHRAW_FIXTURE_REPORT=<file>`, appended there as `status<TAB>fixture<TAB>test`.
+//! `FLASHRAW_FIXTURE_REPORT=<file>`, appended there as `status<TAB>fixture<TAB>test`. A
+//! test that cannot run at all calls [`skip`] (`skipped<TAB>reason<TAB>test`).
 //!
 //! Modes (`FLASHRAW_CORPUS_MODE`):
 //!
@@ -59,6 +60,12 @@ pub fn report<'a>(test: &str, lines: impl IntoIterator<Item = (&'a str, &'a str)
     if let Err(e) = done {
         eprintln!("fixture report not written: {e}");
     }
+}
+
+/// A test that cannot run here and passes without checking anything: say so, with why.
+pub fn skip(test: &str, reason: &str) {
+    eprintln!("{test}: skipped: {reason}");
+    report(test, [("skipped", reason)]);
 }
 
 /// The fixtures of one test; reports when dropped.

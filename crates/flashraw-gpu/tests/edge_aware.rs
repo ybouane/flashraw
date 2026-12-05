@@ -12,6 +12,9 @@
 //!
 //! Prints "skipped" and passes when there is no GPU adapter.
 
+#[path = "../../flashraw/tests/common/fixtures.rs"]
+mod fixtures;
+
 use flashraw::process::{self, DevelopParams};
 use flashraw_core::*;
 use flashraw_gpu::{DevelopOutput, DevelopSpec, GpuFrame, GpuOp, HostPixels};
@@ -29,7 +32,7 @@ fn gpu() -> Option<Arc<flashraw_gpu::GpuContext>> {
             Some(c)
         }
         Err(e) => {
-            eprintln!("skipped: {e}");
+            fixtures::skip("gpu edge_aware", &format!("no GPU adapter: {e}"));
             None
         }
     }
