@@ -58,16 +58,17 @@ offset, in pixels of the JPEG:
 
 | maker | files | uncorrected | corrected |
 |---|---|---|---|
-| Fujifilm | 36 | 2.09 | 0.24 |
-| Nikon Z | 6 | 5.41 | 0.03 |
-| Olympus / OM | 22 | 2.38 | 0.14 |
-| Panasonic / Leica | 74 | 1.07 | 0.13 |
-| Sony | 20 | 2.54 | 0.44 |
+| Fujifilm | 47 | 2.46 | 0.38 |
+| Nikon Z | 3 | 10.53 | 0.03 |
+| Olympus / OM | 17 | 2.62 | 0.14 |
+| Panasonic / Leica | 69 | 1.25 | 0.13 |
+| Sony (camera correction on) | 44 | 1.86 | 0.17 |
 | Canon (CR3, camera correction on) | 11 | 3.05 | 0.36 |
 | DNG against Lightroom's preview | 11 | 0.09 to 1.49 | 0.01 to 0.21 |
 
-Single files can stay above a pixel: strong distortion on some compact cameras, and one Sony
-body whose JPEG had not been corrected by the camera at all.
+Four of these files stay above a pixel (two Fujifilm, two Sony, with strong distortion or few
+matches); none is worse than uncorrected. Layouts, per-camera results and the method:
+[research notes](../research/lens-corrections.md).
 
 ## Conventions
 

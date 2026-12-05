@@ -406,3 +406,45 @@ fn canon_correction_switched_off() {
     assert_eq!(found.distortion.status, CorrectionStatus::NotPresent);
     assert!(found.model.steps.is_empty(), "{:?}", found.model.steps);
 }
+
+/// One real file per maker, pinned: the reference radius, the green radius ratio at half and
+/// nine tenths of it, and red and blue against green there (pixels). The interpretations
+/// these come from were checked against camera JPEGs and Adobe's conversions (see
+/// `docs/research/lens-corrections.md`).
+#[test]
+fn maker_calibrations_of_real_files() {
+    let mut fixtures = common::fixtures::Fixtures::new("lens::maker_calibrations_of_real_files");
+    for (file, radius, half, outer, red, blue) in [
+        ("SONY/DSC-RX100M7A/RX700064.ARW", 3288.263, 0.972412, 0.991455, 0.1791, 0.1653),
+        ("Panasonic/DMC-ZS100/P1010048.RW2", 3288.0, 0.956985, 0.878699, 1.0743, 1.8893),
+        ("Olympus/E-PL2/P9031909.ORF", 2520.0, 0.976754, 0.934623, 0.0, 0.0),
+        ("Fujifilm/X-T3/AFXT2721.RAF", 3749.773, 0.988369, 0.951545, -3.92, 4.8148),
+        ("Nikon/Z 6/DSC_0750.NEF", 3632.178, 0.94874, 0.974181, -0.7012, 0.9614),
+    ] {
+        let Some(path) = fixtures.get(file) else { continue };
+        let raw = FlashRaw::open_path(path).unwrap();
+        let found = raw.lens_corrections(&LensCorrectionOptions::default());
+        let warp = found
+            .model
+            .steps
+            .iter()
+            .find_map(|s| match s {
+                LensStep::Warp(w) => Some(w),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{file}: no warp, {found:?}"));
+        assert!((warp.radius - radius).abs() < 0.01, "{file}: radius {}", warp.radius);
+        // Source radius, in reference radii, of channel `c` at destination radius `r`.
+        let at = |c: usize, r: f64| {
+            (warp.source(c, [warp.center[0] + r * warp.radius, warp.center[1]])[0] - warp.center[0]) / warp.radius
+        };
+        for (r, want) in [(0.5, half), (0.9, outer)] {
+            let got = at(1, r) / r;
+            assert!((got - want).abs() < 1e-5, "{file}: green at {r}: {got}");
+        }
+        for (c, want) in [(0, red), (2, blue)] {
+            let got = (at(c, 0.9) - at(1, 0.9)) * warp.radius;
+            assert!((got - want).abs() < 1e-3, "{file}: channel {c}: {got}");
+        }
+    }
+}

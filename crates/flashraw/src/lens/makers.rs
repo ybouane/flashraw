@@ -724,6 +724,65 @@ mod tests {
         assert_eq!(status(&nikon(&d, &G).distortion), Some(CorrectionStatus::InvalidMetadata));
     }
 
+    /// Every word of the Panasonic aberration table, by position: radii at 17, 16, 4 and 11,
+    /// red shifts at 12, 23, 8 and 26, blue at 27, 10, 20 and 29.
+    #[test]
+    fn panasonic_aberration_word_positions() {
+        let radii = [(17, 500), (16, 1000), (4, 2000), (11, 3000)];
+        let red = [(12, -100), (23, -200), (8, -300), (26, -400)];
+        let blue = [(27, 150), (10, 250), (20, 350), (29, 450)];
+        let mut words = vec![0i16; 32];
+        for (i, v) in radii.into_iter().chain(red).chain(blue) {
+            words[i] = v;
+        }
+        let mut d = PanasonicLensData::default();
+        d.aberration_info = words;
+        let c = panasonic(&d, &G);
+        let [r, b] = ready(&c.aberration);
+        for (k, &(_, px)) in radii.iter().enumerate() {
+            for (f, v) in [(r, red[k].1), (b, blue[k].1)] {
+                let px = f64::from(px);
+                let shift = (f.factor(px / c.radius, c.radius) - 1.0) * px;
+                assert!((shift + f64::from(v) / 1000.0).abs() < 1e-9, "knot {k}: {shift} {v}");
+            }
+        }
+    }
+
+    /// Every term of the Nikon aberration block, by byte offset: per channel the factors of
+    /// r^3, r^2 and r, then the constant; red from 20, blue from 56.
+    #[test]
+    fn nikon_aberration_offsets() {
+        let unit = 1 << 20;
+        let terms = [(20, 11), (28, 13), (36, 17), (44, 19), (56, 23), (64, 29), (72, 31), (80, 37)];
+        let mut a = rationals(104, &terms.map(|(at, v)| (at, v * 100)));
+        a[16..20].copy_from_slice(&3i32.to_le_bytes());
+        a[52..56].copy_from_slice(&3i32.to_le_bytes());
+        let mut d = NikonLensData::default();
+        d.chromatic_aberration = a;
+        let c = nikon(&d, &G);
+        let [red, blue] = ready(&c.aberration);
+        let x: f64 = 0.7;
+        for (f, v) in [(red, [11.0, 13.0, 17.0, 19.0]), (blue, [23.0, 29.0, 31.0, 37.0])] {
+            let [r3, r2, r1, k] = v.map(|v: f64| v * 100.0 / f64::from(unit));
+            let want = 1.0 + k + r1 * x + r2 * x * x + r3 * x.powi(3);
+            assert!((f.factor(x, c.radius) - want).abs() < 1e-12);
+        }
+    }
+
+    /// Olympus stores red's three terms (r^0, r^2, r^4), then blue's.
+    #[test]
+    fn olympus_aberration_order() {
+        let mut d = OlympusLensData::default();
+        d.chromatic_aberration = vec![0.001, 0.002, 0.003, -0.004, -0.005, -0.006];
+        let c = olympus(&d, &G);
+        let [red, blue] = ready(&c.aberration);
+        let x = 0.9f64;
+        for (f, k) in [(red, [0.001f32, 0.002, 0.003]), (blue, [-0.004, -0.005, -0.006])] {
+            let want = 1.0 + f64::from(k[0]) + f64::from(k[1]) * x * x + f64::from(k[2]) * x.powi(4);
+            assert!((f.factor(x, c.radius) - want).abs() < 1e-9);
+        }
+    }
+
     #[test]
     fn damaged_blocks_never_panic() {
         for len in 0..120 {
