@@ -51,6 +51,17 @@ A statement about the bodies and lenses sampled. A block of another size, versio
 reported as `unsupported-layout` and left alone. Experimental interpretations are applied only
 with `allow_experimental`.
 
+## The camera's settings
+
+Recorded apart from the calibration, and reported apart (`camera_setting`):
+
+| maker | setting | "off" | calibration when off |
+|---|---|---|---|
+| Sony | raw directory 0x7036 (distortion), 0x7034 (aberration), 0x7031 (shading); 255 / 511: no data | 0, 0, 256 | recorded (103 files with 0x7036 = 0) |
+| Panasonic, Leica | `DistortionInfo` word 7, low four bits | 0 | omitted: every one of 83 files with it 0 has zero coefficients |
+| Nikon | distortion mode byte | 2 | recorded |
+| Canon | maker note 0x4016, value 7 | 0 | recorded; its application is not checked against a picture, since the JPEG is then uncorrected |
+
 ## Common conventions
 
 * Positions are pixels of the active area, pixel centres at integers, before orientation.
@@ -216,7 +227,20 @@ coefficient of `r^2` is the **third** recorded one:
 **Vignetting (experimental).** `gain = 1 + d r^2 + c r^4 + b r^6 + a r^8`. The camera JPEGs
 show 40 to 80 % of it.
 
-**Limitations.** Only version `0100` is read. Z-mount bodies only.
+**Mode byte** (byte 4 of the distortion block). Over 150 sample files: 91 have mode 3, 41 mode 1,
+10 mode 0 and 8 mode 2. Against camera JPEGs, all 48 mode 1 and 3 files with distortion to correct
+improved, and the 4 mode 2 files compared had uncorrected JPEGs:
+
+| mode | coefficients | camera JPEG |
+|---|---|---|
+| 0 | none (all zero) | |
+| 1, 3 | recorded | corrected |
+| 2 | recorded | **not** corrected (the camera's distortion control was off) |
+
+Mode 2 is reported as camera setting off; the coefficients are applied under the `on` policy.
+
+**Limitations.** Only version `0100` is read. The record also appears on some F-mount DSLRs (D780:
+one file checked, 0.38 to 0.03 pixels; D6: only a mode-2 file, which its JPEG cannot check).
 
 ## Canon CR3
 
@@ -518,6 +542,37 @@ to 0.5 (XQ1 8 pixels, which its JPEG cannot decide), aberration 0.01 to 0.05; Ni
 | Sony | Sony ZV-1M2 | not recorded (6.9 mm) | 1 | 2.99 | 0.09 |
 
 Canon: the table in the Canon section above.
+
+### OM System and further Nikon bodies
+
+A second run over files of every sample folder (one per camera, lens and focal length), same
+method, files whose camera had the correction on. 64 files, median 2.75 pixels uncorrected and 0.07
+corrected, none above 1 pixel. The four files with Nikon mode 2 are left out: their JPEGs are
+uncorrected, so they cannot judge the coefficients.
+
+| camera | lenses | files | uncorrected | corrected |
+|---|---|---|---|---|
+| Nikon D780 | 60mm f/2.8D | 1 | 0.38 | 0.03 |
+| Nikon Z 30 | NIKKOR Z 40mm f/2; NIKKOR Z DX 16-50mm f/3.5-6.3 VR | 4 | 2.51 | 0.10 |
+| Nikon Z 5 | NIKKOR Z 24-120mm f/4 S; NIKKOR Z 24-50mm f/4-6.3; NIKKOR Z 50mm f/1.8 S | 4 | 5.98 | 0.09 |
+| Nikon Z 50 | NIKKOR Z DX 16-50mm f/3.5-6.3 VR; NIKKOR Z DX 50-250mm f/4.5-6.3 VR | 3 | 5.18 | 0.03 |
+| Nikon Z 6 | NIKKOR Z 24-70mm f/4 S | 5 | 2.65 | 0.07 |
+| Nikon Z 6_2 | NIKKOR Z 14-24mm f/2.8 S; NIKKOR Z 24-200mm f/4-6.3 VR; NIKKOR Z 28mm f/2.8 | 4 | 7.00 | 0.04 |
+| Nikon Z 7 | NIKKOR Z 24-70mm f/4 S; NIKKOR Z 35mm f/1.8 S; NIKKOR Z 40mm f/2 | 4 | 0.89 | 0.09 |
+| Nikon Z 7_2 | NIKKOR Z 14-30mm f/4 S; NIKKOR Z 20mm f/1.8 S; NIKKOR Z 24-70mm f/2.8 S; TAMRON 28-75mm F/2.8 Di III VXD G2 A063Z | 4 | 6.21 | 0.06 |
+| Nikon Z 8 | NIKKOR Z 14-24mm f/2.8 S; NIKKOR Z 24-70mm f/2.8 S | 2 | 2.97 | 0.17 |
+| Nikon Z 9 | NIKKOR Z 100-400mm f/4.5-5.6 VR S; NIKKOR Z 14-30mm f/4 S; NIKKOR Z 24-120mm f/4 S; NIKKOR Z 24-70mm f/2.8 S | 4 | 3.54 | 0.05 |
+| Nikon Z f | TAMRON 35-150mm F/2-2.8 Di III VXD A058Z | 2 | 6.37 | 0.04 |
+| Nikon Z fc | 18-70mm f/3.5-4.5G; NIKKOR Z 28mm f/2.8; NIKKOR Z DX 16-50mm f/3.5-6.3 VR; NIKKOR Z DX MC 35mm f/1.7 | 5 | 2.40 | 0.06 |
+| Nikon Z50_2 | NIKKOR Z DX 16-50mm f/3.5-6.3 VR; TAMRON 50-400mm F4.5-6.3 A067 Z | 2 | 1.91 | 0.04 |
+| Nikon Z5_2 | NIKKOR Z 24-70mm f/4 S; NIKKOR Z 50mm f/1.8 S | 2 | 2.16 | 0.03 |
+| Nikon Z6_3 | NIKKOR Z 24-200mm f/4-6.3 VR; NIKKOR Z 24-70mm f/2.8 S; NIKKOR Z 40mm f/2 | 3 | 6.97 | 0.05 |
+| OM System OM-1 | OLYMPUS M.7-14mm F2.8; OM 12-100mm F4.0; OM 12-40mm F2.8 II | 4 | 0.87 | 0.18 |
+| OM System OM-1 Mark II | OLYMPUS M.12-40mm F2.8; OM 12-40mm F2.8 II | 2 | 2.73 | 0.06 |
+| OM System OM-3 | OLYMPUS M.17mm F1.2; YUNEEC 14-42mm/F3.5-5.6 | 2 | 4.33 | 0.07 |
+| OM System OM-5 | OLYMPUS M.12-45mm F4.0; OLYMPUS M.14-150mm F4.0-5.6 II; OM 12-45mm F4.0; SIGMA 56mm F1.4 DC DN (C 018) | 4 | 2.37 | 0.11 |
+| OM System OM-5 Mark II | OM 12-45mm F4.0 | 1 | 5.40 | 0.08 |
+| OM System TG-7 | not recorded | 2 | 2.04 | 0.18 |
 
 ## Regression tests
 
