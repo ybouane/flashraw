@@ -451,6 +451,9 @@ struct decode_options {
     /// Strengths of the distortion, aberration and vignetting corrections (0 to 2).
     std::array<float, 3> lens_strength = {1.0f, 1.0f, 1.0f};
     /// Let a forced GPU (`backend::gpu`, GPU-resident outputs) use a software adapter.
+    /// Limits on the result's pixels and the decode's estimated memory in bytes (0: none).
+    std::uint64_t max_output_pixels = 0;
+    std::uint64_t max_memory = 0;
     bool allow_software_gpu = false;
 
     flashraw_decode_options to_c() const {
@@ -499,6 +502,8 @@ struct decode_options {
         o.lens_aberration_strength = lens_strength[1];
         o.lens_vignetting_strength = lens_strength[2];
         o.allow_software_gpu = allow_software_gpu ? 1u : 0u;
+        o.max_output_pixels = max_output_pixels;
+        o.max_memory = max_memory;
         return o;
     }
 };

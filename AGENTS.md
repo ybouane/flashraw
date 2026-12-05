@@ -133,7 +133,9 @@ recovered and fail under both policies.
 
 Always set `Limits` for files that users upload. The defaults (320 million samples, 65,535 pixels per side)
 allow a 200 MP sensor, or 100 MP stored as three colours, and can mean several gigabytes for one decode; raise them
-for larger files you trust. Pass limits to `open_with` and
+for larger files you trust. `max_samples` counts sensor data; `with_max_output_pixels` and
+`with_max_memory` (checked against `FlashRaw::estimated_memory`, before anything is allocated) bound
+what a decode returns and uses. Pass limits to `open_with` and
 to `DecodeOptions::limits`. Do not pass a user-controlled value as `threads`. Read the bytes yourself
 (`std::fs::read`, `Vec<u8>`) rather than `open_path` for files other processes may modify: `open_path`
 memory-maps, and a file truncated while mapped raises `SIGBUS`. See [SECURITY.md](SECURITY.md).

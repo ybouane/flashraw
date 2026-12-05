@@ -100,7 +100,7 @@ fn read_metadata<'py>(
     max_samples: Option<u64>,
     max_dimension: Option<u32>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let f = RawFile::open(py, source, max_samples, max_dimension, "essential", false)?;
+    let f = RawFile::open(py, source, max_samples, max_dimension, "essential", false, None, None)?;
     f.metadata(py)
 }
 

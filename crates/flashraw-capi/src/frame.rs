@@ -84,6 +84,8 @@ pub(crate) fn default_decode_options() -> flashraw_decode_options {
         lens_vignetting_strength: 1.0,
         allow_software_gpu: 0,
         lens_policy: 0,
+        max_output_pixels: 0,
+        max_memory: 0,
     }
 }
 
@@ -175,6 +177,12 @@ pub(crate) fn to_decode_options(
     }
     if o.max_dimension != 0 {
         d.limits = d.limits.with_max_dimension(o.max_dimension);
+    }
+    if o.max_output_pixels != 0 {
+        d.limits = d.limits.with_max_output_pixels(o.max_output_pixels);
+    }
+    if o.max_memory != 0 {
+        d.limits = d.limits.with_max_memory(o.max_memory);
     }
     if let Some(r) = d.region {
         if r.is_empty() {

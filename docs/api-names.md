@@ -69,7 +69,7 @@ aarch64, SIMD128 on WebAssembly); the rest of the develop pipeline is the same c
 | Colour space | `color_space: ColorSpace` | `--color-space` | `color_space` | `colorSpace` |
 | ICC profile | `output_profile`, `RenderingIntent`, black point compensation | `--output-profile`, `--intent`, `--bpc` | `output_profile`, `intent`, `black_point_compensation` | `outputProfile`, `intent`, `blackPointCompensation` |
 | Exposure, black and white point | `exposure`, `black_point`, `white_point` | `--exposure`, `--black-point`, `--white-point` | `exposure`, `black_point`, `white_point` | `exposure`, `blackPoint`, `whitePoint` |
-| Limits | `Limits` (`max_samples`, `max_dimension`) | (defaults) | `open(..., max_samples=, max_dimension=)` | `open(input, { limits: { maxSamples, maxDimension } })` |
+| Limits | `Limits` (`max_samples` of sensor data, `max_dimension`, `max_output_pixels`, `max_memory`) | `--max-samples`, `--max-output-pixels`, `--max-memory` | `open(..., max_samples=, max_dimension=, max_output_pixels=, max_memory=)` | `open(input, { limits: { maxSamples, maxDimension, maxOutputPixels, maxMemory } })` |
 
 Colour space names: `srgb`, `display-p3`, `adobe-rgb`, `prophoto`, `rec2020` in every binding (JavaScript also
 accepts aliases such as `p3`, `romm`). Rendering intents: `perceptual`, `relative`, `saturation`, `absolute`.

@@ -692,6 +692,7 @@ async fn run(
             let step = if d.half_size { 2.0 } else { 1.0 };
             let on_gpu = crate::lens::on_gpu(&plan, &post_info, window, rgb_crop, step)
                 .ok_or_else(|| Error::GpuUnavailable("this lens correction runs on the CPU".into()))?;
+            opts.limits.check_output(on_gpu.area.width as u32, on_gpu.area.height as u32)?;
             Some((GpuOp::CameraRgb(DevelopSpec { crop: window.0, ..d }), d, on_gpu))
         }
         (_, None) => {

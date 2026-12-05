@@ -7,7 +7,7 @@ use super::stream::{self, Stream, Window};
 use super::{LensCrop, LensReport, Plan, PlanStep};
 use crate::process::{self, DevelopParams, Developed, RgbEncoding};
 use crate::{Demosaic, RawPixelData, opcodes};
-use flashraw_core::{FrameInfo, RawImage, Rect, Result, par};
+use flashraw_core::{FrameInfo, Limits, RawImage, Rect, Result, par};
 
 /// `img` is the whole sensor buffer and `params.crop` the output area without correction.
 /// Returns `(width, height, channels, pixels, report)`.
@@ -20,6 +20,7 @@ pub(crate) fn develop(
     params: &DevelopParams,
     enc: RgbEncoding,
     parallel: bool,
+    limits: &Limits,
 ) -> Result<(u32, u32, u32, RawPixelData, LensReport)> {
     let mut report = plan.report();
     let mut plan = std::borrow::Cow::Borrowed(plan);
@@ -44,6 +45,8 @@ pub(crate) fn develop(
     // The camera image the correction samples: the active area, possibly halved.
     let (width, height) = (window.width as usize / step as usize, window.height as usize / step as usize);
     let area = corrected_area(&plan, info, (window, x0, y0), params.crop, step, &mut report);
+    // An expanded canvas can be larger than the image without correction.
+    limits.check_output(area.width as u32, area.height as u32)?;
     let finish = |corrected: [f32; 3], measured: [f32; 3]| {
         process::finish_pixel(
             [corrected[0] * params.wb[0], corrected[1] * params.wb[1], corrected[2] * params.wb[2]],

@@ -504,8 +504,12 @@ class RawFile:
         max_dimension: Optional[int] = None,
         camf: str = "essential",
         strict_camf: bool = False,
+        max_output_pixels: Optional[int] = None,
+        max_memory: Optional[int] = None,
     ) -> None:
-        self._native = _flashraw._RawFile(source, max_samples, max_dimension, camf, strict_camf)
+        self._native = _flashraw._RawFile(
+            source, max_samples, max_dimension, camf, strict_camf, max_output_pixels, max_memory
+        )
         self._metadata: Optional[Metadata] = None
         self._frame_info: Optional[FrameInfo] = None
 
@@ -964,6 +968,8 @@ def open(  # noqa: A001 - mirrors the built-in for files
     max_dimension: Optional[int] = None,
     camf: str = "essential",
     strict_camf: bool = False,
+    max_output_pixels: Optional[int] = None,
+    max_memory: Optional[int] = None,
 ) -> RawFile:
     """Open a RAW file.
 
@@ -973,12 +979,20 @@ def open(  # noqa: A001 - mirrors the built-in for files
     result is used without a further copy).
 
     ``max_samples`` / ``max_dimension`` tighten the safety limits for untrusted input.
+    ``max_output_pixels`` bounds a decode's result and ``max_memory`` its estimated working
+    memory in bytes (no limit by default).
     ``camf`` (X3F only): ``"essential"`` reads what developing needs of the calibration
     block, ``"none"`` nothing of it, ``"full"`` decodes it all alongside the sensor planes.
     Raises a :class:`FlashRawError` subclass (e.g. :class:`UnsupportedFormatError`).
     """
     return RawFile(
-        source, max_samples=max_samples, max_dimension=max_dimension, camf=camf, strict_camf=strict_camf
+        source,
+        max_samples=max_samples,
+        max_dimension=max_dimension,
+        camf=camf,
+        strict_camf=strict_camf,
+        max_output_pixels=max_output_pixels,
+        max_memory=max_memory,
     )
 
 

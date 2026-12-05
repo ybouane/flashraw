@@ -84,6 +84,10 @@ export interface Limits {
   maxSamples?: number;
   /** Maximum width or height (default 65535). */
   maxDimension?: number;
+  /** Maximum pixels of a decode's result (default: no limit of its own). */
+  maxOutputPixels?: number;
+  /** Maximum estimated working memory of a decode in bytes (default: no limit). */
+  maxMemory?: number;
 }
 
 /** One layer of a Sigma X3F sensor as stored: `stride * height` samples. */

@@ -547,6 +547,53 @@ impl<'a> FlashRaw<'a> {
         self.decode(opts)
     }
 
+    /// A generous estimate of the memory in bytes that [`FlashRaw::decode`] with `opts` uses
+    /// at its peak, beyond the file's own bytes: what [`Limits::max_memory`] is checked
+    /// against. It follows measurements on 12 to 100 MP files, per sensor sample: 4 bytes for
+    /// sensor data (10 in floating point), 15 to 23 for a developed image, more with lens correction (9),
+    /// highlight reconstruction (7) and noise reduction (46). GPU driver memory is not
+    /// counted.
+    pub fn estimated_memory(&self, opts: &DecodeOptions) -> u64 {
+        let info = self.decoder.frame_info();
+        let samples = u64::from(info.width) * u64::from(info.height) * u64::from(info.cpp.max(1));
+        let output = opts.output.host_equivalent();
+        // Floating-point sensor data is held as such before it is converted.
+        let float = info.sample_format == flashraw_core::SampleFormat::F32;
+        let per_sample = match output {
+            OutputFormat::RawU16 if !float => 4,
+            OutputFormat::RawU16 | OutputFormat::RawF32 | OutputFormat::NormalizedF32 => 10,
+            _ => {
+                let develop = match output {
+                    OutputFormat::Rgba8 => 15,
+                    OutputFormat::Rgb16 | OutputFormat::LinearRgb16 | OutputFormat::LinearRgbF16 => 17,
+                    _ => 23,
+                };
+                let lens = opts.lens_correction.is_some_and(|l| l.policy != lens::LensPolicy::Off);
+                let denoise = opts.luma_noise_reduction > 0.0 || opts.chroma_noise_reduction > 0.0;
+                let rebuild = opts.highlights == Highlights::Reconstruct;
+                develop + 9 * u64::from(lens) + 46 * u64::from(denoise) + 7 * u64::from(rebuild)
+            }
+        };
+        samples.saturating_mul(per_sample).saturating_add(8 << 20)
+    }
+
+    /// The size of the image a decode with `opts` returns, before orientation and before any
+    /// canvas a lens correction adds.
+    fn output_size(&self, opts: &DecodeOptions) -> (u32, u32) {
+        let info = self.decoder.frame_info();
+        let full = Rect::full(info.width, info.height);
+        let output = opts.output.host_equivalent();
+        let mut area = match opts.region {
+            Some(r) => r.intersect(&full).unwrap_or(full),
+            None if output.is_rgb() && opts.crop => info.crop,
+            None => full,
+        };
+        if output.is_rgb() && opts.demosaic == Demosaic::HalfSize {
+            (area.width, area.height) = (area.width.div_ceil(2), area.height.div_ceil(2));
+        }
+        (area.width, area.height)
+    }
+
     /// Decode a single tile/strip by index (see [`FlashRaw::units`]).
     pub fn decode_tile(&self, index: usize, opts: DecodeOptions) -> Result<RawFrame> {
         let u = self.units();
@@ -595,6 +642,17 @@ impl<'a> FlashRaw<'a> {
         let use_simd = !matches!(opts.backend, Backend::Cpu) && cfg!(feature = "simd");
         let threads = flashraw_core::par::threads();
         let levels = process::Levels::new(opts.exposure, opts.black_point, opts.white_point)?;
+        // Limits on the result and on memory, before anything is allocated.
+        let (out_width, out_height) = self.output_size(opts);
+        opts.limits.check_output(out_width, out_height)?;
+        if let Some(max) = opts.limits.max_memory {
+            let needed = self.estimated_memory(opts);
+            if needed > max {
+                return Err(Error::LimitExceeded(format!(
+                    "this decode may need {needed} bytes of memory, over the limit of {max}"
+                )));
+            }
+        }
         if opts.backend == Backend::Gpu {
             // The context's own error says why: no adapter, or a device that was lost.
             #[cfg(feature = "gpu")]
@@ -844,6 +902,7 @@ impl<'a> FlashRaw<'a> {
                             &params,
                             dev_enc,
                             ctx.parallel,
+                            &opts.limits,
                         )?;
                         lens_report = Some(report);
                         Ok((w, h, c, data))

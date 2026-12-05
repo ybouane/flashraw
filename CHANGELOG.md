@@ -27,6 +27,14 @@
 
 Also:
 
+- **Lens correction can follow the camera or override it** (`LensCorrectionOptions::policy`,
+  `--lens-policy`, `lens_policy`): `on` (default) corrects what is asked for whatever the camera was
+  set to, `camera` only what the camera corrected in its own picture, `off` nothing.
+  `lens_corrections()` reports the camera's setting apart from whether there is calibration.
+- **Limits on results and memory:** `Limits::max_output_pixels` and `max_memory` (unset by
+  default; `--max-output-pixels`, `--max-memory`, Python `open(max_memory=)`, JavaScript
+  `limits.maxMemory`, C decode options). `max_memory` is checked against `estimated_memory()` before
+  anything is allocated. `max_samples` still counts sensor data only.
 - **`Highlights::Reconstruct` is new inside** (same name and settings; its output changes, other modes
   do not). The model fitted once per frame is gone: clipped samples are found per channel on the sensor
   data (including sensors that saturate a little below white, and unevenly), and each clipped channel is

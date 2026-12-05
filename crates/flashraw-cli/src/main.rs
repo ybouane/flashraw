@@ -21,6 +21,12 @@ struct Cli {
     /// 320 million; raise it for 400 MP multi-shot files and large linear DNGs.
     #[arg(long, global = true, value_name = "N")]
     max_samples: Option<u64>,
+    /// Largest result of a decode, in pixels. Default: no limit of its own.
+    #[arg(long, global = true, value_name = "N")]
+    max_output_pixels: Option<u64>,
+    /// Largest estimated working memory of a decode, in bytes. Default: no limit.
+    #[arg(long, global = true, value_name = "BYTES")]
+    max_memory: Option<u64>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -415,9 +421,17 @@ fn open(path: &PathBuf) -> Result<FlashRaw<'static>, String> {
 }
 
 fn run(cli: Cli) -> Result<ExitCode, String> {
+    let mut limits = Limits::default();
     if let Some(n) = cli.max_samples {
-        let _ = LIMITS.set(Limits::default().with_max_samples(n));
+        limits = limits.with_max_samples(n);
     }
+    if let Some(n) = cli.max_output_pixels {
+        limits = limits.with_max_output_pixels(n);
+    }
+    if let Some(n) = cli.max_memory {
+        limits = limits.with_max_memory(n);
+    }
+    let _ = LIMITS.set(limits);
     match cli.cmd {
         Cmd::Info { files, json } => {
             let mut failed = false;

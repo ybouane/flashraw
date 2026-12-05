@@ -6,6 +6,10 @@ use crate::{Error, Rect, Result};
 /// (a 200 MP mosaic, or about 100 MP stored with three colours per pixel) and 65,535 pixels per
 /// side. Raise them for larger files (400 MP multi-shot, large linear DNGs) from sources you
 /// trust; a decode that exceeds them fails with [`Error::LimitExceeded`].
+///
+/// `max_samples` counts the decoded sensor data: a 200 MP mosaic is 200 million samples,
+/// however large its developed image. `max_output_pixels` and `max_memory` bound what a decode
+/// produces and uses; both are unset by default.
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
 pub struct Limits {
@@ -13,11 +17,18 @@ pub struct Limits {
     pub max_samples: u64,
     /// Maximum image width or height.
     pub max_dimension: u32,
+    /// Maximum pixels of the image a decode returns (`None`: no limit of its own).
+    pub max_output_pixels: Option<u64>,
+    /// Maximum estimated working memory of one decode in bytes, the file's own bytes not
+    /// counted (`None`: no limit). The estimate is deliberately generous and is checked before
+    /// anything is allocated; it bounds one decode, not several running at once, and not what a
+    /// GPU driver allocates.
+    pub max_memory: Option<u64>,
 }
 
 impl Default for Limits {
     fn default() -> Self {
-        Limits { max_samples: 320_000_000, max_dimension: 65_535 }
+        Limits { max_samples: 320_000_000, max_dimension: 65_535, max_output_pixels: None, max_memory: None }
     }
 }
 
@@ -26,6 +37,29 @@ impl Limits {
     pub fn with_max_samples(mut self, max_samples: u64) -> Self {
         self.max_samples = max_samples;
         self
+    }
+
+    /// These limits with a cap on the pixels of a decode's result.
+    pub fn with_max_output_pixels(mut self, pixels: u64) -> Self {
+        self.max_output_pixels = Some(pixels);
+        self
+    }
+
+    /// These limits with a cap on the estimated working memory of a decode, in bytes.
+    pub fn with_max_memory(mut self, bytes: u64) -> Self {
+        self.max_memory = Some(bytes);
+        self
+    }
+
+    /// Check an output of `width x height` pixels against `max_output_pixels`.
+    pub fn check_output(&self, width: u32, height: u32) -> Result<()> {
+        let pixels = u64::from(width) * u64::from(height);
+        match self.max_output_pixels {
+            Some(max) if pixels > max => {
+                Err(Error::LimitExceeded(format!("an output of {width}x{height} pixels exceeds limit {max}")))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// These limits with a different width/height cap.
@@ -305,7 +339,7 @@ mod tests {
 
     #[test]
     fn limits() {
-        let l = Limits { max_samples: 100, max_dimension: 50 };
+        let l = Limits::default().with_max_samples(100).with_max_dimension(50);
         assert!(RawImage::new_u16(10, 10, 1, &l).is_ok());
         assert!(RawImage::new_u16(10, 11, 1, &l).is_err());
         assert!(RawImage::new_u16(60, 1, 1, &l).is_err());

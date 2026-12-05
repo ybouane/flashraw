@@ -143,6 +143,16 @@ fn limits_from(v: Option<&Value>) -> ApiResult<Limits> {
                 .ok_or_else(|| ApiError::invalid("`limits.maxDimension` must be a positive integer"))?
                 as u32;
         }
+        for (key, into) in [("maxOutputPixels", &mut l.max_output_pixels), ("maxMemory", &mut l.max_memory)] {
+            if let Some(x) = o.get(key).filter(|x| !x.is_null()) {
+                *into = Some(
+                    x.as_f64()
+                        .filter(|x| *x >= 1.0 && x.fract() == 0.0)
+                        .ok_or_else(|| ApiError::invalid(format!("`limits.{key}` must be a positive integer")))?
+                        as u64,
+                );
+            }
+        }
     }
     Ok(l)
 }

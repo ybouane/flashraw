@@ -126,8 +126,19 @@ fn open_raw(source: impl Into<flashraw::Source<'static>>, options: OpenOptions) 
     guarded(move || FlashRaw::open_with_options(source, options).map_err(Failure::Flash))
 }
 
-fn limits(max_samples: Option<u64>, max_dimension: Option<u32>) -> Limits {
+fn limits(
+    max_samples: Option<u64>,
+    max_dimension: Option<u32>,
+    max_output_pixels: Option<u64>,
+    max_memory: Option<u64>,
+) -> Limits {
     let mut l = Limits::default();
+    if let Some(n) = max_output_pixels {
+        l = l.with_max_output_pixels(n);
+    }
+    if let Some(n) = max_memory {
+        l = l.with_max_memory(n);
+    }
     if let Some(s) = max_samples {
         l = l.with_max_samples(s);
     }
@@ -240,6 +251,7 @@ fn ne_bytes<const N: usize>(
 
 impl RawFile {
     /// Open from a path, bytes-like object or binary file object.
+    #[allow(clippy::too_many_arguments)]
     pub fn open(
         py: Python<'_>,
         source: &Bound<'_, PyAny>,
@@ -247,8 +259,10 @@ impl RawFile {
         max_dimension: Option<u32>,
         camf: &str,
         strict_camf: bool,
+        max_output_pixels: Option<u64>,
+        max_memory: Option<u64>,
     ) -> PyResult<Self> {
-        let limits = limits(max_samples, max_dimension);
+        let limits = limits(max_samples, max_dimension, max_output_pixels, max_memory);
         let camf = match camf {
             "none" => CamfMode::None,
             "essential" => CamfMode::Essential,
@@ -579,7 +593,9 @@ fn lens_options(py: Python<'_>, a: LensArgs<'_>) -> PyResult<flashraw::lens::Len
 #[pymethods]
 impl RawFile {
     #[new]
-    #[pyo3(signature = (source, max_samples=None, max_dimension=None, camf="essential", strict_camf=false))]
+    #[pyo3(signature = (source, max_samples=None, max_dimension=None, camf="essential", strict_camf=false,
+        max_output_pixels=None, max_memory=None))]
+    #[allow(clippy::too_many_arguments)]
     fn py_new(
         py: Python<'_>,
         source: &Bound<'_, PyAny>,
@@ -587,8 +603,10 @@ impl RawFile {
         max_dimension: Option<u32>,
         camf: &str,
         strict_camf: bool,
+        max_output_pixels: Option<u64>,
+        max_memory: Option<u64>,
     ) -> PyResult<Self> {
-        RawFile::open(py, source, max_samples, max_dimension, camf, strict_camf)
+        RawFile::open(py, source, max_samples, max_dimension, camf, strict_camf, max_output_pixels, max_memory)
     }
 
     /// The Foveon sensor planes: `(coding, frame_width, frame_height, planes)`, each plane

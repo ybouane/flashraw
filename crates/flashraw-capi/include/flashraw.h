@@ -1448,6 +1448,14 @@ typedef struct flashraw_decode_options {
      * `flashraw_lens_policy` of the lens correction. Default `FLASHRAW_LENS_POLICY_ON` (0).
      */
     int32_t lens_policy;
+    /**
+     * Maximum pixels of the result (0, the default: no limit of its own).
+     */
+    uint64_t max_output_pixels;
+    /**
+     * Maximum estimated working memory of the decode in bytes (0, the default: no limit).
+     */
+    uint64_t max_memory;
 } flashraw_decode_options;
 
 /**

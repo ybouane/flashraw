@@ -606,6 +606,10 @@ pub struct flashraw_decode_options {
     pub allow_software_gpu: u32,
     /// `flashraw_lens_policy` of the lens correction. Default `FLASHRAW_LENS_POLICY_ON` (0).
     pub lens_policy: i32,
+    /// Maximum pixels of the result (0, the default: no limit of its own).
+    pub max_output_pixels: u64,
+    /// Maximum estimated working memory of the decode in bytes (0, the default: no limit).
+    pub max_memory: u64,
 }
 
 /// `flashraw_decode_options.lens_correction`: correct geometric distortion.
@@ -1117,7 +1121,7 @@ mod tests {
         );
         assert_eq!(
             size_of::<flashraw_decode_options>(),
-            (std::mem::offset_of!(flashraw_decode_options, lens_policy) + 4)
+            (std::mem::offset_of!(flashraw_decode_options, max_memory) + 8)
                 .next_multiple_of(std::mem::align_of::<usize>())
         );
         assert_eq!(size_of::<flashraw_lens_info>(), flashraw_lens_info::MIN_SIZE);

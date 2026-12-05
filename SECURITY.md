@@ -61,6 +61,9 @@ an unsupported-camera issue), and denial of service by a legitimately huge file 
   200 MP sensors and can mean several gigabytes of memory for one decode. For user uploads
   use much smaller values, for example `Limits::default().with_max_samples(200_000_000)` in Rust,
   `max_samples=` in Python (`flashraw.open`), `{ limits: { maxSamples } }` in JavaScript.
+  `max_samples` counts sensor data; to bound what a decode returns and uses, set `max_output_pixels`
+  and `max_memory` as well. `max_memory` is per decode: divide your budget by the number you run at
+  once. Noise reduction is the most expensive setting (about 60 bytes per sensor sample).
 * **Bound `threads`** in services: `DecodeOptions::threads = Some(n)` (and the `threads` argument of the
   other bindings) starts `n` worker threads; do not pass a user-controlled value through.
 * **Prefer reading the bytes yourself** (`FlashRaw::open(Vec<u8>)`) over memory-mapping files that other
