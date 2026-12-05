@@ -217,6 +217,9 @@ pub struct RawMetadata {
     pub copyright: Option<String>,
     /// Lens information (fields are `None` when not recorded).
     pub lens: LensInfo,
+    /// Lens calibration the camera embedded in the file, as stored (`None`: none was
+    /// found; DNG files use opcodes instead). `flashraw::lens` interprets it.
+    pub lens_calibration: Option<crate::lens::EmbeddedLensData>,
     /// Exposure parameters (fields are `None` when not recorded).
     pub exposure: ExposureInfo,
     /// Capture timestamp, `YYYY-MM-DDTHH:MM:SS[.sss][±HH:MM]` when available.

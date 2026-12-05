@@ -488,6 +488,7 @@ pub fn open_tiff<'a>(data: &'a [u8], tiff: Tiff<'a>, opts: &OpenOptions) -> Resu
     }
     let model = strip_make_prefix(&meta.model, "NIKON");
     let model_uc = model.to_ascii_uppercase();
+    meta.lens_calibration = crate::lens::nikon_from(&tiff);
     let note =
         tiff.find_entry(tags::MAKER_NOTE).map(|e| makernote::parse(data, e, tiff.order, &model)).unwrap_or_default();
     if meta.exposure.iso.is_none() {

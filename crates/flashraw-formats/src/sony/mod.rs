@@ -72,6 +72,7 @@ pub fn open_tiff<'a>(data: &'a [u8], tiff: Tiff<'a>, opts: &OpenOptions) -> Resu
     let mut levels = Levels::from_tags(raw, &sr2::entries(data, &tiff));
     levels.fill_defaults(width, kind.bits, matches!(kind.payload, Payload::Arw2 { .. }));
     db_lookup(&mut meta, kind.mode);
+    meta.lens_calibration = crate::lens::sony(raw);
 
     let entry = table::lookup("Sony", table_model(&model));
     let (mut black, mut cblack, mut white) = (levels.black.unwrap_or(0), levels.cblack, levels.white);

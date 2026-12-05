@@ -56,6 +56,10 @@ pub fn open<'a>(data: &'a [u8], opts: &OpenOptions) -> Result<Box<dyn RawDecoder
     if embedded.crop_mode != 0 {
         meta.set_extra("crop_mode", embedded.crop_mode);
     }
+    meta.lens_calibration = stored.tiff.as_ref().and_then(|t| t.lens.clone()).map(|mut lens| {
+        lens.crop_mode = u16::try_from(embedded.crop_mode).ok().filter(|&m| m != 0);
+        EmbeddedLensData::Fujifilm(lens)
+    });
     if dir.wide {
         meta.set_extra("fuji_sensor_rotated", if dir.layout { "layout1" } else { "layout0" });
     }

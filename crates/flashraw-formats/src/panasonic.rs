@@ -390,6 +390,7 @@ pub fn open_tiff<'a>(data: &'a [u8], tiff: Tiff<'a>, opts: &OpenOptions) -> Resu
     let chosen = choose_payload(data, ifd, (raw_w, raw_h))?;
     meta.set_extra("panasonic_raw_format", chosen.version);
     meta.set_extra("encoding", chosen.mode_name);
+    meta.lens_calibration = crate::lens::panasonic(ifd);
 
     // Geometry.
     let borders = [tag::BORDER_TOP, tag::BORDER_LEFT, tag::BORDER_BOTTOM, tag::BORDER_RIGHT].map(|t| value(ifd, t));

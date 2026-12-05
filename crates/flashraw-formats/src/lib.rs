@@ -21,6 +21,7 @@ pub mod canon;
 pub mod fuji;
 pub mod hasselblad;
 pub mod kodak;
+mod lens;
 pub mod medium;
 pub mod minolta;
 pub mod misc;

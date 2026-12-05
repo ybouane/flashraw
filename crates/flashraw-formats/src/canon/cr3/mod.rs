@@ -46,24 +46,45 @@ fn first_sample<'a>(data: &'a [u8], track: &container::Track) -> Option<(usize, 
     Some((offset, data.get(offset..end)?))
 }
 
-/// The maker notes of every timed-metadata sample. A sample is a run of records (size, type, six more
-/// header bytes, payload, little-endian); the maker-note records hold items of (length, tag, payload).
+/// The records of every timed-metadata sample as `(type, record)`. A sample is a run of records
+/// (size, type, six more header bytes, payload, little-endian).
+fn timed_records<'a>(data: &'a [u8], cr3: &'a Cr3) -> impl Iterator<Item = (u16, &'a [u8])> + 'a {
+    cr3.tracks.iter().filter(|t| t.media == Media::TimedMetadata).filter_map(|t| first_sample(data, t)).flat_map(
+        |(_, sample)| {
+            let mut p = 0usize;
+            std::iter::from_fn(move || {
+                let head = sample.get(p..p.checked_add(6)?)?;
+                let size = le32(head, 0).unwrap_or(0);
+                let ty = u16::from_le_bytes([head[4], head[5]]);
+                let end = p.checked_add(size).filter(|&e| size >= 6 && e <= sample.len())?;
+                let record = &sample[p..end];
+                p = end;
+                Some((ty, record))
+            })
+        },
+    )
+}
+
+/// The maker notes of the timed metadata: the maker-note records hold items of (length, tag,
+/// payload) after their 12-byte header.
 fn timed_notes(data: &[u8], cr3: &Cr3) -> Vec<CanonMakernote> {
     let mut notes = Vec::new();
-    for track in cr3.tracks.iter().filter(|t| t.media == Media::TimedMetadata) {
-        let Some((_, sample)) = first_sample(data, track) else { continue };
-        let mut p = 0;
-        while p + 6 <= sample.len() {
-            let size = le32(sample, p).unwrap_or(0);
-            let ty = u16::from_le_bytes([sample[p + 4], sample[p + 5]]);
-            let Some(end) = p.checked_add(size).filter(|&e| size != 0 && e <= sample.len()) else { break };
-            if CTMD_MAKERNOTE_RECORDS.contains(&ty) && size > 12 {
-                collect_items(&sample[p + 12..end], &mut notes);
-            }
-            p = end;
+    for (ty, record) in timed_records(data, cr3) {
+        if CTMD_MAKERNOTE_RECORDS.contains(&ty) && record.len() > 12 {
+            collect_items(&record[12..], &mut notes);
         }
     }
     notes
+}
+
+/// The record of type 14, in which newer bodies keep lens correction curves (kept as stored;
+/// not interpreted).
+fn timed_lens_record(data: &[u8], cr3: &Cr3) -> Option<EmbeddedLensData> {
+    const LENS: u16 = 14;
+    let (_, record) = timed_records(data, cr3).find(|(ty, r)| *ty == LENS && r.len() <= 4096)?;
+    let mut lens = CanonLensData::default();
+    lens.correction_record = record.to_vec();
+    Some(EmbeddedLensData::Canon(lens))
 }
 
 fn collect_items(record: &[u8], notes: &mut Vec<CanonMakernote>) {
@@ -205,6 +226,7 @@ pub fn open<'a>(data: &'a [u8], opts: &OpenOptions) -> Result<Box<dyn RawDecoder
     info.white_level = WhiteLevel::uniform(hdr.white_level());
     info.orientation = ifd0.and_then(|i| i.u32(tags::ORIENTATION)).map(Orientation::from_exif).unwrap_or_default();
 
+    meta.lens_calibration = timed_lens_record(data, &cr3);
     // Maker note: lens, firmware and white balance.
     let mn = merged_note(first_ifd(&tiffs[2]), timed_notes(data, &cr3));
     if let Some(mn) = &mn {

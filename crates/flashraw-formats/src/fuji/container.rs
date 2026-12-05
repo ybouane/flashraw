@@ -232,6 +232,8 @@ pub(super) struct TiffSection {
     pub black: Vec<u32>,
     /// As-shot balance `(R, G, B)`.
     pub white_balance: Option<[u32; 3]>,
+    /// The lens correction tables (without the crop mode, which the maker note holds).
+    pub lens: Option<FujiLensData>,
 }
 
 impl TiffSection {
@@ -257,6 +259,7 @@ impl TiffSection {
             declared: ifd.u32(0xF008).unwrap_or(0) as usize,
             black: ifd.get(0xF00A).map(|e| e.u32s()).unwrap_or_default(),
             white_balance,
+            lens: crate::lens::fuji(&ifd),
         })
     }
 }

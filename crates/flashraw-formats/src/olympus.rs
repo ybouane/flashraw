@@ -94,6 +94,7 @@ struct MakerNote {
     coder: [Option<u32>; 14],
     /// Embedded JPEGs `(offset, length)` in file order: thumbnail, then the preview.
     jpegs: Vec<(usize, usize)>,
+    lens: Option<EmbeddedLensData>,
 }
 
 fn first_values<const N: usize>(ifd: &Ifd, tag: u16) -> Option<[u32; N]> {
@@ -162,6 +163,7 @@ fn read_maker_note(data: &[u8], tiff: &Tiff) -> MakerNote {
         if let Some(v) = p.u32(proc_tag::VALID_BITS) {
             mn.valid_bits = Some(v);
         }
+        mn.lens = crate::lens::olympus(&p);
         mn.crop = proc_tag::CROP.map(|t| p.u32(t));
         mn.coder = proc_tag::CODER.map(|t| p.u32(t));
     }
@@ -347,6 +349,7 @@ pub fn open_tiff<'a>(data: &'a [u8], tiff: Tiff<'a>, opts: &OpenOptions) -> Resu
     let model = meta.model.trim().to_string();
 
     let mn = read_maker_note(data, &tiff);
+    meta.lens_calibration = mn.lens.clone();
     let valid_bits = mn.valid_bits.filter(|b| (8..=16).contains(b));
 
     let photometric = raw.u32(tags::PHOTOMETRIC);
