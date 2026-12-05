@@ -178,8 +178,10 @@ pub fn ahd_spec(info: &FrameInfo, origin: (u32, u32)) -> Option<flashraw_gpu::Ed
     process::edge_plan(info.cfa.as_ref()?, origin)?.gpu_ahd_spec()
 }
 
-/// Decide whether this decode runs on the GPU. `Ok(None)` = CPU path.
-fn select(raw: &FlashRaw<'_>, opts: &DecodeOptions) -> Result<Option<(Arc<GpuContext>, Option<String>)>> {
+/// Whether the settings can only be developed on the CPU. A GPU-resident output cannot move
+/// there, so that is an error. Every way into the GPU path asks this: the settings of a decode
+/// are never dropped to keep it on the GPU.
+fn needs_cpu(raw: &FlashRaw<'_>, opts: &DecodeOptions) -> Result<bool> {
     let resident = opts.output.is_gpu_resident();
     let base = opts.output.host_equivalent();
     // The PPG and RCD demosaics, the `blend` and `reconstruct` highlight modes, the white balance
@@ -200,7 +202,7 @@ fn select(raw: &FlashRaw<'_>, opts: &DecodeOptions) -> Result<Option<(Arc<GpuCon
                 "GPU-resident RGB output with the PPG or RCD demosaic, the blend or reconstruct highlight modes, white balance modes, a noise level, chromatic aberration correction, lens correction or a camera profile".into(),
             ));
         }
-        return Ok(None);
+        return Ok(true);
     }
     // Output ICC profiles are applied by the CPU pipeline (the GPU kernels know the built-in
     // colour spaces only).
@@ -210,7 +212,7 @@ fn select(raw: &FlashRaw<'_>, opts: &DecodeOptions) -> Result<Option<(Arc<GpuCon
                 "GPU-resident outputs support the built-in colour spaces only, not output profiles".into(),
             ));
         }
-        return Ok(None);
+        return Ok(true);
     }
     // DNG opcode lists that change this output are applied by the CPU pipeline.
     if !resident
@@ -218,7 +220,7 @@ fn select(raw: &FlashRaw<'_>, opts: &DecodeOptions) -> Result<Option<(Arc<GpuCon
         && crate::opcodes::Lists::of(raw.frame_info()).is_some_and(|l| l.affects(base))
         && !matches!(opts.backend, Backend::Cpu | Backend::CpuSimd)
     {
-        return Ok(None);
+        return Ok(true);
     }
     // Four-colour CFAs and staggered lattices are developed on the CPU only (the GPU kernels
     // have three channels and a square grid).
@@ -229,8 +231,18 @@ fn select(raw: &FlashRaw<'_>, opts: &DecodeOptions) -> Result<Option<(Arc<GpuCon
         if resident {
             return Err(Error::NotAvailable("GPU-resident RGB output of a four-colour or staggered sensor".into()));
         }
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// Decide whether this decode runs on the GPU. `Ok(None)` = CPU path.
+fn select(raw: &FlashRaw<'_>, opts: &DecodeOptions) -> Result<Option<(Arc<GpuContext>, Option<String>)>> {
+    if needs_cpu(raw, opts)? {
         return Ok(None);
     }
+    let resident = opts.output.is_gpu_resident();
+    let base = opts.output.host_equivalent();
     match opts.backend {
         Backend::Cpu | Backend::CpuSimd => {
             if resident {
@@ -351,16 +363,14 @@ fn gpu_opcode_notes(raw: &FlashRaw<'_>) -> Vec<String> {
 impl FlashRaw<'_> {
     /// Asynchronous GPU decode (required in the browser, where the GPU cannot be
     /// waited on synchronously; also usable on native). Uses the GPU path (call
-    /// `flashraw::gpu::init().await` first in the browser), except for host outputs that a
-    /// DNG opcode list changes: those are decoded by the CPU pipeline, like [`FlashRaw::decode`].
+    /// `flashraw::gpu::init().await` first in the browser), except for settings that only the
+    /// CPU pipeline develops (some highlight modes and demosaics, camera profiles, output
+    /// profiles, lens correction, DNG opcode lists, ...): those run there, like in
+    /// [`FlashRaw::decode`].
     pub async fn decode_gpu_async(&self, opts: DecodeOptions) -> Result<RawFrame> {
         let mut opts = opts.resolved()?;
         opts.demosaic = opts.demosaic.resolve_for(self.frame_info().cfa.as_ref(), opts.noise_reduction);
-        if !opts.output.is_gpu_resident()
-            && (opts.output_profile.is_some()
-                || opts.apply_opcodes
-                    && crate::opcodes::Lists::of(self.frame_info()).is_some_and(|l| l.affects(opts.output)))
-        {
+        if needs_cpu(self, &opts)? {
             return self.decode(DecodeOptions { backend: Backend::Auto, allow_software_gpu: false, ..opts });
         }
         live(&opts)?;

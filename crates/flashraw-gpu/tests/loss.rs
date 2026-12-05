@@ -176,6 +176,40 @@ fn photo() -> Vec<u8> {
     synthetic::dng(640, 480, 2, &[0, 1, 1, 2], 4.0)
 }
 
+/// The asynchronous path (the browser's) keeps the settings the GPU cannot develop: it does
+/// them on the CPU instead of leaving them out.
+#[test]
+fn the_asynchronous_path_never_drops_settings() {
+    let _global = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(hardware) = pretend_hardware() else {
+        eprintln!("skipped: no GPU adapter");
+        return;
+    };
+    flashraw::gpu::set_context(hardware);
+    let bytes = photo();
+    let raw = FlashRaw::open(bytes.as_slice()).unwrap();
+    let base = opts(Backend::Gpu, OutputFormat::Rgb16);
+    for o in [
+        DecodeOptions { highlights: flashraw::Highlights::Blend, exposure: 2.0, ..base.clone() },
+        DecodeOptions { demosaic: Demosaic::Ppg, ..base.clone() },
+        DecodeOptions { white_balance: flashraw::WhiteBalanceMode::Daylight, ..base.clone() },
+        DecodeOptions { chromatic_aberration: true, ..base.clone() },
+        DecodeOptions {
+            noise_reduction: flashraw::NoiseReduction::High,
+            demosaic: Demosaic::EdgeAware,
+            ..base.clone()
+        },
+    ] {
+        let f = flashraw_gpu::block_on(raw.decode_gpu_async(o.clone())).unwrap();
+        assert!(f.stats.backend.gpu_adapter.is_none(), "{o:?} ran on the GPU");
+        let cpu = raw.decode(DecodeOptions { backend: Backend::Cpu, ..o.clone() }).unwrap();
+        assert!(f.data == cpu.data, "{o:?}");
+        // A resident output cannot move to the CPU: an error, not another image.
+        let resident = DecodeOptions { output: OutputFormat::GpuRgba8, exposure: 0.0, ..o };
+        assert!(flashraw_gpu::block_on(raw.decode_gpu_async(resident)).is_err());
+    }
+}
+
 /// The rules for software adapters. On a hardware adapter only the validation is checked.
 #[test]
 fn software_adapters_are_refused_unless_allowed() {

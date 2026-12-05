@@ -49,6 +49,10 @@ Also:
   `Backend::Auto` retries on the CPU with the same settings (`BackendReport::gpu_fallback` says why).
   Work is split into queue submissions of about 150 ms. JavaScript gives each GPU decode a watchdog
   (`gpuTimeoutMs`). Details: [docs/gpu.md](docs/gpu.md).
+- **Fix: the browser's GPU decodes dropped settings** the GPU cannot develop (also in 0.6.0): with
+  `backend: 'gpu'`, the `blend` and `reconstruct` highlight modes, PPG and RCD, the white balance modes,
+  noise levels, chromatic aberration correction and camera profiles were ignored. Those decodes now run
+  on the CPU with every setting (`decode_gpu_async` in Rust); GPU-resident outputs fail instead.
 - **Fix: DNG bad-pixel opcodes in list 3 with a non-clip highlight mode** had the highlight handling run
   twice, the first time on camera values.
 
