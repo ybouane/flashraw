@@ -367,6 +367,22 @@ process(f.data);                                 // re-read f.data after other f
 `InvalidArgumentError`. Linear frames carry `frame.toneHint` (`{ exposure, curve }`): what a finished
 photo does next.
 
+## Lens correction
+
+Correct distortion, chromatic aberration and vignetting from the calibration the camera embedded
+in the file (no lens database). Off by default; RGB outputs only.
+
+```js
+console.log(await raw.lensCorrections());            // what the file offers
+const img = await raw.decode({ output: 'rgba8', lensCorrection: true });
+console.log(img.lensCorrection);                     // what was applied, and why not otherwise
+await raw.decode({ output: 'rgb16', lensCorrection: { vignetting: false, crop: 'auto' } });
+```
+
+Supported: DNG lens opcodes, Sony ARW, Panasonic/Leica RW2, Olympus/OM ORF, Fujifilm RAF and
+Nikon Z NEF; Canon is not. Details:
+[lens correction](https://github.com/ybouane/flashraw/blob/main/docs/design/lens-correction.md).
+
 ## DNG gain table maps: your own tone mapping
 
 ProRAW and other phone DNGs carry a local tone map. `rgba8` and `rgb16` apply it; an app that decodes

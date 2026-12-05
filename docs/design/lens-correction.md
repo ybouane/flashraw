@@ -1,0 +1,201 @@
+# Lens correction
+
+FlashRaw corrects geometric distortion, lateral chromatic aberration and vignetting from the
+calibration the camera embedded in the file. It uses no lens database and no profile files.
+Nothing is corrected unless asked for.
+
+```rust
+use flashraw::lens::{LensCorrectionOptions, LensCrop};
+
+let frame = raw.decode(DecodeOptions {
+    lens_correction: Some(LensCorrectionOptions { crop: LensCrop::AutoCrop, ..Default::default() }),
+    ..DecodeOptions::new(OutputFormat::Rgba8)
+})?;
+let report = frame.lens_correction.unwrap(); // what was applied, and why not otherwise
+```
+
+`FlashRaw::lens_corrections()` says what a file offers without decoding pixels.
+
+## Coverage
+
+| source | distortion | aberration | vignetting |
+|---|---|---|---|
+| DNG (any maker): opcode list 3 | validated | validated | validated |
+| Sony ARW | validated | validated | experimental |
+| Panasonic RW2, Leica RWL | validated | validated | not recorded |
+| Olympus / OM System ORF | validated | validated | not read |
+| Fujifilm RAF | validated | validated | validated |
+| Nikon Z NEF | validated | validated | experimental |
+| Canon CR3 (newer bodies) | unresolved | unresolved | unresolved |
+| Canon CR2 / CRW, other formats | none read | none read | none read |
+
+*Validated* means the interpretation was checked on sample files as described below and is
+applied on request. *Experimental* means it is readable but samples do not confirm it: it is
+applied only with `allow_experimental` and reported as `unvalidated-model`. *Unresolved* means
+the data is preserved (`metadata().lens_calibration`) and nothing is applied.
+
+"Validated" is a statement about the bodies sampled, not about every camera of a maker. A file
+whose blocks have another size or layout is reported as `unsupported-layout` and left alone.
+
+Not covered: four-colour and staggered (SuperCCD) sensors; Pentax, Hasselblad (3FR/FFF), Sigma
+(X3F), Samsung and Phase One proprietary records, none of which has been interpreted (their DNG
+files are corrected from the opcodes like any DNG).
+
+## How the interpretations were checked
+
+Two independent references, both measured, on CC0 sample files:
+
+1. **The camera's own JPEG.** Patches of the embedded JPEG are located in FlashRaw's
+   development; after fitting only a scale and a shift (squeezed previews also get a separate
+   horizontal scale), what remains is the geometry the camera corrected.
+2. **Adobe's DNG conversion** of the same raw file, which writes warp opcodes derived from the
+   maker's data for many cameras. FlashRaw's mapping is compared with that warp at positions
+   across the frame. Only the behaviour is compared; no Adobe profile or data is used or
+   distributed.
+
+Residual between camera JPEG and FlashRaw's development, median over files of the median
+offset, in pixels of the JPEG:
+
+| maker | files | uncorrected | corrected |
+|---|---|---|---|
+| Fujifilm | 36 | 2.09 | 0.24 |
+| Nikon Z | 6 | 5.41 | 0.03 |
+| Olympus / OM | 22 | 2.38 | 0.14 |
+| Panasonic / Leica | 74 | 1.07 | 0.13 |
+| Sony | 20 | 2.54 | 0.44 |
+| DNG against Lightroom's preview | 11 | 0.09 to 1.49 | 0.01 to 0.21 |
+
+Single files can stay above a pixel: strong distortion on some compact cameras, and one Sony
+body whose JPEG had not been corrected by the camera at all.
+
+## Conventions
+
+* Positions are pixels of the **active area**, pixel centres at integers, before orientation.
+* Warps map **destination to source**. Maker models given from source to destination
+  (Panasonic, Fujifilm) are inverted once into a table.
+* Radii are normalised by a reference radius that differs by maker (below).
+* Aberration moves red and blue relative to the green source position.
+* Vignetting gains apply to linear camera values at the source position. The highlight modes
+  still judge the values as measured, without the gain.
+* The geometric correction resamples demosaiced camera RGB, before the colour matrix, in one
+  pass with the aberration (never the mosaic).
+* Order: sensor calibration (opcode lists 1 and 2), demosaic, vignetting, geometry, white
+  balance, colour, tone.
+
+`x` below is the radius divided by the reference radius, `r_d` destination, `r_s` source.
+
+### DNG
+
+As in the DNG specification 1.6, chapter 7: `WarpRectilinear` (radial terms to r^6 and two
+tangential terms, per plane), `WarpFisheye`, `WarpRectilinear2` (powers 0 to 14, direct or
+reciprocal, valid radius range), including the rule that an optional `WarpRectilinear2`
+replaces a directly following older warp, and `FixVignetteRadial`. The reference radius is the
+distance from the optical centre to the farthest corner. List 3 pixel opcodes keep their place
+between the warps. Without `lens_correction`, warps are not applied and `FixVignetteRadial` is
+part of the decode as before; with it, both follow the lens options.
+
+### Sony
+
+Tags 0x7037 (distortion), 0x7035 (aberration), 0x7032 (shading) of the raw directory. Knot
+`i` of `N` sits at `x = i / (N - 1)`, linear in between; the reference radius is the half
+diagonal of the 3:2 image, whatever aspect was set.
+
+* Distortion: `r_s = r_d (1 + d(x_d) / 16384)`.
+* Aberration, at the green source radius: red `1 + red / 2^21`, blue likewise.
+* Shading (experimental): `2^(2^(v / 8192 - 1) - 0.5)`. The camera JPEGs do not show it.
+
+Some published descriptions put the knots at `(i + 0.5) / (N - 1)`. On our samples that is
+several times worse (1.2 against 0.17 pixels versus Adobe).
+
+### Panasonic and Leica
+
+`DistortionInfo` (tag 0x0119), words `v`: reference radius `v[12]` pixels,
+`a, b, c = v[8], v[4], v[11]` over 32768, `s = 1 / (1 + v[5] / 32768)`, applied when
+`v[7] & 15` is not 0:
+
+    x_d = s (x_s + a x_s^3 + b x_s^5 + c x_s^7)
+
+Aberration (tag 0x011b, FlashRaw's own derivation): radii in pixels at words 17, 16, 4, 11; red
+shifts at 12, 23, 8, 26 and blue at 27, 10, 20, 29, in thousandths of a pixel, outwards being
+negative; linear from the centre and between radii. It applies whatever the distortion flag
+says.
+
+### Olympus and OM System
+
+Maker note, `ImageProcessing`: 0x150a `[k2, k4, k6, s]`, 0x150c
+`[r0, r2, r4, b0, b2, b4]`. Reference radius: half the diagonal of the image size the same
+directory records.
+
+* `t = x_d s`, `x_s = t (1 + k2 t^2 + k4 t^4 + k6 t^6)`.
+* Red at the green **source** radius: `1 + r0 + r2 x^2 + r4 x^4`; blue likewise.
+
+### Fujifilm
+
+Raw directory tags 0xF00B, 0xF00F, 0xF010: rational tables of 9 or 11 radii. Reference radius:
+half the diagonal of the default crop, times 1.25 in crop modes 2 and 4.
+
+* Distortion `d` in percent by source radius: `x_d = x_s / (1 + d(x_s) / 100)`.
+* Aberration at the source radius: red `1 + cr(x_s)`, blue `1 + cb(x_s)`.
+* Vignetting: gain `100 / v(x_s)`, `v` the relative illumination in percent. The camera JPEGs
+  show exactly this gain.
+
+### Nikon Z
+
+`NikonNEFInfo` (tag 0xC7D5), signed rationals. Reference radius: half the diagonal of the
+default crop. The optical centre is shifted by entry 8, in pixels (the sensor stabiliser moves
+it).
+
+* Distortion (entry 5, `k1, k2, k3, q`):
+  `r_s = r_d (1 + k3 x^2 + k2 x^3 + k1 x^4) / (1 + q)`. Note the powers 2, 3, 4.
+* Aberration (entry 7, FlashRaw's own derivation), per channel `a, b, c, k0`:
+  `1 + k0 + b x^2 + a x^3 + c x` at the green source radius (`c` was zero in all samples).
+* Vignetting (entry 6, experimental): `1 + d x^2 + c x^4 + b x^6 + a x^8`; the camera JPEGs
+  apply 40 to 80 % of it.
+
+### Canon
+
+Newer CR3 files carry a record of type 14 in the timed metadata with curves and radius tables.
+One curve behaves like a falloff, but its radius unit and strength are not established, and no
+distortion model has been identified. The record is preserved and nothing is applied. No lens
+correction data has been identified in CR2 files.
+
+## Output area
+
+The correction can move content outside the frame or leave part of the frame without data.
+
+* `preserve` (default): the same size as without correction; pixels the sensor did not record
+  repeat the edge and are counted in `invalid_pixels`.
+* `auto`: the largest centred rectangle of the same shape that is fully recorded.
+* `expand`: a canvas holding the whole corrected field of view, black outside.
+
+Maker calibrations often imply a small zoom (the centre multiplier is not 1); FlashRaw applies
+the calibration as recorded and adds no zoom of its own.
+
+## Resampling and performance
+
+Source positions are computed on a grid every 16 pixels and interpolated (within a hundredth of
+a pixel of the model for real lenses), then sampled bilinearly, with Catmull-Rom (default) or
+with Lanczos-3. Where the mapping shrinks by more than a quarter, four positions are averaged.
+The correction runs on the CPU, in parallel; there is no GPU or hand-written SIMD kernel yet.
+
+It costs several times a plain develop. Measured on a Ryzen 7 9700X, `rgba8`, default options
+(distortion and aberration, bicubic):
+
+| file | threads | plain | corrected | peak memory, plain / corrected |
+|---|---|---|---|---|
+| 33 MP Sony ARW | 16 | 87 ms | 329 ms | 475 / 918 MB |
+| 33 MP Sony ARW | 1 | 0.50 s | 2.15 s | |
+| 47 MP Panasonic RW2 | 16 | 125 ms | 458 ms | 676 / 1311 MB |
+| 47 MP Panasonic RW2 | 1 | 0.70 s | 3.00 s | |
+
+The extra memory is the demosaiced camera image the geometry samples from.
+
+`FlashRaw::lens_sampling_grid` returns the same grid for use in a shader, and
+`flashraw::lens::correct_image` applies it to a linear image you developed yourself.
+
+## Limitations
+
+* The vignetting of DNG `GainMap` opcodes is part of `apply_opcodes`, not of the lens options:
+  a gain map can describe sensor shading or other things.
+* Not available with `Demosaic::HalfSize` for DNG pixel opcodes listed in list 3.
+* No perspective correction.

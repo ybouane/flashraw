@@ -46,7 +46,7 @@ an unsupported-camera issue), and denial of service by a legitimately huge file 
 * Parsing is bounds-checked safe Rust; `unsafe` is limited to a few documented places, each with a
   `SAFETY:` justification (see [docs/architecture.md](docs/architecture.md)).
 * Fuzz targets (`fuzz/`) cover the whole open and decode pipeline, the TIFF and BMFF parsers, the bit
-  pumps, Huffman, lossless JPEG, packed unpacking, deflate, DNG opcodes and ICC profiles. Every crash
+  pumps, Huffman, lossless JPEG, packed unpacking, deflate, DNG opcodes, lens correction and ICC profiles. Every crash
   input is kept in `fuzz/regressions/` and replayed. The fuzz targets and the malformed-file suite run
   locally before releases (`tools/ci/local.sh`); there is no continuous fuzzing service.
 * A malformed-file suite truncates and mutates real and synthetic files of every format and requires a

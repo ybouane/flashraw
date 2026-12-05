@@ -356,7 +356,9 @@ Hard rules first:
   balance: the hue/sat tables and tone curve have no GPU kernel. `Backend::Gpu` with a
   profile falls back to the CPU too, and GPU-resident outputs fail with `NotAvailable`.
 * Frames < 2 MP stay on the CPU (fixed overheads dominate).
-* Software adapters (llvmpipe, lavapipe, SwiftShader, WARP) are never auto-selected.
+* Software adapters (llvmpipe, lavapipe, SwiftShader, WARP) are never auto-selected. Forcing them
+  (`Backend::Gpu`, GPU-resident outputs) is much slower than the CPU: on Chromium's SwiftShader a 3 MP
+  AHD develop takes about 90 s and may lose the device (bilinear 0.7 s), so name a light demosaic there.
 * `Gpu*` (resident) outputs always use the GPU.
 * In the browser, synchronous `decode()` stays on the CPU; use `decode_gpu_async`.
 
@@ -556,7 +558,7 @@ Reading the numbers:
 
 * **Rendering scope:** the blend and reconstruct highlight modes, the PPG and RCD demosaics, the white
   balance modes, the chromatic aberration correction and DNG camera profiles run on the
-  CPU only. There is no lens correction.
+  CPU only. Lens correction (`DecodeOptions::lens_correction`) runs on the CPU only: such decodes use the CPU even with the GPU backend. `FlashRaw::lens_sampling_grid` returns the source positions for a shader of your own.
 * **Interop requires a shared device:** outputs live on the device of the context that
   produced them. Use `GpuContext::from_device` for zero-copy interop with your own
   device.

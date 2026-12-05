@@ -244,6 +244,19 @@ A `Frame` carries everything needed to interpret the pixels:
 `Rect` is a named tuple `(x, y, width, height)` with `right`, `bottom` and `slices`
 (`array[rect.slices]` is a view).
 
+### Lens correction
+
+```python
+with flashraw.open("photo.rw2") as raw:
+    print(raw.lens_corrections())                      # what the file offers; nothing decoded
+    frame = raw.decode("rgba8", lens_correction=True)  # everything the file supports
+    print(frame.lens_correction)                       # what was applied, and why not otherwise
+    frame = raw.decode("rgb16", lens_correction=flashraw.LensCorrection(vignetting=False, crop="auto"))
+```
+
+Off by default, RGB outputs only, calibration from the file itself (no lens database). The
+settings are those of [`LensCorrection`](design/lens-correction.md#output-area).
+
 ## NumPy, Pillow, OpenCV
 
 ```python

@@ -171,6 +171,23 @@ IEEE half-float bit patterns in `uint16_t`, C++ `frame::f16_bits()`), `frame_dat
 Sample data is row-major, `cpp` interleaved samples per pixel, no row padding, aligned for its
 element type.
 
+## Lens correction
+
+Set `flashraw_decode_options.lens_correction` to a combination of `FLASHRAW_LENS_DISTORTION`,
+`FLASHRAW_LENS_CHROMATIC_ABERRATION`, `FLASHRAW_LENS_VIGNETTING` and (for unconfirmed
+interpretations) `FLASHRAW_LENS_EXPERIMENTAL`; 0, the default, corrects nothing. `lens_crop`,
+`lens_resampling` and the three `lens_*_strength` fields choose how. RGB outputs only.
+`flashraw_file_lens_info()` says what a file offers and `flashraw_frame_lens_report()` what a
+decode applied. C++: `decode_options::lens_correction`, `file::lens_info()`,
+`frame::lens_report()`. How each maker is read: [lens correction](design/lens-correction.md).
+
+```c
+flashraw_decode_options o;
+flashraw_decode_options_init(&o);
+o.output = FLASHRAW_OUTPUT_RGBA8;
+o.lens_correction = FLASHRAW_LENS_DISTORTION | FLASHRAW_LENS_CHROMATIC_ABERRATION;
+```
+
 ## Errors
 
 Fallible functions return a `flashraw_status`: `FLASHRAW_OK` (0) or an error code. Codes 1-11

@@ -313,6 +313,7 @@ There is no default output: you say what you want.
 | Set black and white levels | — | ✅ | ✅ | ✅ |
 | Fix lateral chromatic aberration (estimated from the image) | — | — | ⚙️ | ⚙️ |
 | Demosaic: fill in the two missing colours of each pixel | — | — | ✅ | ✅ |
+| Lens correction from the camera's own calibration ([below](#lens-correction)) | — | — | ⚙️ | ⚙️ |
 | White balance | — | — | ✅ | ✅ |
 | Highlight handling ² | — | — | ✅ | ✅ |
 | Convert to standard colours (sRGB unless you pick another space) | — | — | ✅ | ✅ |
@@ -325,7 +326,7 @@ There is no default output: you say what you want.
 | Crop to the picture area | — | — | ✅ | ✅ |
 | Rotate upright | — | — | — | ✅ |
 
-¹ DNG opcode lists; `apply_opcodes: false` turns them off. Geometric opcodes are not applied.
+¹ DNG opcode lists; `apply_opcodes: false` turns them off. Geometric opcodes (warps) apply only with lens correction.
 ² Clipping each channel by default; see the table of settings.
 ³ Float outputs (`linear-rgb`, `linear-rgb-f16`) only.
 ⁴ Linear frames report what would happen here (`tone_hint`), so you can continue yourself.
@@ -337,6 +338,7 @@ There is no default output: you say what you want.
 |---|---|---|---|
 | `demosaic` | `auto` | AHD on Bayer sensors, edge-aware on X-Trans, bilinear otherwise | `bilinear` (fastest), `half-size`, `edge-aware`, `ahd`, `ppg`, `rcd` |
 | `white_balance` | `as-shot` | the camera's balance | `daylight`, `auto`, your own multipliers |
+| `lens_correction` | off | nothing is moved or brightened | distortion, chromatic aberration and vignetting, each with a strength; keep the size, crop or expand |
 | `highlights` | `auto` (today `clip`) | each channel is clipped at white | `neutral`, `blend`, `reconstruct` |
 | `color_space` | sRGB | | Display P3, Adobe RGB, ProPhoto, Rec. 2020, ICC profile |
 | `tone` | `standard` on finished photos | brightness offset and a gentle S-curve | `linear` (none) |
@@ -347,10 +349,41 @@ There is no default output: you say what you want.
 
 A setting that does not apply to the output you asked for (a tone curve on sensor data, say) is an
 error, not silently ignored. Some choices run on the CPU only: the `blend` and `reconstruct`
-highlight modes, the `daylight` and `auto` white balances, PPG and RCD, camera profiles and the
-chromatic aberration correction; the GPU backend decodes on the CPU for them. What the file
+highlight modes, the `daylight` and `auto` white balances, PPG and RCD, camera profiles, the
+chromatic aberration correction and lens correction; the GPU backend decodes on the CPU for them. What the file
 contains matters too: Foveon and monochrome files need no demosaic, and damaged files are decoded
 as far as possible with a warning ([below](#truncated-and-corrupt-sensor-data)).
+
+### Lens correction
+
+Many cameras record how their lens bends, fringes and darkens the picture, and apply it to their
+JPEGs. FlashRaw can apply the same calibration to a raw decode. It is off unless you ask, and it
+uses no lens database: only what is in the file.
+
+```rust
+let frame = raw.decode(DecodeOptions {
+    lens_correction: Some(flashraw::lens::LensCorrectionOptions::default()),
+    ..DecodeOptions::new(OutputFormat::Rgba8)
+})?;
+```
+
+CLI: `flashraw decode photo.rw2 out.jpg --output rgba8 --lens-correction`. Python:
+`raw.decode("rgba8", lens_correction=True)`. JavaScript: `raw.decode({ output: 'rgba8', lensCorrection: true })`.
+
+| Files | Distortion | Chromatic aberration | Vignetting |
+|---|---|---|---|
+| DNG with lens opcodes | ✅ | ✅ | ✅ |
+| Sony ARW | ✅ | ✅ | 🧪 |
+| Panasonic RW2, Leica RWL | ✅ | ✅ | — |
+| Olympus / OM System ORF | ✅ | ✅ | — |
+| Fujifilm RAF | ✅ | ✅ | ✅ |
+| Nikon Z NEF | ✅ | ✅ | 🧪 |
+| Canon and other formats | — | — | — |
+
+✅ checked against sample files · 🧪 experimental, applied only with `allow_experimental` ·
+— not available. "Checked" covers the bodies sampled, not every camera of a maker; a file with
+a layout FlashRaw does not know is left alone and says so. How each was checked, the formulas
+and the limits: [lens correction](docs/design/lens-correction.md).
 
 ## 🚀 Quick start
 
@@ -625,7 +658,7 @@ FlashRaw follows semver. The public API is everything documented at the crate ro
 ## 📖 Documentation
 
 [Architecture](docs/architecture.md) · [Formats](docs/formats.md) ·
-[Building and features](docs/building.md) · [Colour management](docs/color-management.md) ·
+[Building and features](docs/building.md) · [Colour management](docs/color-management.md) · [Lens correction](docs/design/lens-correction.md) ·
 [Benchmarks](docs/benchmarks.md) · [GPU](docs/gpu.md) · [WASM](docs/wasm.md) ·
 [C and C++ API](docs/c-api.md) · [LibRaw-compatible API](docs/libraw-compat.md) ·
 [Python](docs/python.md) · [Packages](docs/packages.md) · [Releasing](docs/releasing.md) ·

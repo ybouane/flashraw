@@ -27,6 +27,24 @@
 
 Also:
 
+- **Lens correction from the calibration cameras embed** (`DecodeOptions::lens_correction`,
+  `flashraw::lens`; CLI `--lens-correction`, Python `lens_correction=`, JavaScript `lensCorrection`, C
+  `lens_correction`): geometric distortion, lateral chromatic aberration and vignetting, with a strength
+  each, three output areas (keep the size, crop to the recorded image, expand) and bilinear, bicubic or
+  Lanczos-3 resampling. Off by default; existing decodes do not change. No lens database is used.
+  - DNG: `WarpRectilinear`, `WarpFisheye`, `WarpRectilinear2` and `FixVignetteRadial`, with the
+    specification's rule for optional fallbacks.
+  - Sony ARW, Panasonic RW2 and Leica RWL, Olympus / OM System ORF, Fujifilm RAF and Nikon Z NEF from the
+    makers' own records. Sony and Nikon vignetting are experimental (`allow_experimental`). Canon's record
+    is preserved and not interpreted.
+  - `FlashRaw::lens_corrections()` says what a file offers, `RawFrame::lens_correction` what was applied;
+    `lens_sampling_grid()` and `lens::correct_image()` serve pipelines of your own.
+  - Checked against the cameras' JPEGs and Adobe's DNG conversions; see
+    [lens correction](docs/design/lens-correction.md) for the formulas, the coverage and the limits.
+  - CPU only for now (`Backend::Auto` and the GPU backend decode on the CPU for it).
+- **Fix: DNG bad-pixel opcodes in list 3 with a non-clip highlight mode** had the highlight handling run
+  twice, the first time on camera values.
+
 - **Fix: highlight modes with the AHD, edge-aware, PPG and RCD demosaics** judged saturation on the
   white-balanced values, so `neutral`, `blend` and `reconstruct` faded bright colours that were nowhere near
   clipping (on a test frame with no sample above 52 % of white, a fifth of the pixels changed, by up to 30 %
@@ -56,7 +74,10 @@ Also:
   metadata now carry the map's shape and placement and the points of `ProfileToneCurve`, and
   `raw.gainTableMap()` / `raw.gain_table_map()` return its gains
   ([#7](https://github.com/ybouane/flashraw/issues/7)).
-- **Rust API changes** besides those above: `DecodeOptions` has a new field, `apply_gain_table_map`;
+- **Rust API changes** besides those above: `DecodeOptions` has new fields, `lens_correction` and
+  `apply_gain_table_map`; `RawFrame` has `lens_correction` and `RawMetadata` `lens_calibration`;
+  `dng_opcodes::Opcode::WarpFisheye` now holds its coefficients and there is a new variant,
+  `WarpRectilinear2`; `flashraw_decode_options` (C) grew by the `lens_*` fields;
   `flashraw_gpu::GpuGainMap` has a new field, `to_prophoto`, and `DevelopSpec` one, `neutral_highlights`;
   `RawFrame` has `tone_hint`; `Highlights` and `Tone` have an `Auto` variant. The C decode options grew at
   the end (older callers keep working, but see the defaults above).
