@@ -13,7 +13,7 @@ describe('worker pool (worker_threads)', () => {
     const pool = createWorkerPool({ size: 3 });
     try {
       assert.equal(pool.size, 3);
-      const jobs = [...fixtures, ...fixtures].map((f) => pool.decode(f));
+      const jobs = [...fixtures, ...fixtures].map((f) => pool.decode(f, { output: 'raw-u16' }));
       const frames = await Promise.all(jobs);
       assert.equal(pool.load.length, 3, 'lazily spawned up to size');
       frames.forEach((fr, i) => {
@@ -56,9 +56,9 @@ describe('worker pool (worker_threads)', () => {
       const raw = await pool.open(fixture('bmpcc-tiles.dng'));
       assert.equal(raw.metadata.camera.canonicalMake, 'Blackmagic');
       assert.equal(raw.tiles.length, 2);
-      const [a, b] = await Promise.all([raw.decodeTile(0), raw.decodeTile(1)]);
+      const [a, b] = await Promise.all([raw.decodeTile(0, { output: 'raw-u16' }), raw.decodeTile(1, { output: 'raw-u16' })]);
       assert.equal(a.width + b.width, raw.frameInfo.width);
-      const reg = await raw.decodeRegion({ x: 10, y: 10, width: 32, height: 16 });
+      const reg = await raw.decodeRegion({ x: 10, y: 10, width: 32, height: 16 }, { output: 'raw-u16' });
       assert.equal(reg.data.length, 32 * 16);
       assert.equal(await raw.preview(), null);
       assert.equal(await raw.exifBytes(), null);
@@ -68,7 +68,7 @@ describe('worker pool (worker_threads)', () => {
       assert.ok(exif instanceof Uint8Array && exif.length > 8);
       await mlv.close();
       await raw.close();
-      await assert.rejects(raw.decode(), { kind: 'Closed' });
+      await assert.rejects(raw.decode({ output: 'raw-u16' }), { kind: 'Closed' });
     } finally {
       pool.terminate();
     }
@@ -77,18 +77,18 @@ describe('worker pool (worker_threads)', () => {
   test('errors cross the worker boundary as structured errors', async () => {
     const pool = createWorkerPool({ size: 1, init: { simd: false } });
     try {
-      const e = await pool.decode(new Uint8Array(1000)).catch((x) => x);
+      const e = await pool.decode(new Uint8Array(1000), { output: 'raw-u16' }).catch((x) => x);
       assert.ok(e instanceof FlashRawError);
       assert.equal(e.kind, 'UnsupportedFormat');
       const caps = await pool.getCapabilities();
       assert.equal(caps.wasm.variant, 'fallback', 'init options reach the worker');
-      await assert.rejects(pool.decode(fixture('canon-5d3-mlv.dng'), { backend: 'gpu', fallback: 'error' }), {
+      await assert.rejects(pool.decode(fixture('canon-5d3-mlv.dng'), { output: 'raw-u16', backend: 'gpu', fallback: 'error' }), {
         kind: 'GpuUnavailable',
       });
     } finally {
       pool.terminate();
     }
-    await assert.rejects(pool.decode(fixture('canon-5d3-mlv.dng')), { kind: 'Closed' });
+    await assert.rejects(pool.decode(fixture('canon-5d3-mlv.dng'), { output: 'raw-u16' }), { kind: 'Closed' });
   });
 
   test('cancellation: queued requests are dropped, running decodes stop and keep their worker', async () => {
@@ -99,14 +99,14 @@ describe('worker pool (worker_threads)', () => {
       // Already aborted: rejected without touching a worker.
       const pre = new AbortController();
       pre.abort();
-      await assert.rejects(pool.decode(file, { signal: pre.signal }), { name: 'AbortError' });
+      await assert.rejects(pool.decode(file, { output: 'raw-u16', signal: pre.signal }), { name: 'AbortError' });
       assert.equal(pool.load.length, 0);
-      await assert.rejects(pool.decode(file, { signal: 'nope' }), { kind: 'InvalidArgument' });
+      await assert.rejects(pool.decode(file, { output: 'raw-u16', signal: 'nope' }), { kind: 'InvalidArgument' });
 
       // Queued behind another request: dropped; the running one is unaffected.
-      const a = pool.decode(file);
+      const a = pool.decode(file, { output: 'raw-u16' });
       const c = new AbortController();
-      const b = pool.decode(file, { signal: c.signal });
+      const b = pool.decode(file, { output: 'raw-u16', signal: c.signal });
       assert.deepEqual([pool.load, pool.queued], [[1], 1]);
       c.abort(new Error('not needed'));
       await assert.rejects(b, { message: 'not needed' });
@@ -117,12 +117,12 @@ describe('worker pool (worker_threads)', () => {
       const raw = await pool.open(file);
       const running = new AbortController();
       const p = raw.decode({ output: 'rgba8', signal: running.signal });
-      const queued = raw.decode();
+      const queued = raw.decode({ output: 'raw-u16' });
       running.abort();
       await assert.rejects(p, { name: 'AbortError' });
       assert.equal(fnv1a64U16((await queued).data), ref);
       assert.equal(raw.closed, false);
-      assert.equal(fnv1a64U16((await raw.decode()).data), ref);
+      assert.equal(fnv1a64U16((await raw.decode({ output: 'raw-u16' })).data), ref);
       await raw.close();
 
       // Running something that cannot poll the flag: its worker is terminated at once, its
@@ -131,16 +131,16 @@ describe('worker pool (worker_threads)', () => {
       const t0 = performance.now();
       const other = new AbortController();
       const m = raw2.exifBytes({ signal: other.signal });
-      const queued2 = raw2.decode(); // waits on the same worker: its handle dies with it
+      const queued2 = raw2.decode({ output: 'raw-u16' }); // waits on the same worker: its handle dies with it
       other.abort();
       await assert.rejects(m, { name: 'AbortError' });
       await assert.rejects(queued2, { kind: 'Closed' });
       assert.ok(performance.now() - t0 < 1000);
       assert.equal(raw2.closed, true);
-      await assert.rejects(raw2.decode(), { kind: 'Closed' });
-      assert.equal(fnv1a64U16((await pool.decode(file)).data), ref, 'a fresh worker took over');
+      await assert.rejects(raw2.decode({ output: 'raw-u16' }), { kind: 'Closed' });
+      assert.equal(fnv1a64U16((await pool.decode(file, { output: 'raw-u16' })).data), ref, 'a fresh worker took over');
       // Timeouts are signals too.
-      const late = await pool.decode(file, { signal: AbortSignal.timeout(60_000) });
+      const late = await pool.decode(file, { output: 'raw-u16', signal: AbortSignal.timeout(60_000) });
       assert.equal(fnv1a64U16(late.data), ref);
     } finally {
       pool.terminate();
@@ -181,10 +181,10 @@ describe('worker pool (worker_threads)', () => {
       await assert.rejects(p, { name: 'AbortError' });
       // The replacement worker numbers its handles from 1 again.
       const b = await pool.open(fixture('bmpcc-tiles.dng'));
-      await assert.rejects(a.decode(), { kind: 'Closed' });
+      await assert.rejects(a.decode({ output: 'raw-u16' }), { kind: 'Closed' });
       await a.close();
       assert.equal(b.metadata.camera.canonicalMake, 'Blackmagic');
-      assert.equal((await b.decode()).width, b.frameInfo.width);
+      assert.equal((await b.decode({ output: 'raw-u16' })).width, b.frameInfo.width);
     } finally {
       pool.terminate();
     }

@@ -24,9 +24,11 @@ fn linear(raw: &FlashRaw<'_>, luma: f32, chroma: f32) -> (usize, usize, Vec<f32>
         .decode(DecodeOptions {
             output: OutputFormat::LinearRgbF32,
             backend: Backend::Cpu,
+            // The measurements below are of the noise reduction, on a plain demosaic.
+            demosaic: flashraw::Demosaic::Bilinear,
             luma_noise_reduction: luma,
             chroma_noise_reduction: chroma,
-            ..Default::default()
+            ..DecodeOptions::new(OutputFormat::LinearRgbF32)
         })
         .unwrap();
     (f.width() as usize, f.height() as usize, f.as_f32().unwrap().to_vec())
@@ -114,19 +116,19 @@ fn the_edge_stays_sharp() {
 }
 
 #[test]
-fn zero_changes_nothing_and_raw_outputs_ignore_it() {
+fn zero_changes_nothing_and_raw_outputs_refuse_it() {
     let file = dng(200, 160, 2, &BAYER, 8.0);
     let raw = FlashRaw::open(file.as_slice()).unwrap();
     for output in [OutputFormat::Rgba8, OutputFormat::Rgb16, OutputFormat::RawU16] {
-        let o = DecodeOptions { output, ..Default::default() };
+        let o = DecodeOptions { output, ..DecodeOptions::new(output) };
         let plain = raw.decode(o.clone()).unwrap();
         let zero =
             raw.decode(DecodeOptions { luma_noise_reduction: 0.0, chroma_noise_reduction: 0.0, ..o.clone() }).unwrap();
         assert_eq!(plain.as_u8().or(None), zero.as_u8().or(None), "{output:?}");
         assert_eq!(plain.as_u16().or(None), zero.as_u16().or(None), "{output:?}");
         if output == OutputFormat::RawU16 {
-            let nr = raw.decode(DecodeOptions { luma_noise_reduction: 1.0, chroma_noise_reduction: 1.0, ..o }).unwrap();
-            assert_eq!(plain.as_u16(), nr.as_u16());
+            let e = raw.decode(DecodeOptions { luma_noise_reduction: 1.0, ..o }).unwrap_err();
+            assert_eq!(e.kind(), "InvalidArgument", "{e}");
         }
     }
 }
@@ -140,7 +142,7 @@ fn strengths_are_clamped_and_nan_is_rejected() {
             output: OutputFormat::Rgb16,
             luma_noise_reduction: l,
             chroma_noise_reduction: c,
-            ..Default::default()
+            ..DecodeOptions::new(OutputFormat::Rgb16)
         })
     };
     assert_eq!(rgb(5.0, 7.0).unwrap().as_u16(), rgb(1.0, 1.0).unwrap().as_u16());

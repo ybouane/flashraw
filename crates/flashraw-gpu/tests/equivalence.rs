@@ -286,6 +286,7 @@ fn gpu_develop_matches_cpu() {
                 let dev = process::develop(&img, &info, origin, &params, false).unwrap();
                 let spec = |output| DevelopSpec {
                     crop,
+                    neutral_highlights: false,
                     half_size: half,
                     wb: params.wb,
                     cam_to_rgb: params.cam_to_rgb,
@@ -345,6 +346,7 @@ fn gpu_develop_from_packed_and_f32() {
         };
         let spec = DevelopSpec {
             crop,
+            neutral_highlights: false,
             half_size: false,
             wb: params.wb,
             cam_to_rgb: params.cam_to_rgb,
@@ -375,6 +377,7 @@ fn gpu_develop_from_packed_and_f32() {
     let PixelData::F32(data) = &img.data else { panic!() };
     let spec = DevelopSpec {
         crop: Rect::full(64, 48),
+        neutral_highlights: false,
         half_size: false,
         wb: params.wb,
         cam_to_rgb: params.cam_to_rgb,
@@ -402,6 +405,7 @@ fn gpu_image_to_texture() {
     let img = synthetic_u16(40, 30, 1, 1);
     let spec = DevelopSpec {
         crop: Rect::full(40, 30),
+        neutral_highlights: false,
         half_size: false,
         wb: [1.0; 4],
         cam_to_rgb: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
@@ -518,6 +522,7 @@ fn gpu_tiled_develop_matches_untiled_and_cpu() {
                 for output in outputs {
                     let op = GpuOp::Develop(DevelopSpec {
                         crop,
+                        neutral_highlights: false,
                         half_size: half,
                         wb: params.wb,
                         cam_to_rgb: params.cam_to_rgb,
@@ -634,6 +639,7 @@ fn gpu_tiled_packed_develop_and_texture() {
         for orientation in [Orientation::Normal, Orientation::Rotate90] {
             let op = GpuOp::Develop(DevelopSpec {
                 crop: Rect::new(1, 1, w - 6, h - 9),
+                neutral_highlights: false,
                 half_size: false,
                 wb: [2.0, 1.0, 1.5, 1.0],
                 cam_to_rgb: [[1.6, -0.4, -0.2], [-0.2, 1.4, -0.2], [0.0, -0.5, 1.5]],
@@ -763,6 +769,7 @@ fn gpu_develop_16bit_outputs_match_cpu() {
                             process::develop_encoded(&img, &info, origin, &params, enc, false).unwrap();
                         let spec = DevelopSpec {
                             crop,
+                            neutral_highlights: false,
                             half_size: half,
                             wb: params.wb,
                             cam_to_rgb: params.cam_to_rgb,
@@ -824,6 +831,7 @@ fn gpu_color_spaces_match_cpu() {
         };
         let spec = |output| DevelopSpec {
             crop,
+            neutral_highlights: false,
             half_size: false,
             wb: params.wb,
             cam_to_rgb: params.cam_to_rgb,
@@ -934,6 +942,7 @@ fn noisy_develop(
     let frame = GpuFrame::from_u16(img.u16(), w, h, 1);
     let spec = DevelopSpec {
         crop: Rect::full(w, h),
+        neutral_highlights: false,
         half_size: false,
         wb: params.wb,
         cam_to_rgb: params.cam_to_rgb,

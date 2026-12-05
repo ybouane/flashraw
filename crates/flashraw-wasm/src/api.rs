@@ -14,11 +14,6 @@ use serde_json::Value;
 #[cfg(test)]
 use serde_json::json;
 
-/// Default limits on wasm32: the address space is 4 GiB, so the native 1.2 G-sample default
-/// would only turn a hostile header into an abort. 400 M samples covers 150 MP sensors (and
-/// 100 MP three-channel linear DNGs) while keeping a u16 buffer under 800 MB.
-pub const DEFAULT_MAX_SAMPLES: u64 = 400_000_000;
-
 /// Whether the page asked to stop the running decode (WebAssembly only; native builds never poll).
 fn host_poll() -> bool {
     #[cfg(target_arch = "wasm32")]
@@ -130,7 +125,7 @@ pub struct Decoded {
 }
 
 fn limits_from(v: Option<&Value>) -> ApiResult<Limits> {
-    let mut l = Limits::default().with_max_samples(DEFAULT_MAX_SAMPLES);
+    let mut l = Limits::default();
     if let Some(v) = v.filter(|v| !v.is_null()) {
         let o = v.as_object().ok_or_else(|| ApiError::invalid("`limits` must be an object"))?;
         if let Some(x) = o.get("maxSamples").filter(|x| !x.is_null()) {
@@ -260,7 +255,12 @@ pub fn parse_decode_request(s: &str) -> ApiResult<(DecodeOptions, String, ApiExt
     // Single-threaded builds decode on the calling thread; the threaded build (feature `threads`)
     // uses rayon's global pool, which the JS layer starts in workers (`threads: None`).
     let threads = if cfg!(feature = "threads") { None } else { Some(1) };
-    let mut o = DecodeOptions { threads, limits: limits_from(v.get("limits"))?, ..Default::default() };
+    const OUTPUTS: &str = "raw-u16, raw-f32, normalized, linear-rgb, linear-rgb16, linear-rgb-f16, rgba8 or rgb16";
+    let out =
+        str_opt(&v, "output")?.ok_or_else(|| ApiError::invalid(format!("option `output` is required: {OUTPUTS}")))?;
+    let output = OutputFormat::parse(out)
+        .ok_or_else(|| ApiError::invalid(format!("unknown output {out:?} (expected {OUTPUTS})")))?;
+    let mut o = DecodeOptions { threads, limits: limits_from(v.get("limits"))?, ..DecodeOptions::new(output) };
     // `cancel: true` lets the page stop this decode: the JS layer sets a flag in shared memory
     // (`__flashrawCancelFlag`) that the decoders ask for through `host_poll`.
     if v.get("cancel").and_then(Value::as_bool) == Some(true) {
@@ -270,14 +270,6 @@ pub fn parse_decode_request(s: &str) -> ApiResult<(DecodeOptions, String, ApiExt
     o.backend = Backend::parse(backend).ok_or_else(|| {
         ApiError::invalid(format!("unknown backend {backend:?} (expected auto, cpu, cpu-simd, scalar or gpu)"))
     })?;
-    if let Some(out) = str_opt(&v, "output")? {
-        o.output = OutputFormat::parse(out).ok_or_else(|| {
-            ApiError::invalid(format!(
-                "unknown output {out:?} (expected raw-u16, raw-f32, normalized, linear-rgb, linear-rgb16, \
-                 linear-rgb-f16, rgba8 or rgb16)"
-            ))
-        })?;
-    }
     if let Some(d) = str_opt(&v, "demosaic")? {
         o.demosaic = match d.to_ascii_lowercase().as_str() {
             "bilinear" => Demosaic::Bilinear,
@@ -326,12 +318,14 @@ pub fn parse_decode_request(s: &str) -> ApiResult<(DecodeOptions, String, ApiExt
     }
     if let Some(h) = str_opt(&v, "highlights")? {
         o.highlights = flashraw::Highlights::parse(h).ok_or_else(|| {
-            ApiError::invalid(format!("unknown `highlights` {h:?} (expected clip, neutral, blend or reconstruct)"))
+            ApiError::invalid(format!(
+                "unknown `highlights` {h:?} (expected auto, clip, neutral, blend or reconstruct)"
+            ))
         })?;
     }
     if let Some(t) = str_opt(&v, "tone")? {
         o.tone = flashraw::Tone::parse(t)
-            .ok_or_else(|| ApiError::invalid(format!("unknown `tone` {t:?} (expected linear or standard)")))?;
+            .ok_or_else(|| ApiError::invalid(format!("unknown `tone` {t:?} (expected auto, linear or standard)")))?;
     }
     if let Some(Value::Bool(b)) = v.get("chromaticAberration") {
         o.chromatic_aberration = *b;
@@ -709,15 +703,15 @@ mod tests {
         assert_eq!(o.demosaic, Demosaic::HalfSize);
         assert!(!o.crop);
         assert_eq!(o.region, Some(Rect::new(2, 4, 8, 6)));
-        assert_eq!(o.limits.max_samples, DEFAULT_MAX_SAMPLES);
-        assert_eq!(parse_decode_options("").unwrap().0.output, OutputFormat::RawU16);
+        assert_eq!(o.limits.max_samples, Limits::default().max_samples);
+        assert_eq!(parse_decode_options(r#"{"output":"raw-u16"}"#).unwrap().0.output, OutputFormat::RawU16);
         for bad in [
             r#"{"output":"png"}"#,
-            r#"{"backend":"tpu"}"#,
-            r#"{"crop":1}"#,
-            r#"{"region":{"x":-1,"y":0,"width":1,"height":1}}"#,
-            r#"{"region":{"x":0,"y":0,"width":0,"height":1}}"#,
-            r#"{"limits":{"maxSamples":0}}"#,
+            r#"{"output":"raw-u16","backend":"tpu"}"#,
+            r#"{"output":"raw-u16","crop":1}"#,
+            r#"{"output":"raw-u16","region":{"x":-1,"y":0,"width":1,"height":1}}"#,
+            r#"{"output":"raw-u16","region":{"x":0,"y":0,"width":0,"height":1}}"#,
+            r#"{"output":"raw-u16","limits":{"maxSamples":0}}"#,
             "[1]",
             "{",
         ] {
@@ -761,13 +755,19 @@ mod tests {
 
     #[test]
     fn corruption_policy() {
-        assert_eq!(parse_decode_options("{}").unwrap().0.corruption_policy, CorruptionPolicy::Recover);
-        let strict = parse_decode_options(r#"{"corruptionPolicy":"strict"}"#).unwrap().0;
+        assert_eq!(
+            parse_decode_options(r#"{"output":"raw-u16"}"#).unwrap().0.corruption_policy,
+            CorruptionPolicy::Recover
+        );
+        let strict = parse_decode_options(r#"{"output":"raw-u16","corruptionPolicy":"strict"}"#).unwrap().0;
         assert_eq!(strict.corruption_policy, CorruptionPolicy::Strict);
-        assert_eq!(parse_decode_options(r#"{"corruptionPolicy":"lax"}"#).unwrap_err().kind, "InvalidArgument");
+        assert_eq!(
+            parse_decode_options(r#"{"output":"raw-u16","corruptionPolicy":"lax"}"#).unwrap_err().kind,
+            "InvalidArgument"
+        );
 
         let raw = open(truncated_dng(6), "").unwrap();
-        let d = decode(&raw, "{}").unwrap();
+        let d = decode(&raw, r#"{"output":"raw-u16"}"#).unwrap();
         let info: Value = serde_json::from_str(&d.info).unwrap();
         assert_eq!(info["incomplete"], true);
         let w = &info["warnings"][0];
@@ -780,7 +780,7 @@ mod tests {
             (Some(256), Some(250), Some(3))
         );
 
-        let e = decode(&raw, r#"{"corruptionPolicy":"strict"}"#).unwrap_err();
+        let e = decode(&raw, r#"{"output":"raw-u16","corruptionPolicy":"strict"}"#).unwrap_err();
         assert_eq!(e.kind, "CorruptFile");
         let c = e.corrupt.unwrap();
         assert_eq!(
@@ -789,7 +789,9 @@ mod tests {
         );
 
         let ok = open(truncated_dng(0), "").unwrap();
-        let info: Value = serde_json::from_str(&decode(&ok, r#"{"corruptionPolicy":"strict"}"#).unwrap().info).unwrap();
+        let info: Value =
+            serde_json::from_str(&decode(&ok, r#"{"output":"raw-u16","corruptionPolicy":"strict"}"#).unwrap().info)
+                .unwrap();
         assert_eq!(
             (info["incomplete"].as_bool(), info["warnings"].as_array().map(|a| a.len())),
             (Some(false), Some(0))
@@ -798,15 +800,19 @@ mod tests {
 
     #[test]
     fn camera_profile_option() {
-        assert!(parse_decode_request("{}").unwrap().0.camera_profile.is_none());
-        let (_, _, x) = parse_decode_request(r#"{"cameraProfile":"embedded"}"#).unwrap();
+        assert!(parse_decode_request(r#"{"output":"raw-u16"}"#).unwrap().0.camera_profile.is_none());
+        let (_, _, x) = parse_decode_request(r#"{"output":"raw-u16","cameraProfile":"embedded"}"#).unwrap();
         assert!(x.embedded_profile);
-        for bad in [r#"{"cameraProfile":"other"}"#, r#"{"cameraProfile":3}"#, r#"{"cameraProfile":{"dcp":"!!"}}"#] {
+        for bad in [
+            r#"{"output":"raw-u16","cameraProfile":"other"}"#,
+            r#"{"output":"raw-u16","cameraProfile":3}"#,
+            r#"{"output":"raw-u16","cameraProfile":{"dcp":"!!"}}"#,
+        ] {
             assert_eq!(parse_decode_request(bad).unwrap_err().kind, "InvalidArgument", "{bad}");
         }
         // Valid base64 that is not a DCP is refused as not being one.
         assert_eq!(
-            parse_decode_request(r#"{"cameraProfile":{"dcp":"AAECAwQF"}}"#).unwrap_err().kind,
+            parse_decode_request(r#"{"output":"raw-u16","cameraProfile":{"dcp":"AAECAwQF"}}"#).unwrap_err().kind,
             "UnsupportedFormat"
         );
         // A real profile, base64-encoded by hand from `to_dcp`.
@@ -821,7 +827,7 @@ mod tests {
                 b64.push(T[(n >> (18 - 6 * k) & 63) as usize] as char);
             }
         }
-        let o = parse_decode_options(&format!(r#"{{"cameraProfile":{{"dcp":"{b64}"}}}}"#)).unwrap().0;
+        let o = parse_decode_options(&format!(r#"{{"output":"rgba8","cameraProfile":{{"dcp":"{b64}"}}}}"#)).unwrap().0;
         assert!(o.camera_profile.is_some_and(|p| p.tone_curve.is_some()));
         // `embedded` on a file without a profile fails at decode time.
         let raw = open(include_bytes!("../../../npm/tests/fixtures/canon-5d3-mlv.dng").to_vec(), "").unwrap();
@@ -835,9 +841,12 @@ mod tests {
 
     #[test]
     fn preview_fallback_option() {
-        assert!(!parse_decode_options("{}").unwrap().0.preview_fallback);
-        assert!(parse_decode_options(r#"{"previewFallback":true}"#).unwrap().0.preview_fallback);
-        assert_eq!(parse_decode_options(r#"{"previewFallback":"yes"}"#).unwrap_err().kind, "InvalidArgument");
+        assert!(!parse_decode_options(r#"{"output":"raw-u16"}"#).unwrap().0.preview_fallback);
+        assert!(parse_decode_options(r#"{"output":"raw-u16","previewFallback":true}"#).unwrap().0.preview_fallback);
+        assert_eq!(
+            parse_decode_options(r#"{"output":"raw-u16","previewFallback":"yes"}"#).unwrap_err().kind,
+            "InvalidArgument"
+        );
         let nef = include_bytes!("../../../npm/tests/fixtures/nikon-he-synthetic.nef").to_vec();
         let raw = open(nef, "").unwrap();
         assert_eq!(decode(&raw, r#"{"output":"rgba8"}"#).unwrap_err().kind, "UnsupportedCompression");
@@ -849,21 +858,29 @@ mod tests {
 
     #[test]
     fn color_space_option_and_tagged_frame() {
-        assert_eq!(parse_decode_options("{}").unwrap().0.color_space, flashraw::ColorSpace::Srgb);
-        let o = parse_decode_options(r#"{"colorSpace":"display-p3"}"#).unwrap().0;
+        assert_eq!(parse_decode_options(r#"{"output":"raw-u16"}"#).unwrap().0.color_space, flashraw::ColorSpace::Srgb);
+        let o = parse_decode_options(r#"{"output":"raw-u16","colorSpace":"display-p3"}"#).unwrap().0;
         assert_eq!(o.color_space, flashraw::ColorSpace::DisplayP3);
-        assert_eq!(parse_decode_options(r#"{"colorSpace":"lab"}"#).unwrap_err().kind, "InvalidArgument");
-        assert_eq!(parse_decode_options(r#"{"colorSpace":3}"#).unwrap_err().kind, "InvalidArgument");
-        assert_eq!(parse_decode_options(r#"{"outputProfile":"!!"}"#).unwrap_err().kind, "InvalidArgument");
         assert_eq!(
-            parse_decode_options(r#"{"outputProfile":"AAAA","intent":"x"}"#).unwrap_err().kind,
+            parse_decode_options(r#"{"output":"raw-u16","colorSpace":"lab"}"#).unwrap_err().kind,
             "InvalidArgument"
         );
-        let p = parse_decode_options(r#"{"outputProfile":"AAEC","intent":"relative","blackPointCompensation":true}"#)
-            .unwrap()
-            .0
-            .output_profile
-            .unwrap();
+        assert_eq!(parse_decode_options(r#"{"output":"raw-u16","colorSpace":3}"#).unwrap_err().kind, "InvalidArgument");
+        assert_eq!(
+            parse_decode_options(r#"{"output":"raw-u16","outputProfile":"!!"}"#).unwrap_err().kind,
+            "InvalidArgument"
+        );
+        assert_eq!(
+            parse_decode_options(r#"{"output":"raw-u16","outputProfile":"AAAA","intent":"x"}"#).unwrap_err().kind,
+            "InvalidArgument"
+        );
+        let p = parse_decode_options(
+            r#"{"output":"raw-u16","outputProfile":"AAEC","intent":"relative","blackPointCompensation":true}"#,
+        )
+        .unwrap()
+        .0
+        .output_profile
+        .unwrap();
         assert_eq!(p.bytes(), &[0, 1, 2]);
         assert_eq!(base64_decode("AAECAw==").unwrap(), [0, 1, 2, 3]);
         assert_eq!(json::base64(&[0, 1, 2, 3]), "AAECAw==");
@@ -909,10 +926,10 @@ mod tests {
         assert_eq!(p.pixels.len() as u64, pi["width"].as_u64().unwrap() * pi["height"].as_u64().unwrap() * 4);
         // Without an adapter (or the `gpu` feature) a GPU request fails cleanly.
         if !flashraw::gpu_available() {
-            assert_eq!(decode(&raw, r#"{"backend":"gpu"}"#).unwrap_err().kind, "GpuUnavailable");
+            assert_eq!(decode(&raw, r#"{"output":"raw-u16","backend":"gpu"}"#).unwrap_err().kind, "GpuUnavailable");
         }
         assert_eq!(select_preview(&raw, "9").unwrap_err().kind, "NotAvailable");
-        let r = decode(&raw, r#"{"region":{"x":16,"y":8,"width":64,"height":32}}"#).unwrap();
+        let r = decode(&raw, r#"{"output":"raw-u16","region":{"x":16,"y":8,"width":64,"height":32}}"#).unwrap();
         assert_eq!(r.pixels.len(), 64 * 32);
     }
 

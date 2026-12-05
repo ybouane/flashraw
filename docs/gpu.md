@@ -77,7 +77,7 @@ no adapter exists.
 | develop → sRGB RGBA8 with all 8 EXIF orientations | `process::develop_rgba8` | ±1 on < 0.1 % of samples (synthetic: 0; real files ≤ 0.0002 %) |
 | develop → 16-bit sRGB (`Rgb16`, oriented), linear 16-bit, linear half floats, with and without exposure/black/white points | `process::develop_encoded` | one code / one half-float ULP on < 1 % of samples (Metal: ≤ 0.21 % synthetic, ≤ 0.07 % on real files; software Vulkan: 0) |
 | half-size 2x2 superpixel | `process::develop` (HalfSize) | same as above |
-| neutral and blend highlight modes (`Highlights::Neutral`, `Highlights::Blend`) | not implemented on the GPU | same: CPU fallback, `NotAvailable` for GPU-resident outputs |
+| blend and reconstruct highlight modes (`Highlights::Blend`, `Highlights::Reconstruct`) | not implemented on the GPU (`neutral` is) | same: CPU fallback, `NotAvailable` for GPU-resident outputs |
 | edge-aware demosaic, Bayer and X-Trans ([edge-aware-demosaic](design/edge-aware-demosaic.md), [section below](#edge-aware-demosaic)) | `process::develop` with `Demosaic::EdgeAware` | max 1.3e-6, mean 5e-8 (linear f32, synthetic, bound 5e-4 / 1e-6); real files: 1 code of 65535 on < 0.1 % of the samples |
 | DNG camera profiles (`camera_profile`: forward matrices, hue/sat map, look table, tone curve) | not implemented on the GPU (CPU only, see [colour management](color-management.md)) | same: CPU fallback, `NotAvailable` for GPU-resident outputs |
 | standard tone (`tone: Tone::Standard`, the default; [design note](design/tone.md)) | `process::ToneMap` (the same table and arithmetic in the develop kernel) | RGBA8 within 3 codes, more than 1 on at most 0.1 % of samples; 16-bit within 64 codes (the curve is steep in the shadows) |
@@ -149,7 +149,7 @@ strengths on a 24 MP frame, against 0.35 s for the CPU path on the same machine)
 `Demosaic::EdgeAware` (Bayer and X-Trans; other patterns, several components per pixel and four-colour
 sensors develop bilinearly, as on the CPU) runs on the GPU for every RGB output, including the `Gpu*` resident
 ones. Method: [edge-aware-demosaic](design/edge-aware-demosaic.md); CPU reference:
-`crates/flashraw/src/edgeaware/mod.rs`. `Demosaic::Ahd`, `Demosaic::Ppg`, `Demosaic::Rcd`, `Highlights::Neutral`/`Blend` and `WhiteBalanceMode::Auto` still run on the
+`crates/flashraw/src/edgeaware/mod.rs`. `Demosaic::Ahd`, `Demosaic::Ppg`, `Demosaic::Rcd`, `Highlights::Blend`/`Reconstruct` and `WhiteBalanceMode::Auto` still run on the
 CPU.
 
 It is several dispatches per band instead of one fused kernel, because every stage needs the stage before it in a
@@ -350,10 +350,9 @@ limits.
 Hard rules first:
 
 * `RawU16`/`RawF32` outputs never touch the GPU. They are transfer-bound: the GPU loses
-  even for packed payloads (table below). This also means the default `decode()` never
-  initialises a GPU.
+  even for packed payloads (table below). Sensor-data decodes never initialise a GPU.
 * RGB outputs with a DNG camera profile (`DecodeOptions::camera_profile`) decode on the CPU,
-  like the edge-aware demosaic, the neutral and blend highlight modes and the automatic white
+  like the edge-aware demosaic, the blend highlight mode and the automatic white
   balance: the hue/sat tables and tone curve have no GPU kernel. `Backend::Gpu` with a
   profile falls back to the CPU too, and GPU-resident outputs fail with `NotAvailable`.
 * Frames < 2 MP stay on the CPU (fixed overheads dominate).
@@ -555,7 +554,7 @@ Reading the numbers:
 
 ## Limitations
 
-* **Rendering scope:** the highlight modes, the PPG and RCD demosaics, the white
+* **Rendering scope:** the blend and reconstruct highlight modes, the PPG and RCD demosaics, the white
   balance modes, the chromatic aberration correction and DNG camera profiles run on the
   CPU only. There is no lens correction.
 * **Interop requires a shared device:** outputs live on the device of the context that

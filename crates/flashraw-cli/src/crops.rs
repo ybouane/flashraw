@@ -13,10 +13,11 @@ use std::path::Path;
 
 /// Measure one file; errors are reported in the returned object.
 pub fn measure(path: &Path, register: bool, rgba: bool) -> Value {
-    let raw = match FlashRaw::open_path(path) {
-        Ok(r) => r,
-        Err(e) => return json!({"file": path, "error": e.to_string()}),
-    };
+    let raw =
+        match FlashRaw::open_path_with_options(path, flashraw::OpenOptions::default().with_limits(crate::limits())) {
+            Ok(r) => r,
+            Err(e) => return json!({"file": path, "error": e.to_string()}),
+        };
     let m = raw.metadata();
     let info = raw.frame_info();
     let rect = |r: Rect| json!([r.x, r.y, r.width, r.height]);
@@ -50,7 +51,11 @@ pub fn measure(path: &Path, register: bool, rgba: bool) -> Value {
         }
     }
     if rgba {
-        let opts = DecodeOptions { output: OutputFormat::Rgba8, demosaic: Demosaic::HalfSize, ..Default::default() };
+        let opts = DecodeOptions {
+            demosaic: Demosaic::HalfSize,
+            limits: crate::limits(),
+            ..DecodeOptions::new(OutputFormat::Rgba8)
+        };
         // Half-size output: report the full-size equivalent of the oriented crop.
         out["rgba"] = match raw.decode(opts) {
             Ok(f) => {
@@ -129,7 +134,8 @@ fn register_preview(raw: &FlashRaw, p: &PreviewInfo) -> Result<Value, String> {
         output: OutputFormat::LinearRgbF32,
         demosaic: Demosaic::HalfSize,
         crop: false,
-        ..Default::default()
+        limits: crate::limits(),
+        ..DecodeOptions::new(OutputFormat::LinearRgbF32)
     };
     let f = raw.decode(opts).map_err(|e| e.to_string())?;
     let rgb = f.as_f32().ok_or("no f32 output")?;

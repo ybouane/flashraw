@@ -46,7 +46,11 @@ fn medium_format_file_matrices() {
         let cm = &raw.frame_info().color_matrices;
         assert_eq!(cm.source, ColorSource::File, "{rel}");
         assert_eq!(cm.color.len(), 1, "{rel}");
-        let opts = DecodeOptions { output: OutputFormat::Rgba8, demosaic: Demosaic::HalfSize, ..Default::default() };
+        let opts = DecodeOptions {
+            output: OutputFormat::Rgba8,
+            demosaic: Demosaic::HalfSize,
+            ..DecodeOptions::new(OutputFormat::Rgba8)
+        };
         let frame = raw.decode(opts).unwrap();
         let (rg, bg) = ratios(frame.as_u8().unwrap(), 4);
         let p = raw.decode_preview_rgb(raw.preview().unwrap()).unwrap();

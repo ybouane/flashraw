@@ -39,7 +39,8 @@ pub(crate) fn preview_frame(raw: &FlashRaw<'_>, opts: &DecodeOptions, cause: Err
     let info = raw.frame_info();
     let crop = if info.crop.is_empty() { Rect::full(info.width, info.height) } else { info.crop };
     let Some(p) = full_size_preview(raw.previews(), crop) else { return Err(cause) };
-    if opts.limits.check_dims(p.width, p.height, 4).is_err() {
+    // Counted in pixels, as the sensor data of such a file would be.
+    if opts.limits.check_dims(p.width, p.height, 1).is_err() {
         return Err(cause);
     }
     let Ok(img) = raw.decode_preview_rgb(p) else { return Err(cause) };
@@ -99,6 +100,7 @@ pub(crate) fn preview_frame(raw: &FlashRaw<'_>, opts: &DecodeOptions, cause: Err
         source: FrameSource::Preview,
         color_space: crate::ColorSpace::Srgb,
         icc: None,
+        tone_hint: None,
     })
 }
 
@@ -158,7 +160,7 @@ mod tests {
     #[test]
     fn fallback_needs_opt_in_rgb_output_and_unsupported_data() {
         let unsupported = Error::unsupported_compression("NEF", "test");
-        let mut o = DecodeOptions { output: OutputFormat::Rgba8, ..Default::default() };
+        let mut o = DecodeOptions { output: OutputFormat::Rgba8, ..DecodeOptions::new(OutputFormat::Rgba8) };
         assert!(!applies(&unsupported, &o), "off by default");
         o.preview_fallback = true;
         assert!(applies(&unsupported, &o));

@@ -50,7 +50,7 @@ with flashraw.open("photo.NEF") as raw:
     m = raw.metadata
     print(m.camera.name, m.exposure.iso, m.exposure.exposure_time, m.lens.model)
 
-    frame = raw.decode()               # sensor samples as stored
+    frame = raw.decode("raw-u16")      # sensor samples as stored (the output is required)
     frame.array                        # numpy.ndarray, uint16, shape (height, width)
     frame.cfa.pattern                  # "RGGB"
     frame.black_level.mean, frame.white_level
@@ -76,8 +76,8 @@ Mutable buffers are copied because decoding runs without the GIL: another Python
 otherwise change the bytes under the decoder. `RawFile.source` reports what happened
 (`"mapped"`, `"borrowed"` or `"copied"`). Pass a path for the cheapest access to large files.
 
-`max_samples` / `max_dimension` tighten the safety limits for untrusted input (defaults: 1.2 G
-samples, 65,535 pixels per side). The input is released by `close()` (or at the end of a `with`
+`max_samples` / `max_dimension` set the safety limits (defaults: 320 million samples, a 200 MP
+sensor, and 65,535 pixels per side): lower them for untrusted input, raise them for larger files. The input is released by `close()` (or at the end of a `with`
 block); frames, previews and metadata already returned stay valid.
 
 A `RawFile` may be shared between threads; concurrent decodes of the same file run in parallel,
@@ -170,10 +170,10 @@ frame = raw.decode(
     noise_reduction="auto",      # edge-aware smoothing: "off", "low", "medium", "high" (not auto: CPU only)
     luma_noise_reduction=0.0,    # RGB outputs: brightness noise reduction, 0 (none) to 1; 0.5 moderate
     chroma_noise_reduction=0.0,  # RGB outputs: colour noise reduction, 0 (none) to 1; 0.5 = raw developers' default
-    tone="standard",             # rgba8/rgb16: camera brightness offset and an S-curve, a natural photographic look; "linear" = no curve
+    tone="auto",                 # rgba8/rgb16: "standard" (camera brightness offset and an S-curve), their default, or "linear" (no curve)
     chromatic_aberration=False,  # True: correct the lateral chromatic aberration of Bayer frames (RGB outputs, CPU only)
     white_balance="as-shot",     # or "daylight" (D65 from the colour matrix), or "auto": refine the camera's balance over the near-neutral areas (RGB outputs, CPU only)
-    highlights="clip",           # or "neutral" (fade clipped pixels to white) "blend" (also keep the colour of pixels above white) or "reconstruct" (rebuild clipped channels from the frame's unclipped blocks); RGB outputs, CPU only
+    highlights="auto",           # RGB outputs: "clip" (what auto does today), "neutral" (fade clipped pixels to white), "blend" (CPU) or "reconstruct" (CPU)
     apply_opcodes=True,          # DNG opcode lists (bad pixels, gain maps, ...)
     apply_gain_table_map=False,  # linear float outputs: the DNG gain table map (docs/design/tone.md)
     corruption_policy="recover", # or "strict"
@@ -191,6 +191,10 @@ frame = raw.decode(
 raw.decode_region((0, 0, 512, 512))    # same as region=...
 raw.decode_tile(3)                      # one tile/strip of raw.tiles
 ```
+
+`output` is required: it says what the decode is for, and with it which settings apply; a setting
+that does not (`exposure` on `raw-u16`, say) raises `InvalidArgumentError`. Linear outputs set
+`frame.tone_hint` (the brightness offset and tone curve a finished photo would use).
 
 | `output` | `array.dtype` | `array.shape` | Content |
 |---|---|---|---|
@@ -245,7 +249,7 @@ A `Frame` carries everything needed to interpret the pixels:
 ```python
 import numpy as np
 
-frame = raw.decode()                          # uint16 CFA data
+frame = raw.decode("raw-u16")                 # uint16 CFA data
 active = frame.active_view()                  # view, no copy
 black = np.float32(frame.black_level.mean)
 white = np.float32(max(frame.white_level))
@@ -355,7 +359,7 @@ Truncated or corrupt sensor data is recovered by default: every complete sample 
 rest zero-filled, and each repair reported:
 
 ```python
-frame = raw.decode()
+frame = raw.decode("raw-u16")
 if frame.incomplete:
     for w in frame.warnings:          # DecodeWarning
         print(w.kind, w.unit, w.index, w.missing, w.samples_filled, w.message)

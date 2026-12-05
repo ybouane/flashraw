@@ -34,8 +34,9 @@ describe('preview fallback', () => {
   test('raw outputs and regions never fall back', async () => {
     const raw = await FlashRaw.open(nef);
     try {
-      const e = await raw.decode({ output: 'raw-u16', previewFallback: true }).catch((x) => x);
-      assert.ok(e instanceof UnsupportedCompressionError);
+      // Sensor outputs have nothing to fall back to: asking is an error.
+      await assert.rejects(raw.decode({ output: 'raw-u16', previewFallback: true }), { kind: 'InvalidArgument' });
+      await assert.rejects(raw.decode({ output: 'raw-u16' }), UnsupportedCompressionError);
       const r = await raw
         .decode({ output: 'rgba8', previewFallback: true, region: { x: 0, y: 0, width: 8, height: 8 } })
         .catch((x) => x);

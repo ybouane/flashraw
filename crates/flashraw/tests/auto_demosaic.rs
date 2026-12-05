@@ -60,7 +60,7 @@ fn auto_decodes_like_ahd_on_bayer_and_edge_aware_on_x_trans() {
                     output: OutputFormat::Rgba8,
                     demosaic,
                     region: Some(region),
-                    ..Default::default()
+                    ..DecodeOptions::new(OutputFormat::Rgba8)
                 })
                 .unwrap();
             f.as_u8().unwrap().to_vec()

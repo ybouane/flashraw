@@ -28,11 +28,7 @@
 //! }
 //!
 //! // Develop to 8-bit sRGB RGBA (orientation applied):
-//! let frame = raw.decode(DecodeOptions {
-//!     backend: Backend::Auto,
-//!     output: OutputFormat::Rgba8,
-//!     ..Default::default()
-//! })?;
+//! let frame = raw.decode(DecodeOptions { backend: Backend::Auto, ..DecodeOptions::new(OutputFormat::Rgba8) })?;
 //! let rgba: &[u8] = frame.as_u8().expect("Rgba8 output is u8");
 //! assert_eq!(rgba.len(), frame.width() as usize * frame.height() as usize * 4);
 //! for w in frame.warnings() {
@@ -53,8 +49,8 @@
 //! ## Untrusted files
 //!
 //! Open files from users with explicit [`Limits`] (`FlashRaw::open_with`, and
-//! [`DecodeOptions::limits`]): the defaults allow 1.2 G samples and 65,535 pixels per side, which
-//! suits 400 MP medium format but permits several GB of allocation. Truncated or corrupt sensor
+//! [`DecodeOptions::limits`]): the defaults allow 320 M samples (a 200 MP sensor) and 65,535
+//! pixels per side, which still permits several GB of allocation. Truncated or corrupt sensor
 //! data is zero-filled and reported in [`RawFrame::warnings`] unless
 //! [`CorruptionPolicy::Strict`] is set. Limit `threads` in services. Memory-mapped input
 //! (`FlashRaw::open_path`) can raise `SIGBUS` if another process truncates the file while it is
@@ -138,7 +134,7 @@ pub use flashraw_core::{
     RandomAccess, RawFormat, RawMetadata, Rect, Result, SampleFormat, SensorLayout, Stage, TableEncoding, Truncation,
     WhiteBalance, WhiteLevel,
 };
-pub use frame::{BackendReport, DecodeStatistics, FrameSource, RawFrame, RawPixelData};
+pub use frame::{BackendReport, DecodeStatistics, FrameSource, RawFrame, RawPixelData, ToneHint};
 pub use icc::{OutputProfile, RenderingIntent, icc_supported};
 pub use options::{
     Backend, CorruptionPolicy, DecodeOptions, Demosaic, Highlights, NoiseReduction, OutputFormat, ParseOptionError,
@@ -405,6 +401,17 @@ impl<'a> FlashRaw<'a> {
         Some(self.file_tone(opts))
     }
 
+    /// [`RawFrame::tone_hint`] of a decode with `opts`.
+    pub(crate) fn tone_hint(&self, opts: &DecodeOptions) -> Option<ToneHint> {
+        if !opts.output.is_linear_rgb()
+            || opts.camera_profile.as_ref().is_some_and(|p| p.tone_curve.as_ref().is_some_and(|c| c.len() >= 2))
+        {
+            return None;
+        }
+        let tone = self.file_tone(opts);
+        Some(ToneHint { exposure: tone.exposure, curve: tone::curve_points(tone.curve) })
+    }
+
     /// The tone a display output of this file gets (see [`FlashRaw::standard_tone`]).
     fn file_tone<'s>(&'s self, opts: &'s DecodeOptions) -> StandardTone<'s> {
         let dng = self.metadata().dng.as_ref();
@@ -478,7 +485,8 @@ impl<'a> FlashRaw<'a> {
     /// Sensor data this build cannot decode fails with [`Error::UnsupportedCompression`];
     /// with [`DecodeOptions::preview_fallback`], RGB outputs then return the embedded
     /// full-size preview instead (see [`FrameSource::Preview`]).
-    pub fn decode(&self, mut opts: DecodeOptions) -> Result<RawFrame> {
+    pub fn decode(&self, opts: DecodeOptions) -> Result<RawFrame> {
+        let mut opts = opts.resolved()?;
         opts.demosaic = opts.demosaic.resolve_for(self.decoder.frame_info().cfa.as_ref(), opts.noise_reduction);
         if opts.luma_noise_reduction.is_nan() || opts.chroma_noise_reduction.is_nan() {
             return Err(Error::InvalidArgument("noise reduction strengths must be numbers from 0 to 1".into()));
@@ -910,6 +918,7 @@ impl<'a> FlashRaw<'a> {
             source: FrameSource::Sensor,
             color_space: output.as_ref().map_or(ColorSpace::Srgb, |o| o.color_space),
             icc: output.as_ref().and_then(|o| o.profile_for(opts.output)),
+            tone_hint: self.tone_hint(opts),
         })
     }
 
@@ -942,6 +951,11 @@ pub(crate) fn decode_context<'p>(
 impl FlashRaw<'static> {
     /// Open a file from disk (memory-mapped when the `mmap` feature is enabled).
     pub fn open_path(path: impl AsRef<std::path::Path>) -> Result<Self> {
+        Self::open_path_with_options(path, OpenOptions::default())
+    }
+
+    /// [`FlashRaw::open_path`] with [`OpenOptions`] (limits, X3F calibration reading).
+    pub fn open_path_with_options(path: impl AsRef<std::path::Path>, options: OpenOptions) -> Result<Self> {
         #[cfg(feature = "mmap")]
         {
             let f = std::fs::File::open(path.as_ref())?;
@@ -950,11 +964,11 @@ impl FlashRaw<'static> {
             // writes through the mapping and all parsing is bounds-checked against the
             // length captured at map time.
             let m = unsafe { memmap2::Mmap::map(&f)? };
-            Self::open(m)
+            Self::open_with_options(m, options)
         }
         #[cfg(not(feature = "mmap"))]
         {
-            Self::open(std::fs::read(path.as_ref())?)
+            Self::open_with_options(std::fs::read(path.as_ref())?, options)
         }
     }
 

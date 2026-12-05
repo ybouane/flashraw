@@ -23,7 +23,7 @@ use flashraw::{DecodeOptions, FlashRaw, OutputFormat};
 fn main() -> flashraw::Result<()> {
     let raw = FlashRaw::open_path("photo.CR3")?;                 // headers only, memory-mapped
     println!("{} {}x{}", raw.metadata().camera(), raw.metadata().width, raw.metadata().height);
-    let frame = raw.decode(DecodeOptions { output: OutputFormat::Rgba8, ..Default::default() })?;
+    let frame = raw.decode(DecodeOptions::new(OutputFormat::Rgba8))?; // a finished photo
     println!("{} bytes of RGBA8", frame.as_u8().map_or(0, |d| d.len()));
     Ok(())
 }

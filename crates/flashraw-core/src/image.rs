@@ -2,7 +2,10 @@
 
 use crate::{Error, Rect, Result};
 
-/// Safety limits applied while decoding untrusted input.
+/// Safety limits applied while decoding untrusted input. The defaults allow 320 million samples
+/// (a 200 MP mosaic, or about 100 MP stored with three colours per pixel) and 65,535 pixels per
+/// side. Raise them for larger files (400 MP multi-shot, large linear DNGs) from sources you
+/// trust; a decode that exceeds them fails with [`Error::LimitExceeded`].
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
 pub struct Limits {
@@ -14,8 +17,7 @@ pub struct Limits {
 
 impl Default for Limits {
     fn default() -> Self {
-        // 1.2 G samples comfortably covers 400 MP multi-shot medium format (x3 linear).
-        Limits { max_samples: 1_200_000_000, max_dimension: 65_535 }
+        Limits { max_samples: 320_000_000, max_dimension: 65_535 }
     }
 }
 

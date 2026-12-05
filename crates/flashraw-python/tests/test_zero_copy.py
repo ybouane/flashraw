@@ -36,7 +36,7 @@ def test_array_wraps_the_decoder_buffer(mlv_path: pathlib.Path, output: str) -> 
 
 def test_array_outlives_frame_and_file(mlv_path: pathlib.Path) -> None:
     raw = flashraw.open(mlv_path)
-    f = raw.decode()
+    f = raw.decode("raw-u16")
     a = f.array
     checksum = int(a.sum(dtype=np.uint64))
     address = a.ctypes.data
@@ -49,7 +49,7 @@ def test_array_outlives_frame_and_file(mlv_path: pathlib.Path) -> None:
 
 
 def test_base_keeps_buffer_alive(mlv_path: pathlib.Path) -> None:
-    a = flashraw.open(mlv_path).decode().array
+    a = flashraw.open(mlv_path).decode("raw-u16").array
     view = a[100:200, 100:200]
     expected = view.copy()
     del a
@@ -76,10 +76,10 @@ def test_mutable_input_is_copied(mlv_path: pathlib.Path) -> None:
     with flashraw.open(data) as raw:
         assert raw.source == "copied"
         assert raw._native.source_address != address
-        ref = raw.decode().array
+        ref = raw.decode("raw-u16").array
         # Changing the caller's buffer does not affect the opened file.
         data[:] = bytes(len(data))
-        np.testing.assert_array_equal(raw.decode().array, ref)
+        np.testing.assert_array_equal(raw.decode("raw-u16").array, ref)
 
 
 def test_frame_memory_is_released(mlv_path: pathlib.Path) -> None:

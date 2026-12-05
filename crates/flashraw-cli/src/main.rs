@@ -7,8 +7,8 @@ mod probe;
 
 use clap::{Args, Parser, Subcommand};
 use flashraw::{
-    Backend, CameraProfile, ColorSpace, CorruptionPolicy, DecodeOptions, Demosaic, FlashRaw, Highlights,
-    NoiseReduction, OutputFormat, OutputProfile, Rect, RenderingIntent, Tone, WhiteBalanceMode,
+    Backend, CameraProfile, ColorSpace, CorruptionPolicy, DecodeOptions, Demosaic, FlashRaw, Highlights, Limits,
+    NoiseReduction, OpenOptions, OutputFormat, OutputProfile, Rect, RenderingIntent, Tone, WhiteBalanceMode,
 };
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -16,6 +16,10 @@ use std::process::ExitCode;
 #[derive(Parser)]
 #[command(name = "flashraw", version, about = "Fast RAW image decoder", propagate_version = true)]
 struct Cli {
+    /// Largest decoded image allowed, in samples (width x height x components). Default:
+    /// 320 million; raise it for 400 MP multi-shot files and large linear DNGs.
+    #[arg(long, global = true, value_name = "N")]
+    max_samples: Option<u64>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -25,10 +29,12 @@ struct DecodeArgs {
     /// Backend: auto, cpu, simd, gpu.
     #[arg(long, default_value = "auto")]
     backend: String,
-    /// Output: raw-u16, raw-f32, normalized, linear-rgb, linear-rgb16, linear-rgb-f16, rgba8,
-    /// rgb16.
-    #[arg(long, default_value = "raw-u16")]
-    output: String,
+    /// What to produce: rgba8 or rgb16 (a finished photo); linear-rgb, linear-rgb16 or
+    /// linear-rgb-f16 (linear light); raw-u16, raw-f32 or normalized (sensor data). Required
+    /// by `decode`; `benchmark` uses raw-u16 when absent. Settings that do not apply to the
+    /// output are an error.
+    #[arg(long)]
+    output: Option<String>,
     /// Decode only a region: x,y,width,height (sensor coordinates).
     #[arg(long, value_parser = parse_rect)]
     region: Option<Rect>,
@@ -41,13 +47,14 @@ struct DecodeArgs {
     /// Demosaic for RGB outputs: bilinear, half, edge-aware, ahd, ppg, rcd, auto (the default: AHD on Bayer, edge-aware on X-Trans, else bilinear).
     #[arg(long, default_value = "auto")]
     demosaic: String,
-    /// Clipped highlights of RGB outputs: clip, neutral, blend, reconstruct.
-    #[arg(long, default_value = "clip")]
+    /// Clipped highlights of RGB outputs: auto (the default, today clip), clip, neutral, blend,
+    /// reconstruct.
+    #[arg(long, default_value = "auto")]
     highlights: String,
-    /// Tone of the display outputs (rgba8, rgb16): standard (the default: the camera's brightness
-    /// offset, from the DNG baseline exposure or the camera database, and an S-curve for a natural
-    /// photographic look), linear (no tone curve).
-    #[arg(long, default_value = "standard")]
+    /// Tone of the display outputs (rgba8, rgb16): standard (their default: the camera's
+    /// brightness offset, from the DNG baseline exposure or the camera database, and an S-curve
+    /// for a natural photographic look), linear (no tone curve).
+    #[arg(long, default_value = "auto")]
     tone: String,
     /// White balance of RGB outputs: as-shot, daylight (D65 from the colour matrix), auto (refine the
     /// camera's over near-neutral areas).
@@ -275,7 +282,11 @@ fn decode_options(a: &DecodeArgs, raw: Option<&FlashRaw<'_>>) -> Result<DecodeOp
             .ok_or_else(|| format!("unknown color space {:?}", a.color_space))?,
         output_profile,
         backend: Backend::parse(&a.backend).ok_or_else(|| format!("unknown backend {:?}", a.backend))?,
-        output: OutputFormat::parse(&a.output).ok_or_else(|| format!("unknown output {:?}", a.output))?,
+        output: match &a.output {
+            Some(o) => OutputFormat::parse(o).ok_or_else(|| format!("unknown output {o:?}"))?,
+            None => OutputFormat::RawU16,
+        },
+        limits: limits(),
         threads: a.threads,
         region: a.region,
         demosaic: Demosaic::parse(&a.demosaic).ok_or_else(|| format!("unknown demosaic {:?}", a.demosaic))?,
@@ -297,7 +308,7 @@ fn decode_options(a: &DecodeArgs, raw: Option<&FlashRaw<'_>>) -> Result<DecodeOp
         white_point: a.white_point,
         preview_fallback: a.preview_fallback,
         camera_profile,
-        ..Default::default()
+        ..DecodeOptions::new(OutputFormat::RawU16)
     })
 }
 
@@ -328,11 +339,22 @@ fn main() -> ExitCode {
     }
 }
 
+/// The limits of `--max-samples`, set once at start.
+static LIMITS: std::sync::OnceLock<Limits> = std::sync::OnceLock::new();
+
+fn limits() -> Limits {
+    LIMITS.get().copied().unwrap_or_default()
+}
+
 fn open(path: &PathBuf) -> Result<FlashRaw<'static>, String> {
-    FlashRaw::open_path(path).map_err(|e| format!("{}: {e}", path.display()))
+    FlashRaw::open_path_with_options(path, OpenOptions::default().with_limits(limits()))
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn run(cli: Cli) -> Result<ExitCode, String> {
+    if let Some(n) = cli.max_samples {
+        let _ = LIMITS.set(Limits::default().with_max_samples(n));
+    }
     match cli.cmd {
         Cmd::Info { files, json } => {
             let mut failed = false;
@@ -369,6 +391,11 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Decode { file, out, format, args } => {
+            if args.output.is_none() {
+                return Err("--output is required: rgba8 or rgb16 for a finished photo, linear-rgb[-f16] for linear \
+                            light, raw-u16 for the sensor data"
+                    .into());
+            }
             let raw = open(&file)?;
             let opts = decode_options(&args, Some(&raw))?;
             let frame = match args.tile {

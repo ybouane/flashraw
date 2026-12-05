@@ -24,7 +24,7 @@ const work = join(pkgDir, '.build/bundlers');
 const expected = JSON.parse(readFileSync(join(pkgDir, 'tests/fixtures/expected.json'), 'utf8'))['canon-5d3-mlv.dng'];
 // A JPEG XL DNG (optional) and its hash from the Node build.
 const jxlSample = realworldFile('pixls/54754/my_jxl_test.dng') ?? corpusFile('samsung/SM-S901E/20250305_173647.dng');
-const jxlHash = jxlSample ? fnv1a64U16((await (await import('../../dist/node.js')).decodeRaw(jxlSample)).data) : null;
+const jxlHash = jxlSample ? fnv1a64U16((await (await import('../../dist/node.js')).decodeRaw(jxlSample, { output: 'raw-u16' })).data) : null;
 if (!jxlSample) console.log('# no JPEG XL sample: the on-demand JPEG XL decode is not exercised');
 
 rmSync(work, { recursive: true, force: true });
@@ -101,9 +101,9 @@ const builds = {};
     join(dir, 'node-main.js'),
     `import { readMetadata, decodeRaw } from 'flashraw';
      const m = await readMetadata(process.argv[2]);
-     const f = await decodeRaw(process.argv[2]);
+     const f = await decodeRaw(process.argv[2], { output: 'raw-u16' });
      const out = { format: m.format, width: f.width, height: f.height };
-     if (process.argv[3]) out.jxl = (await decodeRaw(process.argv[3])).backend.binary;
+     if (process.argv[3]) out.jxl = (await decodeRaw(process.argv[3], { output: 'raw-u16' })).backend.binary;
      console.log(JSON.stringify(out));`,
   );
   await esbuild.build({

@@ -3,7 +3,7 @@
 //! `<repo>/corpus`); skipped without one.
 
 use flashraw::x3f::{CamfMode, CamfValue, FoveonCoding, FoveonSamples};
-use flashraw::{DecodeOptions, FlashRaw, OpenOptions, RawFormat};
+use flashraw::{DecodeOptions, FlashRaw, OpenOptions, OutputFormat, RawFormat};
 use std::path::PathBuf;
 
 fn x3f_files() -> Vec<PathBuf> {
@@ -38,7 +38,7 @@ fn native_planes_are_what_the_frame_is_made_of() {
         let raw = FlashRaw::open_path(&path).unwrap();
         assert_eq!(raw.format(), RawFormat::X3f);
         let sensor = raw.foveon_sensor().unwrap();
-        let frame = raw.decode(DecodeOptions::default()).unwrap();
+        let frame = raw.decode(DecodeOptions::new(OutputFormat::RawU16)).unwrap();
         let (w, h) = (sensor.frame_width as usize, sensor.frame_height as usize);
         assert_eq!((frame.width() as usize, frame.height() as usize), (w, h), "{name}");
         let data = frame.as_u16().unwrap();

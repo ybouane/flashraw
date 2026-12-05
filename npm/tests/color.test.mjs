@@ -17,7 +17,7 @@ describe('colour spaces', () => {
     assert.deepEqual(a.data, b.data);
     assert.ok(a.iccProfile instanceof Uint8Array);
     assert.equal(new TextDecoder().decode(a.iccProfile.subarray(36, 40)), 'acsp');
-    assert.equal((await decodeRaw(dng)).iccProfile, null);
+    assert.equal((await decodeRaw(dng, { output: 'raw-u16' })).iccProfile, null);
   });
 
   for (const space of ['display-p3', 'adobe-rgb', 'prophoto', 'rec2020']) {

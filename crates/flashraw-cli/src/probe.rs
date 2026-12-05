@@ -29,10 +29,11 @@ fn channel(cfa: Option<&CfaPattern>, cpp: usize, x: usize, y: usize, comp: usize
 /// Probe one file; errors are reported in the returned object.
 pub fn probe(path: &Path) -> Value {
     let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-    let raw = match FlashRaw::open_path(path) {
-        Ok(r) => r,
-        Err(e) => return json!({"file": path, "size": size, "error": e.to_string()}),
-    };
+    let raw =
+        match FlashRaw::open_path_with_options(path, flashraw::OpenOptions::default().with_limits(crate::limits())) {
+            Ok(r) => r,
+            Err(e) => return json!({"file": path, "size": size, "error": e.to_string()}),
+        };
     let m = raw.metadata();
     let info = raw.frame_info();
     let mode = m.extra("mode").unwrap_or("");
@@ -76,7 +77,7 @@ pub fn probe(path: &Path) -> Value {
         "image_size": m.image_size().map(|(w, h)| json!([w, h])),
         "color": {"source": format!("{:?}", colour.source), "matrices": matrices},
     });
-    match raw.decode(DecodeOptions::default()) {
+    match raw.decode(DecodeOptions { limits: crate::limits(), ..DecodeOptions::new(flashraw::OutputFormat::RawU16) }) {
         Ok(frame) => {
             if let Some(d) = frame.as_u16() {
                 out["stats"] = stats(d, frame.width as usize, frame.height as usize, frame.cpp as usize, info);

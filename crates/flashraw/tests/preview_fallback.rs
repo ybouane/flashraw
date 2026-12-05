@@ -119,7 +119,7 @@ fn bindings_fixture_is_current() {
 }
 
 fn fallback(output: OutputFormat) -> DecodeOptions {
-    DecodeOptions { output, preview_fallback: true, ..Default::default() }
+    DecodeOptions { output, preview_fallback: true, ..DecodeOptions::new(output) }
 }
 
 #[test]
@@ -127,7 +127,7 @@ fn unsupported_sensor_data_errors_by_default() {
     let data = high_efficiency_nef(W, H, 1);
     let raw = FlashRaw::open(&data[..]).unwrap();
     for output in [OutputFormat::RawU16, OutputFormat::Rgba8, OutputFormat::LinearRgbF32] {
-        let e = raw.decode(DecodeOptions { output, ..Default::default() }).unwrap_err();
+        let e = raw.decode(DecodeOptions { output, ..DecodeOptions::new(output) }).unwrap_err();
         assert!(matches!(e, Error::UnsupportedCompression { .. }), "{output}: {e}");
     }
 }
@@ -192,8 +192,11 @@ fn linear_rgb_returns_linearised_preview() {
 fn no_fallback_for_raw_outputs_regions_or_small_previews() {
     let data = high_efficiency_nef(W, H, 1);
     let raw = FlashRaw::open(&data[..]).unwrap();
+    // Sensor outputs have nothing to fall back to: asking is an error.
     for output in [OutputFormat::RawU16, OutputFormat::RawF32, OutputFormat::NormalizedF32] {
-        assert!(matches!(raw.decode(fallback(output)), Err(Error::UnsupportedCompression { .. })));
+        assert!(matches!(raw.decode(fallback(output)), Err(Error::InvalidArgument(_))));
+        let plain = DecodeOptions::new(output);
+        assert!(matches!(raw.decode(plain), Err(Error::UnsupportedCompression { .. })));
     }
     let region = DecodeOptions { region: Some(flashraw::Rect::new(0, 0, 8, 8)), ..fallback(OutputFormat::Rgba8) };
     assert!(matches!(raw.decode(region), Err(Error::UnsupportedCompression { .. })));
@@ -208,7 +211,7 @@ fn decodable_files_never_report_the_preview_source() {
     // A complete decode is unaffected by the option.
     let data = high_efficiency_nef(W, H, 1);
     let raw = FlashRaw::open(&data[..]).unwrap();
-    let e = raw.decode(DecodeOptions { output: OutputFormat::Rgba8, ..Default::default() });
+    let e = raw.decode(DecodeOptions { output: OutputFormat::Rgba8, ..DecodeOptions::new(OutputFormat::Rgba8) });
     assert!(e.is_err());
     let Some(corpus) = corpus() else { return };
     let nef = corpus.join("Nikon/D3/JD1_8207.NEF");
@@ -259,7 +262,8 @@ fn corpus_high_efficiency_nefs_decode_with_and_without_the_fallback() {
         let info = raw.frame_info().clone();
         for output in [OutputFormat::RawU16, OutputFormat::Rgba8] {
             let half = flashraw::Demosaic::HalfSize;
-            let plain = raw.decode(DecodeOptions { output, threads: Some(2), demosaic: half, ..Default::default() });
+            let plain =
+                raw.decode(DecodeOptions { output, threads: Some(2), demosaic: half, ..DecodeOptions::new(output) });
             let plain = plain.unwrap_or_else(|e| panic!("{f}: {output}: {e}"));
             assert_eq!(plain.source, FrameSource::Sensor, "{f}");
             assert!(plain.warnings.is_empty() && !plain.is_incomplete(), "{f}");

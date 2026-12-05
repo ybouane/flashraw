@@ -97,7 +97,7 @@ fn rgb(raw: &FlashRaw<'_>, demosaic: Demosaic, threads: Option<usize>) -> flashr
         demosaic,
         threads,
         backend: Backend::Auto,
-        ..Default::default()
+        ..DecodeOptions::new(OutputFormat::Rgba8)
     })?;
     Ok(f.as_u8().unwrap().to_vec())
 }
@@ -116,15 +116,16 @@ fn bayer_demosaics_are_deterministic_and_differ_from_bilinear() {
 }
 
 #[test]
-fn bayer_only_demosaics_reject_other_sensors_but_not_raw_outputs() {
+fn bayer_only_demosaics_reject_other_sensors() {
     let raw = FlashRaw::open(xtrans()).unwrap();
     for d in [Demosaic::Ppg, Demosaic::Rcd] {
         match rgb(&raw, d, Some(1)) {
             Err(Error::InvalidArgument(m)) => assert!(m.contains("Bayer"), "{m}"),
             r => panic!("{d:?}: {:?}", r.map(|v| v.len())),
         }
-        // The demosaic is irrelevant to raw outputs.
-        raw.decode(DecodeOptions { demosaic: d, ..Default::default() }).unwrap();
+        // And a demosaic means nothing for sensor data.
+        let e = raw.decode(DecodeOptions { demosaic: d, ..DecodeOptions::new(OutputFormat::RawU16) }).unwrap_err();
+        assert!(e.to_string().contains("demosaic"), "{e}");
     }
 }
 

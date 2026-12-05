@@ -29,6 +29,7 @@ __all__ = [
     "Opcode",
     "Metadata",
     "FrameInfo",
+    "ToneHint",
     "RandomAccess",
     "Capabilities",
     "TileInfo",
@@ -528,6 +529,20 @@ class Metadata:
             opcodes=tuple(Opcode._from(o) for o in d["opcodes"]),
             extra=dict(d["extra"]),
         )
+
+
+@dataclass(frozen=True)
+class ToneHint:
+    """What the finished photo does after a linear RGB output (:attr:`Frame.tone_hint`):
+    multiply the linear values by ``2 ** exposure``, then apply ``curve``, ``(input, output)``
+    points from 0 to 1 to interpolate linearly."""
+
+    exposure: float
+    curve: Tuple[Tuple[float, float], ...]
+
+    @classmethod
+    def _from(cls, d: Optional[Dict[str, Any]]) -> Optional["ToneHint"]:
+        return None if d is None else cls(d["exposure"], tuple((x, y) for x, y in d["curve"]))
 
 
 @dataclass(frozen=True)

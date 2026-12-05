@@ -73,14 +73,22 @@ def test_bad_arguments(mlv_path: pathlib.Path) -> None:
         dict(region=(-1, 0, 4, 4)),
     ]
     for kw in bad:
+        kw = {"output": "raw-u16", **kw}
         with pytest.raises(flashraw.InvalidArgumentError):
             raw.decode(**kw)  # type: ignore[arg-type]
         with pytest.raises(ValueError):
             raw.decode(**kw)  # type: ignore[arg-type]
+    # The output has no default, and settings that do not apply to it are refused.
+    with pytest.raises(TypeError):
+        raw.decode()  # type: ignore[call-arg]
+    for output, kw in [("raw-u16", dict(exposure=1.0)), ("linear-rgb", dict(tone="standard")),
+                       ("rgba8", dict(apply_gain_table_map=True))]:
+        with pytest.raises(flashraw.InvalidArgumentError, match=next(iter(kw))):
+            raw.decode(output, **kw)  # type: ignore[arg-type]
     with pytest.raises(flashraw.FlashRawError):
-        raw.decode(region=(5000, 5000, 10, 10))
+        raw.decode("raw-u16", region=(5000, 5000, 10, 10))
     with pytest.raises(flashraw.FlashRawError):
-        raw.decode_tile(10_000)
+        raw.decode_tile(10_000, "raw-u16")
     with pytest.raises(flashraw.InvalidArgumentError):
         flashraw.open(12345)  # type: ignore[arg-type]
     with pytest.raises(flashraw.InvalidArgumentError):
@@ -92,11 +100,11 @@ def test_gpu_backend_without_gpu(mlv_path: pathlib.Path) -> None:
         pytest.skip("a GPU backend is available")
     raw = flashraw.open(mlv_path)
     try:
-        f = raw.decode(backend="gpu")
+        f = raw.decode("raw-u16", backend="gpu")
     except flashraw.GpuUnavailableError:
         return
     # Some builds fall back to the CPU for raw outputs; the result must still be correct.
-    np.testing.assert_array_equal(f.array, raw.decode().array)
+    np.testing.assert_array_equal(f.array, raw.decode("raw-u16").array)
 
 
 # --- truncated sensor data ------------------------------------------------------------------
@@ -108,13 +116,13 @@ def _cut(chdk_bytes: bytes) -> bytes:
 
 def test_complete_file_has_no_warnings(chdk_bytes: bytes) -> None:
     for policy in ("recover", "strict"):
-        f = flashraw.open(chdk_bytes).decode(corruption_policy=policy)
+        f = flashraw.open(chdk_bytes).decode("raw-u16", corruption_policy=policy)
         assert not f.incomplete and f.warnings == ()
 
 
 def test_recover_reports_truncation(chdk_bytes: bytes) -> None:
     cut = _cut(chdk_bytes)
-    f = flashraw.open(cut).decode(apply_opcodes=False)
+    f = flashraw.open(cut).decode("raw-u16", apply_opcodes=False)
     assert f.incomplete
     assert len(f.warnings) == 1
     w = f.warnings[0]
@@ -125,14 +133,14 @@ def test_recover_reports_truncation(chdk_bytes: bytes) -> None:
     assert w.samples_filled == 800
     assert w.message.startswith("recovered truncated strip 0:")
     assert (f.array.reshape(-1)[-800:] == 0).all()
-    ref = flashraw.open(chdk_bytes).decode(apply_opcodes=False).array
+    ref = flashraw.open(chdk_bytes).decode("raw-u16", apply_opcodes=False).array
     np.testing.assert_array_equal(f.array.reshape(-1)[:1000], ref.reshape(-1)[:1000])
 
 
 def test_strict_raises_structured_truncation(chdk_bytes: bytes) -> None:
     cut = _cut(chdk_bytes)
     with pytest.raises(flashraw.CorruptFileError) as e:
-        flashraw.open(cut).decode(corruption_policy="strict")
+        flashraw.open(cut).decode("raw-u16", corruption_policy="strict")
     err = e.value
     assert err.kind == "CorruptFile"
     assert "truncated image data: strip 0 expected" in str(err)
@@ -159,7 +167,7 @@ def test_preview_fallback() -> None:
     assert "embedded full-size preview" in f.warnings[0].message
     assert f.array.shape == (48, 64, 4)
     assert tuple(f.array[0, 0]) == (0, 100, 200, 255)
-    with pytest.raises(flashraw.UnsupportedCompressionError):
+    with pytest.raises(flashraw.InvalidArgumentError):
         raw.decode("raw-u16", preview_fallback=True)
     lin = raw.decode("linear-rgb", preview_fallback=True)
     assert lin.source == "preview" and lin.array.shape == (48, 64, 3)
@@ -173,7 +181,7 @@ def test_decodable_file_reports_sensor_source(chdk_bytes: bytes) -> None:
 def test_metadata_and_regions_do_not_need_missing_data(chdk_bytes: bytes) -> None:
     cut = _cut(chdk_bytes)
     assert flashraw.read_metadata(cut).width > 0
-    f = flashraw.open(cut).decode(region=(0, 0, 64, 64), corruption_policy="strict")
+    f = flashraw.open(cut).decode("raw-u16", region=(0, 0, 64, 64), corruption_policy="strict")
     assert f.warnings == ()
 
 

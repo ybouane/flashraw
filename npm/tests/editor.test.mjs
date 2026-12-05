@@ -75,7 +75,7 @@ describe('16-bit and half-float RGB, exposure and black/white points', () => {
     const opts = { demosaic: 'half-size', exposure: 0.5, blackPoint: 0.01, whitePoint: 0.9 };
     const lin = await raw.decode({ output: 'linear-rgb', ...opts });
     for (const o of [{ output: 'linear-rgb-f16' }, { output: 'linear-rgb', sampleType: 'f16' }]) {
-      const h = await raw.decode({ ...o, ...opts });
+      const h = await raw.decode({ output: 'raw-u16', ...o, ...opts });
       assert.equal(h.dataType, 'f16');
       assert.equal(h.output, o.output);
       assert.ok(h.data instanceof Uint16Array);

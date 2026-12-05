@@ -33,7 +33,7 @@ fuzz_target!(|data: &[u8]| {
         color_space: SPACES[c[2] as usize % SPACES.len()],
         exposure: [0.0, 1.0, -3.0, 8.0][(c[2] >> 4) as usize & 3],
         threads: Some(1 + (c[3] & 1) as usize),
-        ..Default::default()
+        ..DecodeOptions::new(output)
     };
     if let Ok(f) = raw.decode(opts) {
         let channels = match output {

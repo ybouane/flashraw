@@ -3,7 +3,7 @@
 //!
 //! Runs on corpus files (`$FLASHRAW_CORPUS` or `<repo>/corpus`); skipped when absent.
 
-use flashraw::{CfaPattern, DecodeOptions, FlashRaw, SensorLayout};
+use flashraw::{CfaPattern, DecodeOptions, FlashRaw, OutputFormat, SensorLayout};
 use std::path::PathBuf;
 
 fn corpus() -> PathBuf {
@@ -30,7 +30,7 @@ fn sjcam_5000x_is_packed_bayer() {
         assert_eq!((info.width, info.height, info.cpp, info.bits_per_sample), (4000, 3000, 1, 12));
         assert_eq!(info.layout, SensorLayout::Bayer);
         assert_eq!(info.cfa, Some(CfaPattern::RGGB));
-        let frame = raw.decode(DecodeOptions::default()).unwrap();
+        let frame = raw.decode(DecodeOptions::new(OutputFormat::RawU16)).unwrap();
         let px = frame.as_u16().unwrap();
         // Same-colour neighbours (two apart) are much closer than adjacent samples of
         // different colours; a misread layout gives noise or stripes instead.

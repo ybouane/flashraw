@@ -155,6 +155,24 @@ impl DecodeStatistics {
     }
 }
 
+/// What the finished photo (`rgba8`, `rgb16` with the standard tone) does after the linear
+/// image, for applications that tone it themselves. Multiply the linear values by
+/// `2^exposure`, then apply `curve`; FlashRaw applies it in linear ProPhoto RGB to the largest
+/// and smallest channel of each pixel and places the middle one between them, which keeps hues
+/// ([tone design note](https://github.com/ybouane/flashraw/blob/main/docs/design/tone.md)).
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct ToneHint {
+    /// Brightness offset in stops: the file's DNG `BaselineExposure` (and its profile's offset
+    /// when the curve is the file's), else the camera database's value for the model.
+    /// [`crate::DecodeOptions::exposure`] is not part of it (the pixels already have it).
+    pub exposure: f64,
+    /// `[input, output]` points of the tone curve in linear light, ascending, from 0 to 1;
+    /// interpolate linearly between them. FlashRaw's S-curve, or the file's `ProfileToneCurve`
+    /// for DNGs that have a gain table map.
+    pub curve: Vec<[f32; 2]>,
+}
+
 /// A decoded frame: sensor-domain samples plus everything needed to interpret them.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -227,6 +245,10 @@ pub struct RawFrame {
     /// ICC profile describing the RGB samples; `None` for the sensor-domain outputs and for
     /// preview frames.
     pub(crate) icc: Option<Arc<[u8]>>,
+    /// How the finished photo would continue from a linear RGB output ([`ToneHint`]); `None`
+    /// for other outputs, preview frames and decodes through a camera profile with its own tone
+    /// curve.
+    pub tone_hint: Option<ToneHint>,
 }
 
 impl RawFrame {

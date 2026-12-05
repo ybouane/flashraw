@@ -73,10 +73,9 @@ def test_dcp_bytes_and_path(mlv_path: pathlib.Path, tmp_path: pathlib.Path) -> N
         assert np.array_equal(a.array, b.array) and np.array_equal(a.array, c.array)
         # The tone curve lifts the mid-tones.
         assert a.array[..., :3].astype(float).mean() > base.array[..., :3].astype(float).mean()
-        # Raw outputs are untouched.
-        r0 = raw.decode("raw-u16")
-        r1 = raw.decode("raw-u16", camera_profile=dcp)
-        assert np.array_equal(r0.array, r1.array)
+        # A profile means nothing for sensor data: asking is an error.
+        with pytest.raises(flashraw.InvalidArgumentError, match="camera_profile"):
+            raw.decode("raw-u16", camera_profile=dcp)
 
 
 def test_bad_profiles_raise(mlv_path: pathlib.Path) -> None:

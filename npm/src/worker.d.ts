@@ -72,16 +72,16 @@ export declare class RemoteFlashRaw {
   readonly format: RawFormatName;
   /** True after `close()`, or once the worker holding the file has terminated. */
   readonly closed: boolean;
-  decode<O extends OutputFormat = 'raw-u16', S extends SampleType = 'f32'>(
-    options?: Omit<DecodeOptions, 'zeroCopy'> & CancelOption & { output?: O; sampleType?: S },
+  decode<O extends OutputFormat, S extends SampleType = 'f32'>(
+    options: Omit<DecodeOptions, 'zeroCopy'> & CancelOption & { output: O; sampleType?: S },
   ): Promise<WorkerFrame<O, S>>;
-  decodeRegion<O extends OutputFormat = 'raw-u16', S extends SampleType = 'f32'>(
+  decodeRegion<O extends OutputFormat, S extends SampleType = 'f32'>(
     region: Rect,
-    options?: Omit<DecodeOptions, 'zeroCopy' | 'region'> & CancelOption & { output?: O; sampleType?: S },
+    options: Omit<DecodeOptions, 'zeroCopy' | 'region'> & CancelOption & { output: O; sampleType?: S },
   ): Promise<WorkerFrame<O, S>>;
-  decodeTile<O extends OutputFormat = 'raw-u16', S extends SampleType = 'f32'>(
+  decodeTile<O extends OutputFormat, S extends SampleType = 'f32'>(
     index: number,
-    options?: Omit<DecodeOptions, 'zeroCopy' | 'region'> & CancelOption & { output?: O; sampleType?: S },
+    options: Omit<DecodeOptions, 'zeroCopy' | 'region'> & CancelOption & { output: O; sampleType?: S },
   ): Promise<WorkerFrame<O, S>>;
   preview<T extends Omit<PreviewOptions, 'zeroCopy'> | undefined = undefined>(options?: T & CancelOption): Promise<PreviewFor<T> | null>;
   thumbnail<T extends Omit<PreviewOptions, 'zeroCopy'> | undefined = undefined>(options?: T & CancelOption): Promise<PreviewFor<T> | null>;
@@ -102,9 +102,9 @@ export declare class WorkerPool {
   readonly load: number[];
   /** Requests waiting for a free worker. */
   readonly queued: number;
-  decode<O extends OutputFormat = 'raw-u16', S extends SampleType = 'f32'>(
+  decode<O extends OutputFormat, S extends SampleType = 'f32'>(
     input: RawInput,
-    options?: OpenOptions & Omit<DecodeOptions, 'zeroCopy'> & TransferOption & CancelOption & { output?: O; sampleType?: S },
+    options: OpenOptions & Omit<DecodeOptions, 'zeroCopy'> & TransferOption & CancelOption & { output: O; sampleType?: S },
   ): Promise<WorkerFrame<O, S>>;
   readMetadata(input: RawInput, options?: OpenOptions & TransferOption & CancelOption): Promise<RawMetadata>;
   extractPreview<T extends Omit<PreviewOptions, 'zeroCopy'> | undefined = undefined>(

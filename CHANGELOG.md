@@ -2,6 +2,42 @@
 
 ## Unreleased
 
+**This release changes how decodes are asked for and what some of them return.** What to change:
+
+- **Say what you want.** Decodes have no default output any more. Rust: `DecodeOptions::new(output)`
+  replaces `DecodeOptions::default()` and `..Default::default()` (`OutputFormat` has no default either).
+  Python: `raw.decode("rgba8")` (`decode`, `decode_region` and `decode_tile` require the output; `imread`
+  still gives `rgba8`). JavaScript: `output` is required. C: set `output` after
+  `flashraw_decode_options_init()`, which leaves it `FLASHRAW_OUTPUT_UNSPECIFIED`; NULL options are an
+  error. CLI: `decode` requires `--output`.
+- **Settings that do not apply are errors.** Instead of being ignored, they fail with `InvalidArgument`
+  naming the setting: any colour setting on sensor outputs (`exposure`, `demosaic`, `color_space`,
+  `preview_fallback`, ...), `tone: standard` on linear outputs, `apply_gain_table_map` on `rgba8`/`rgb16`.
+- **The default demosaic is `auto` in Rust and JavaScript too**, as documented since 0.2.0 (they still
+  used bilinear; CLI, Python and C already used `auto`). Rust and JavaScript decodes without a `demosaic`
+  now develop with AHD on Bayer sensors: cleaner, and several times slower. Ask for `bilinear` to keep the
+  old output and speed.
+- **Default limits are 320 million samples** (they were 1.2 billion): enough for a 200 MP mosaic or 100 MP
+  stored as three colours. Larger files fail with `LimitExceeded` until the limit is raised
+  (`Limits::with_max_samples`, Python `open(max_samples=)`, JavaScript `limits.maxSamples`, C open options,
+  CLI `--max-samples`). WebAssembly, which had its own 400 million, now uses the same default. The LibRaw
+  shim keeps the old limit.
+- **`highlights` and `tone` default to `auto`**: standard tone on finished photos and none on linear
+  outputs, as before; highlights clip, as before. (`auto` highlights may change in a later minor version.)
+
+Also:
+
+- **Fix: highlight modes with the AHD, edge-aware, PPG and RCD demosaics** judged saturation on the
+  white-balanced values, so `neutral`, `blend` and `reconstruct` faded bright colours that were nowhere near
+  clipping (on a test frame with no sample above 52 % of white, a fifth of the pixels changed, by up to 30 %
+  of the range). They now judge the values as measured, like bilinear and half-size.
+- **`neutral` highlights run on the GPU** (they were CPU only).
+- **Linear frames say how the finished photo continues**: `RawFrame::tone_hint` (Python `Frame.tone_hint`,
+  JavaScript `toneHint`, C `flashraw_frame_tone_hint()`) holds the brightness offset in stops and the tone
+  curve, for every format, so an application's own pipeline can match the standard tone.
+- The README shows what each output goes through, and the defaults.
+- `FlashRaw::open_path_with_options`.
+
 - **Olympus / OM System ORF decodes much faster**, contributed by Anton Kudris
   ([#8](https://github.com/ybouane/flashraw/pull/8)). The serial parse is about 15 % faster on x86-64 and
   30 % on Apple Silicon. With four or more threads, large compressed files are also parsed from several
@@ -20,9 +56,10 @@
   metadata now carry the map's shape and placement and the points of `ProfileToneCurve`, and
   `raw.gainTableMap()` / `raw.gain_table_map()` return its gains
   ([#7](https://github.com/ybouane/flashraw/issues/7)).
-- **Rust API change:** `DecodeOptions` has a new field, `apply_gain_table_map`; construct it with
-  `..Default::default()` as the examples do. The C decode options grew at the end (older callers are
-  unaffected).
+- **Rust API changes** besides those above: `DecodeOptions` has a new field, `apply_gain_table_map`;
+  `flashraw_gpu::GpuGainMap` has a new field, `to_prophoto`, and `DevelopSpec` one, `neutral_highlights`;
+  `RawFrame` has `tone_hint`; `Highlights` and `Tone` have an `Auto` variant. The C decode options grew at
+  the end (older callers keep working, but see the defaults above).
 
 ## 0.6.0 (2026-12-04)
 

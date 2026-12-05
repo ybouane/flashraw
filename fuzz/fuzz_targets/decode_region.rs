@@ -15,7 +15,7 @@ fuzz_target!(|data: &[u8]| {
         threads: Some(1 + (c[9] & 1) as usize),
         apply_opcodes: false,
         corruption_policy: CorruptionPolicy::Strict,
-        ..Default::default()
+        ..DecodeOptions::new(output)
     };
     let word = |i: usize| u16::from_le_bytes([c[i], c[i + 1]]) as u32;
     // Mostly small coordinates, sometimes huge ones.

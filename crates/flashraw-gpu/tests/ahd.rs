@@ -101,6 +101,7 @@ fn compare(
     let frame = GpuFrame::from_u16(img.u16(), w, img.height, 1).with_origin(origin).with_window(window);
     let spec = |output| DevelopSpec {
         crop,
+        neutral_highlights: false,
         half_size: false,
         wb: params.wb,
         cam_to_rgb: params.cam_to_rgb,

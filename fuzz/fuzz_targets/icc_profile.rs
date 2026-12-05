@@ -53,7 +53,7 @@ fuzz_target!(|data: &[u8]| {
         output_profile: Some(
             OutputProfile::new(icc.to_vec()).with_intent(intent).with_black_point_compensation(sel & 4 != 0),
         ),
-        ..Default::default()
+        ..DecodeOptions::new(output)
     };
     let _ = raw.decode(opts);
 });

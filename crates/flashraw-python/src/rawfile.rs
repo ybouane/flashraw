@@ -360,7 +360,10 @@ impl RawFile {
             )
         })?;
         let hl = Highlights::parse(highlights).ok_or_else(|| {
-            invalid(py, format!("unknown highlights {highlights:?} (expected clip, neutral, blend or reconstruct)"))
+            invalid(
+                py,
+                format!("unknown highlights {highlights:?} (expected auto, clip, neutral, blend or reconstruct)"),
+            )
         })?;
         let wbm = WhiteBalanceMode::parse(white_balance).ok_or_else(|| {
             invalid(py, format!("unknown white_balance {white_balance:?} (expected as-shot, auto or daylight)"))
@@ -422,7 +425,7 @@ impl RawFile {
             crop: crop_rgb,
             demosaic: dm,
             highlights: hl,
-            tone: flashraw::Tone::Standard,
+            tone: flashraw::Tone::Auto,
             white_balance: wbm,
             white_balance_multipliers: None,
             noise_reduction: flashraw::NoiseReduction::Auto,
@@ -692,13 +695,13 @@ impl RawFile {
 
     /// Decode the sensor data. Returns `(array, info)`.
     #[pyo3(signature = (
-        output="raw-u16", backend="auto", threads=None, region=None, crop=None, demosaic="auto",
+        output, backend="auto", threads=None, region=None, crop=None, demosaic="auto",
         apply_opcodes=true, corruption_policy="recover", tile=None, exposure=0.0, black_point=0.0,
         white_point=1.0, preview_fallback=false, color_space="srgb", output_profile=None,
-        intent="perceptual", black_point_compensation=false, highlights="clip", white_balance="as-shot",
+        intent="perceptual", black_point_compensation=false, highlights="auto", white_balance="as-shot",
         camera_profile=None, camera_profile_embedded=false, chromatic_aberration=false,
         noise_reduction="auto", white_balance_multipliers=None, luma_noise_reduction=0.0,
-        chroma_noise_reduction=0.0, tone="standard", cancel=None, apply_gain_table_map=false
+        chroma_noise_reduction=0.0, tone="auto", cancel=None, apply_gain_table_map=false
     ))]
     #[allow(clippy::too_many_arguments)]
     fn decode<'py>(
@@ -767,7 +770,7 @@ impl RawFile {
         req.opts.luma_noise_reduction = luma_noise_reduction;
         req.opts.chroma_noise_reduction = chroma_noise_reduction;
         req.opts.tone = flashraw::Tone::parse(tone)
-            .ok_or_else(|| invalid(py, format!("unknown tone {tone:?} (expected linear or standard)")))?;
+            .ok_or_else(|| invalid(py, format!("unknown tone {tone:?} (expected auto, linear or standard)")))?;
         req.opts.apply_gain_table_map = apply_gain_table_map;
         req.embedded_profile = camera_profile_embedded;
         req.opts.cancel = cancel.map(|c| c.token.clone());

@@ -11,7 +11,8 @@ FlashRaw opens a camera RAW file (DNG, CR2, CR3, NEF, ARW, RAF, RW2, ORF, PEF, X
 gives you: metadata (camera, lens, exposure, dimensions) without decoding pixels; the embedded JPEG
 previews as bytes; the sensor data with everything needed to interpret it (CFA pattern, black and white
 levels, white balance, colour matrices, crop, orientation); or a developed image (demosaiced, white
-balanced, colour converted: 8-bit sRGB, 16-bit, linear float). It is a Rust library with a command-line tool
+balanced, colour converted: 8-bit sRGB, 16-bit, linear float). There is no default output: say what you want
+(sensor data, linear light or a finished photo); a setting that does not apply to it is an error. It is a Rust library with a command-line tool
 and bindings for Python, JavaScript/TypeScript (WebAssembly, browsers and Node.js) and C/C++.
 
 Use it when you need to read RAW files from code. Do not reimplement RAW parsing, demosaicing or colour
@@ -61,10 +62,9 @@ fn main() -> flashraw::Result<()> {
 
     // Display-ready 8-bit RGBA in Display P3. Orientation is applied for Rgba8 and Rgb16 only.
     let frame = raw.decode(DecodeOptions {
-        output: OutputFormat::Rgba8,
         color_space: ColorSpace::DisplayP3,
         limits, // the limits also apply to the decode
-        ..Default::default()
+        ..DecodeOptions::new(OutputFormat::Rgba8)
     })?;
     let rgba: &[u8] = frame.as_u8().unwrap(); // width * height * 4
     println!("{}x{} {} bytes, ICC profile {} bytes", frame.width(), frame.height(), rgba.len(),
@@ -74,23 +74,28 @@ fn main() -> flashraw::Result<()> {
     }
 
     // Half-size (2x2 binning, fastest), 16-bit sRGB.
-    let half = raw.decode(DecodeOptions { output: OutputFormat::Rgb16, demosaic: Demosaic::HalfSize, ..Default::default() })?;
+    let half = raw.decode(DecodeOptions { demosaic: Demosaic::HalfSize, ..DecodeOptions::new(OutputFormat::Rgb16) })?;
     let _rgb16: &[u16] = half.as_u16().unwrap();
 
     // Fastest full-resolution develop: bilinear (the default `Auto`, AHD on Bayer and edge-aware on X-Trans, is several times slower).
-    let _fast = raw.decode(DecodeOptions { output: OutputFormat::Rgba8, demosaic: Demosaic::Bilinear, ..Default::default() })?;
+    let _fast = raw.decode(DecodeOptions { demosaic: Demosaic::Bilinear, ..DecodeOptions::new(OutputFormat::Rgba8) })?;
 
-    // Sensor data (default output RawU16): CFA mosaic plus what is needed to interpret it.
-    let sensor = raw.decode(DecodeOptions::default())?;
+    // Sensor data: CFA mosaic plus what is needed to interpret it.
+    let sensor = raw.decode(DecodeOptions::new(OutputFormat::RawU16))?;
     println!("{}x{} cfa {:?} black {:?} white {:?} orientation {:?}", sensor.width(), sensor.height(),
         sensor.cfa, sensor.black_level.values, sensor.white_level.values, sensor.orientation);
 
     // A region of the sensor buffer (sensor coordinates).
-    let _part = raw.decode_region(Rect { x: 100, y: 100, width: 256, height: 256 }, DecodeOptions::default())?;
+    let region = Rect { x: 100, y: 100, width: 256, height: 256 };
+    let _part = raw.decode_region(region, DecodeOptions::new(OutputFormat::RawU16))?;
 
     // Linear float RGB (camera RGB to linear sRGB primaries, sensor orientation).
-    let lin = raw.decode(DecodeOptions { output: OutputFormat::LinearRgbF32, ..Default::default() })?;
+    let lin = raw.decode(DecodeOptions::new(OutputFormat::LinearRgbF32))?;
     let _f32: &[f32] = lin.as_f32().unwrap();
+    // What a finished photo would do next: multiply by 2^exposure, then apply the curve.
+    if let Some(t) = &lin.tone_hint {
+        println!("exposure {:+.2} EV, {} curve points", t.exposure, t.curve.len());
+    }
     Ok(())
 }
 ```
@@ -126,8 +131,9 @@ recovered and fail under both policies.
 
 ### Untrusted files
 
-Always set `Limits` for files that users upload. The defaults (1.2 billion samples, 65,535 pixels per side)
-allow 400 MP medium format and can mean several gigabytes for one decode. Pass limits to `open_with` and
+Always set `Limits` for files that users upload. The defaults (320 million samples, 65,535 pixels per side)
+allow a 200 MP sensor, or 100 MP stored as three colours, and can mean several gigabytes for one decode; raise them
+for larger files you trust. Pass limits to `open_with` and
 to `DecodeOptions::limits`. Do not pass a user-controlled value as `threads`. Read the bytes yourself
 (`std::fs::read`, `Vec<u8>`) rather than `open_path` for files other processes may modify: `open_path`
 memory-maps, and a file truncated while mapped raises `SIGBUS`. See [SECURITY.md](SECURITY.md).
@@ -154,7 +160,7 @@ costing CPU), give each decode a `CancelToken` and call `cancel()` on it from an
 use flashraw::{CancelToken, DecodeOptions, Error, OutputFormat};
 
 let token = CancelToken::new();                   // cloning shares the flag
-let opts = DecodeOptions { output: OutputFormat::Rgba8, ..Default::default() }.with_cancel(token.clone());
+let opts = DecodeOptions::new(OutputFormat::Rgba8).with_cancel(token.clone());
 let worker = std::thread::spawn(move || raw.decode(opts));   // or run the decode where you like
 token.cancel();                                    // from any thread, any number of times
 match worker.join().unwrap() {
@@ -187,7 +193,7 @@ flashraw exif photo.CR2 exif.tif        # all EXIF (maker note included) as a st
 flashraw decode photo.CR2 out.jpg --output rgba8             # developed 8-bit sRGB JPEG
 flashraw decode photo.CR2 out.tif --output rgb16 --color-space display-p3   # 16-bit TIFF with ICC profile
 flashraw decode photo.CR2 half.ppm --output rgb16 --demosaic half           # half resolution
-flashraw decode photo.CR2 sensor.raw                         # raw u16 little-endian samples (default output)
+flashraw decode photo.CR2 sensor.raw --output raw-u16        # raw u16 little-endian samples
 flashraw decode photo.CR2 part.raw --region 100,100,256,256  # sensor region x,y,width,height
 flashraw decode photo.CR2 lin.raw --output linear-rgb-f16    # half-float linear RGB bits
 flashraw verify photo.CR2 --json        # geometry, levels and hashes of the decoded buffer (--strict fails on truncation)
@@ -222,8 +228,8 @@ with flashraw.open("photo.CR2", max_samples=200_000_000, max_dimension=20_000) a
     pixels = f.array
     print(f.incomplete, [w for w in f.warnings], f.source, len(f.icc_profile or b""))
     half = raw.decode("rgb16", demosaic="half-size")          # uint16 (h/2, w/2, 3)
-    sensor = raw.decode()                   # uint16 (h, w) mosaic, with sensor.cfa, .black_level, .white_level
-    part = raw.decode(region=(100, 100, 256, 256))
+    sensor = raw.decode("raw-u16")          # uint16 (h, w) mosaic, with sensor.cfa, .black_level, .white_level
+    part = raw.decode("raw-u16", region=(100, 100, 256, 256))
 
 img = flashraw.imread("photo.CR2")          # one-liner: RGBA8 array
 try:
@@ -232,7 +238,7 @@ except flashraw.FlashRawError as e:         # UnsupportedFormatError, Unsupporte
     print(type(e).__name__, e)
 ```
 
-Outputs: `raw-u16` (default), `raw-f32`, `normalized`, `linear-rgb`, `linear-rgb-f16`, `linear-rgb16`, `rgba8`,
+Outputs (required): `raw-u16`, `raw-f32`, `normalized`, `linear-rgb`, `linear-rgb-f16`, `linear-rgb16`, `rgba8`,
 `rgb16`. Other keywords: `backend`, `threads`, `crop`, `apply_opcodes`, `corruption_policy`, `exposure`,
 `black_point`, `white_point`, `apply_gain_table_map`, `preview_fallback`, `output_profile`, `intent`, `luma_noise_reduction`, `chroma_noise_reduction`, `tone`. Decoding releases the GIL:
 decode files from a `ThreadPoolExecutor` with `threads=1` each. `Frame.to_pil()` needs `flashraw[pil]`.
@@ -253,8 +259,8 @@ const exif = await raw.exifBytes();                  // Uint8Array | null: EXIF 
 const img = await raw.decode({ output: 'rgba8', colorSpace: 'display-p3' });
 // img.data is a Uint8ClampedArray: new ImageData(img.data, img.width, img.height)
 const half = await raw.decode({ output: 'rgb16', demosaic: 'half-size' });
-const sensor = await raw.decode();                   // Uint16Array mosaic; sensor.cfa, sensor.blackLevel, sensor.whiteLevel
-const part = await raw.decode({ region: { x: 100, y: 100, width: 256, height: 256 } });
+const sensor = await raw.decode({ output: 'raw-u16' });  // Uint16Array mosaic; sensor.cfa, sensor.blackLevel, sensor.whiteLevel
+const part = await raw.decode({ output: 'raw-u16', region: { x: 100, y: 100, width: 256, height: 256 } });
 raw.close();                                          // frees WASM memory
 ```
 
@@ -347,6 +353,9 @@ handle may be shared between threads; a frame must not be freed while in use. Re
   RGB ICC profile (needs the `icc` feature, on by default; not in the smallest builds).
 * **Status words**: `unsupported` modes fail with a clear error; `experimental` modes lack sample files.
 * **Names differ between bindings** (`simd`/`cpu-simd`, `half`/`half-size`): [docs/api-names.md](docs/api-names.md).
+
+* **Settings are checked against the output.** For example `exposure` on sensor data, `tone: standard`
+  on linear output or `apply_gain_table_map` on `rgba8` fail with `InvalidArgument`.
 
 ## Do not
 

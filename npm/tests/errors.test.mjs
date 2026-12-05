@@ -60,10 +60,10 @@ describe('structured errors', () => {
   test('bogus TIFF headers → structured errors', async () => {
     const t = new Uint8Array(256);
     t.set([0x49, 0x49, 0x2a, 0x00, 0xff, 0xff, 0xff, 0x7f]); // IFD offset far beyond EOF
-    assert.notEqual(await noCrash(() => decodeRaw(t), 'tiff-oob'), 'ok');
+    assert.notEqual(await noCrash(() => decodeRaw(t, { output: 'raw-u16' }), 'tiff-oob'), 'ok');
     const m = new Uint8Array(256);
     m.set([0x4d, 0x4d, 0x00, 0x2a, 0, 0, 0, 8, 0xff, 0xff]); // 65535 IFD entries
-    assert.notEqual(await noCrash(() => decodeRaw(m), 'tiff-many-entries'), 'ok');
+    assert.notEqual(await noCrash(() => decodeRaw(m, { output: 'raw-u16' }), 'tiff-many-entries'), 'ok');
   });
 
   for (const file of fixtures) {
@@ -79,7 +79,7 @@ describe('structured errors', () => {
               raw.metadata;
               await raw.preview();
               // Recovered by default: a truncated payload is reported on the frame.
-              if ((await raw.decode()).incomplete) kinds.add('incomplete');
+              if ((await raw.decode({ output: 'raw-u16' })).incomplete) kinds.add('incomplete');
             } finally {
               raw.close();
             }
@@ -128,23 +128,23 @@ describe('structured errors', () => {
         assert.ok(e instanceof InvalidArgumentError, `${JSON.stringify(opts)} → ${e}`);
         assertStyled(e.message, JSON.stringify(opts));
       }
-      await assert.rejects(raw.decodeRegion({ x: 99999, y: 0, width: 10, height: 10 }), { kind: 'InvalidArgument' });
+      await assert.rejects(raw.decodeRegion({ x: 99999, y: 0, width: 10, height: 10 }, { output: 'raw-u16' }), { kind: 'InvalidArgument' });
       await assert.rejects(raw.decode('rgba8'), { kind: 'InvalidArgument' });
       await assert.rejects(raw.preview({ index: 99 }), { kind: 'NotAvailable' });
       await assert.rejects(raw.preview({ index: -1 }), { kind: 'InvalidArgument' });
       await assert.rejects(raw.preview({ format: 'webp' }), { kind: 'InvalidArgument' });
       // Still usable after argument errors.
-      assert.equal((await raw.decode()).width, 1920);
+      assert.equal((await raw.decode({ output: 'raw-u16' })).width, 1920);
     } finally {
       raw.close();
     }
   });
 
   test('limits → LimitExceededError', async () => {
-    await assert.rejects(decodeRaw(fixture('canon-5d3-mlv.dng'), { limits: { maxSamples: 1000 } }), {
+    await assert.rejects(decodeRaw(fixture('canon-5d3-mlv.dng'), { output: 'raw-u16', limits: { maxSamples: 1000 } }), {
       kind: 'LimitExceeded',
     });
-    await assert.rejects(decodeRaw(fixture('canon-5d3-mlv.dng'), { limits: { maxDimension: 100 } }), {
+    await assert.rejects(decodeRaw(fixture('canon-5d3-mlv.dng'), { output: 'raw-u16', limits: { maxDimension: 100 } }), {
       kind: 'LimitExceeded',
     });
   });
@@ -155,7 +155,7 @@ describe('structured errors', () => {
     raw.close(); // idempotent
     assert.equal(raw.closed, true);
     assert.throws(() => raw.metadata, ClosedError);
-    await assert.rejects(raw.decode(), ClosedError);
+    await assert.rejects(raw.decode({ output: 'raw-u16' }), ClosedError);
     await assert.rejects(raw.preview(), ClosedError);
   });
 
@@ -187,16 +187,16 @@ describe('truncated entropy streams', () => {
     const bytes = readFileSync(nef);
     for (const pct of [50, 90, 99]) {
       const cut = bytes.subarray(0, Math.floor((bytes.length * pct) / 100));
-      const e = await decodeRaw(cut, { corruptionPolicy: 'strict' }).then(() => null, (x) => x);
+      const e = await decodeRaw(cut, { output: 'raw-u16', corruptionPolicy: 'strict' }).then(() => null, (x) => x);
       assert.ok(e, `${pct} %: decoded a truncated file`);
       assert.equal(e.kind, 'CorruptFile', `${pct} %: ${e.message}`);
       assert.match(e.message, /truncated/);
-      const f = await decodeRaw(cut);
+      const f = await decodeRaw(cut, { output: 'raw-u16' });
       assert.equal(f.incomplete, true, `${pct} %`);
       assert.equal(f.warnings[0].kind, 'truncated');
       assert.ok(f.warnings[0].samplesFilled > 0);
     }
-    const ok = await decodeRaw(bytes);
+    const ok = await decodeRaw(bytes, { output: 'raw-u16' });
     assert.equal(ok.width * ok.height, ok.data.length);
   });
 });

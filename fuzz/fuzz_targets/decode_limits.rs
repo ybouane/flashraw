@@ -22,7 +22,7 @@ fuzz_target!(|data: &[u8]| {
     // The decode may be given tighter limits than the open.
     let tighter = Limits::default().with_max_samples(max_samples >> (c[3] & 3)).with_max_dimension(max_dimension);
     for l in [limits, tighter] {
-        let opts = DecodeOptions { limits: l, output, threads: Some(1 + (c[4] & 1) as usize), ..Default::default() };
+        let opts = DecodeOptions { limits: l, output, threads: Some(1 + (c[4] & 1) as usize), ..DecodeOptions::new(output) };
         if let Ok(f) = raw.decode(opts) {
             assert!(
                 f.width() <= l.max_dimension.max(max_dimension) && f.height() <= l.max_dimension.max(max_dimension)

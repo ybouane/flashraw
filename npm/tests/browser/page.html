@@ -77,7 +77,7 @@
     const plain = q.get('plain');
     if (plain) {
       const raw = await fr.FlashRaw.open(await (await fetch(`/tests/fixtures/${plain}`)).blob());
-      const f = await raw.decode();
+      const f = await raw.decode({ output: 'raw-u16' });
       out.plain = { hash: fnv1a64U16(f.data), binary: f.backend.binary, jpegxl: f.backend.jpegxl, fetched: jxlFetches() };
       raw.close();
     }
@@ -90,7 +90,7 @@
         r.format = raw.metadata.format;
         r.fetchedBeforeDecode = jxlFetches();
         try {
-          const f = await raw.decode();
+          const f = await raw.decode({ output: 'raw-u16' });
           r.hash = fnv1a64U16(f.data);
           r.size = [f.width, f.height];
           r.backend = { binary: f.backend.binary, jpegxl: f.backend.jpegxl, threads: f.backend.threads };
@@ -110,7 +110,7 @@
       const url = q.get('jxl').split(',')[0];
       const pool = createWorkerPool({ size: 1 });
       try {
-        const f = await pool.decode(await (await fetch(url)).blob());
+        const f = await pool.decode(await (await fetch(url)).blob(), { output: 'raw-u16' });
         out.worker = { hash: fnv1a64U16(f.data), binary: f.backend.binary, caps: (await pool.getCapabilities()).jpegxl };
       } finally {
         pool.terminate();
@@ -163,7 +163,7 @@
       if (q.get('gpu') !== '1') {
         const gpu = await raw.decode({ backend: 'gpu', output: 'raw-u16' });
         r.gpu = { kind: gpu.backend.kind, fallbackReason: gpu.backend.fallbackReason };
-        r.gpuError = await raw.decode({ backend: 'gpu', fallback: 'error' }).then(() => null, (e) => ({ name: e.name, kind: e.kind }));
+        r.gpuError = await raw.decode({ output: 'raw-u16', backend: 'gpu', fallback: 'error' }).then(() => null, (e) => ({ name: e.name, kind: e.kind }));
       }
       raw.close();
       out.files[name] = r;
@@ -175,14 +175,14 @@
       const pool = createWorkerPool({ size: 2 });
       const name = (q.get('files') ?? '').split(',')[0];
       const blob = await (await fetch(`/tests/fixtures/${name}`)).blob();
-      const [a, b] = await Promise.all([pool.decode(blob), pool.decode(await blob.arrayBuffer(), { transfer: true })]);
+      const [a, b] = await Promise.all([pool.decode(blob, { output: 'raw-u16' }), pool.decode(await blob.arrayBuffer(), { output: 'raw-u16', transfer: true })]);
       out.worker = { a: fnv1a64U16(a.data), b: fnv1a64U16(b.data), caps: await pool.getCapabilities() };
       // Cancellation: a running request terminates its worker, the pool carries on.
       const ac = new AbortController();
       const running = pool.decode(blob, { output: 'rgba8', signal: ac.signal });
       ac.abort();
       out.worker.aborted = await running.then(() => 'resolved', (e) => e.name);
-      out.worker.after = fnv1a64U16((await pool.decode(blob)).data);
+      out.worker.after = fnv1a64U16((await pool.decode(blob, { output: 'raw-u16' })).data);
       // On a cross-origin-isolated page a running decode stops through the shared flag and its
       // worker keeps the open file; otherwise the worker is terminated and the handle closes.
       const remote = await pool.open(blob);

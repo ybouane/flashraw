@@ -591,8 +591,13 @@ export interface DecodeOptions {
   backend?: Backend;
   /** What to do when `backend: "gpu"` / a `gpu-*` output is unavailable: decode on the CPU (default) or throw. */
   fallback?: 'cpu' | 'error';
-  /** Default `raw-u16`. `gpu-*` outputs stay on the GPU (WebGPU build). */
-  output?: OutputFormat | GpuOutputFormat;
+  /**
+   * What to produce (required): `rgba8` or `rgb16` for a finished photo; `linear-rgb`,
+   * `linear-rgb-f16` or `linear-rgb16` for linear light; `raw-u16`, `raw-f32` or `normalized` for
+   * the sensor data. A setting that does not apply to the output throws `InvalidArgumentError`.
+   * `gpu-*` outputs stay on the GPU (WebGPU build).
+   */
+  output: OutputFormat | GpuOutputFormat;
   /**
    * Demosaic for RGB outputs. `half-size` = 2x2 binning (fast); `edge-aware` = directionally
    * weighted filters for Bayer and X-Trans sensors (much cleaner, several times slower); `ahd` =
@@ -603,21 +608,22 @@ export interface DecodeOptions {
    */
   demosaic?: 'bilinear' | 'half-size' | 'edge-aware' | 'ahd' | 'ppg' | 'rcd' | 'auto';
   /**
-   * Clipped highlights of RGB outputs. `clip` (default) clamps each channel, leaving a colour
+   * Clipped highlights of RGB outputs. `auto` (default) is the recommended handling, today
+   * `clip`. `clip` clamps each channel, leaving a colour
    * cast on partly clipped pixels; `neutral` fades pixels at or near sensor saturation to white;
    * `blend` also scales pixels that exceed the white level after white balance down together,
    * which keeps their colour; `reconstruct` also rebuilds clipped channels from a model fitted on the frame (CPU only: the WebGPU build falls back to the CPU for them).
    */
-  highlights?: 'clip' | 'neutral' | 'blend' | 'reconstruct';
+  highlights?: 'auto' | 'clip' | 'neutral' | 'blend' | 'reconstruct';
   /**
-   * Tone of the display outputs (`rgba8`, `rgb16`). `standard` (default) applies the camera's
+   * Tone of the display outputs (`rgba8`, `rgb16`). `standard` (their default) applies the camera's
    * brightness offset (the DNG baseline exposure, for other formats the offset the camera database
    * measured for the model), then an S-curve that lifts the mid-tones and rolls the highlights off
    * to white, without shifting hues: a natural photographic look (skipped with a
    * camera profile that has its own tone curve). `linear` applies no tone curve (the output before
    * 0.5.0).
    */
-  tone?: 'linear' | 'standard';
+  tone?: 'auto' | 'linear' | 'standard';
   /**
    * White balance of RGB outputs. `as-shot` (default) uses the camera's balance; `daylight` is D65
    * from the file's colour matrix; `auto` refines
@@ -841,6 +847,12 @@ export interface FrameFields<O extends OutputFormat = OutputFormat> {
   warnings: DecodeWarning[];
   /** `'preview'` when `previewFallback` substituted the embedded preview; `'sensor'` otherwise. */
   source: FrameSource;
+  /**
+   * Linear RGB outputs: what the finished photo does next. Multiply by `2 ** exposure`, then apply
+   * `curve` (`[input, output]` points from 0 to 1, interpolate linearly). `null` for other
+   * outputs, preview frames and camera profiles with their own tone curve.
+   */
+  toneHint: { exposure: number; curve: [number, number][] } | null;
   /** Colour space of the RGB samples (`'custom'` after `outputProfile`; `'srgb'` for raw outputs). */
   colorSpace: ColorSpace | 'custom';
   /** ICC profile describing the RGB samples, for tagging files; null for raw outputs and preview frames. */
@@ -1041,16 +1053,16 @@ export declare class FlashRaw {
   /** XMP packet (UTF-8 XML bytes, a copy), or null when the file has none. */
   xmpBytes(): Promise<Uint8Array | null>;
 
-  decode<O extends OutputFormat | GpuOutputFormat = 'raw-u16', S extends SampleType = 'f32'>(
-    options?: DecodeOptions & { output?: O; sampleType?: S },
+  decode<O extends OutputFormat | GpuOutputFormat, S extends SampleType = 'f32'>(
+    options: DecodeOptions & { output: O; sampleType?: S },
   ): Promise<DecodeResult<O, S>>;
-  decodeRegion<O extends OutputFormat | GpuOutputFormat = 'raw-u16', S extends SampleType = 'f32'>(
+  decodeRegion<O extends OutputFormat | GpuOutputFormat, S extends SampleType = 'f32'>(
     region: Rect,
-    options?: Omit<DecodeOptions, 'region'> & { output?: O; sampleType?: S },
+    options: Omit<DecodeOptions, 'region'> & { output: O; sampleType?: S },
   ): Promise<DecodeResult<O, S>>;
-  decodeTile<O extends OutputFormat | GpuOutputFormat = 'raw-u16', S extends SampleType = 'f32'>(
+  decodeTile<O extends OutputFormat | GpuOutputFormat, S extends SampleType = 'f32'>(
     index: number,
-    options?: Omit<DecodeOptions, 'region'> & { output?: O; sampleType?: S },
+    options: Omit<DecodeOptions, 'region'> & { output: O; sampleType?: S },
   ): Promise<DecodeResult<O, S>>;
 
   /** Free the WASM memory of this file (idempotent). */
@@ -1071,9 +1083,9 @@ export function init(options?: InitOptions): Promise<BuildInfo>;
  * then stays in place.
  */
 export function reinit(options?: InitOptions): Promise<BuildInfo>;
-export function decodeRaw<O extends OutputFormat = 'raw-u16', S extends SampleType = 'f32'>(
+export function decodeRaw<O extends OutputFormat, S extends SampleType = 'f32'>(
   input: RawInput,
-  options?: OpenOptions & Omit<DecodeOptions, 'zeroCopy'> & { output?: O; sampleType?: S },
+  options: OpenOptions & Omit<DecodeOptions, 'zeroCopy'> & { output: O; sampleType?: S },
 ): Promise<DecodedFrame<O, S>>;
 export function readMetadata(input: RawInput, options?: OpenOptions): Promise<RawMetadata>;
 export function extractPreview<T extends Omit<PreviewOptions, 'zeroCopy'> | undefined = undefined>(

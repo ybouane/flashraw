@@ -574,8 +574,9 @@ mod tests {
         let raw = crate::FlashRaw::open(&bytes[..]).unwrap();
         for cs in [ColorSpace::DisplayP3, ColorSpace::AdobeRgb, ColorSpace::ProPhoto] {
             for (out, tol) in [(OutputFormat::Rgba8, 4u32), (OutputFormat::Rgb16, 1000)] {
-                let folded = DecodeOptions { output: out, demosaic: crate::Demosaic::HalfSize, ..Default::default() }
-                    .with_output_profile(OutputProfile::new(cs.icc_profile()));
+                let folded =
+                    DecodeOptions { output: out, demosaic: crate::Demosaic::HalfSize, ..DecodeOptions::new(out) }
+                        .with_output_profile(OutputProfile::new(cs.icc_profile()));
                 let mut forced = folded.clone();
                 if let Some(p) = forced.output_profile.as_mut() {
                     p.force_lut = true;
@@ -597,8 +598,11 @@ mod tests {
         // Black point compensation does not move a profile whose black is zero by more than a code.
         let mut p = OutputProfile::new(ColorSpace::DisplayP3.icc_profile()).with_black_point_compensation(true);
         p.force_lut = true;
-        let o =
-            DecodeOptions { output: OutputFormat::Rgba8, demosaic: crate::Demosaic::HalfSize, ..Default::default() };
+        let o = DecodeOptions {
+            output: OutputFormat::Rgba8,
+            demosaic: crate::Demosaic::HalfSize,
+            ..DecodeOptions::new(OutputFormat::Rgba8)
+        };
         let plain =
             raw.decode(o.clone().with_output_profile(OutputProfile::new(ColorSpace::DisplayP3.icc_profile()))).unwrap();
         let bpc = raw.decode(o.with_output_profile(p)).unwrap();
@@ -608,7 +612,10 @@ mod tests {
         let mut p = OutputProfile::new(ColorSpace::DisplayP3.icc_profile());
         p.force_lut = true;
         let e = raw
-            .decode(DecodeOptions { output: OutputFormat::LinearRgbF32, ..Default::default() }.with_output_profile(p))
+            .decode(
+                DecodeOptions { output: OutputFormat::LinearRgbF32, ..DecodeOptions::new(OutputFormat::LinearRgbF32) }
+                    .with_output_profile(p),
+            )
             .unwrap_err();
         assert!(matches!(e, Error::InvalidArgument(_)), "{e}");
     }
@@ -627,7 +634,7 @@ mod tests {
                 output: OutputFormat::Rgba8,
                 demosaic: crate::Demosaic::HalfSize,
                 tone: crate::Tone::Standard,
-                ..Default::default()
+                ..DecodeOptions::new(OutputFormat::Rgba8)
             }
             .with_output_profile(OutputProfile::new(cs.icc_profile()));
             let mut forced = folded.clone();

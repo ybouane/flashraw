@@ -150,7 +150,7 @@ for (const file of fixtures) {
     });
 
     test('scalar backend gives the same pixels', async () => {
-      const f = await decodeRaw(file, { backend: 'cpu' });
+      const f = await decodeRaw(file, { output: 'raw-u16', backend: 'cpu' });
       assert.equal(fnv1a64U16(f.data), ref.hash_full);
       assert.equal(f.backend.simd, 'scalar');
     });
@@ -195,9 +195,9 @@ for (const file of fixtures) {
     test('region and tile decodes match the full frame', async () => {
       const raw = await FlashRaw.openFile(file);
       try {
-        const full = await raw.decode();
+        const full = await raw.decode({ output: 'raw-u16' });
         const r = { x: 34, y: 18, width: 100, height: 60 };
-        const reg = await raw.decodeRegion(r);
+        const reg = await raw.decodeRegion(r, { output: 'raw-u16' });
         assert.equal(reg.width, r.width);
         assert.equal(reg.height, r.height);
         assert.deepEqual(reg.origin, { x: r.x, y: r.y });
@@ -210,12 +210,12 @@ for (const file of fixtures) {
         const tiles = raw.tiles;
         assert.ok(tiles.length >= 1);
         const t = tiles[tiles.length - 1];
-        const tf = await raw.decodeTile(t.index);
+        const tf = await raw.decodeTile(t.index, { output: 'raw-u16' });
         assert.equal(tf.width, t.rect.width);
         assert.equal(tf.height, t.rect.height);
         assert.deepEqual(tf.origin, { x: t.rect.x, y: t.rect.y });
         assert.equal(tf.data[0], full.data[(t.rect.y * full.width + t.rect.x) * cpp]);
-        await assert.rejects(raw.decodeTile(tiles.length), { kind: 'InvalidArgument' });
+        await assert.rejects(raw.decodeTile(tiles.length, { output: 'raw-u16' }), { kind: 'InvalidArgument' });
       } finally {
         raw.close();
       }
@@ -302,7 +302,7 @@ describe('inputs', () => {
       const m = await readMetadata(input);
       assert.equal(m.rawWidth, ref.width, Object.prototype.toString.call(input));
     }
-    const f = await decodeRaw(new Blob([buf]));
+    const f = await decodeRaw(new Blob([buf]), { output: 'raw-u16' });
     assert.equal(fnv1a64U16(f.data), ref.hash_full);
   });
 
@@ -323,7 +323,7 @@ describe('inputs', () => {
         });
       }
     }
-    const f = await decodeRaw(new Flaky([buf]));
+    const f = await decodeRaw(new Flaky([buf]), { output: 'raw-u16' });
     assert.equal(fnv1a64U16(f.data), ref.hash_full);
   });
 
@@ -331,7 +331,7 @@ describe('inputs', () => {
     const copy = new Uint8Array(buf);
     const raw = await FlashRaw.open(copy);
     copy.fill(0);
-    const f = await raw.decode();
+    const f = await raw.decode({ output: 'raw-u16' });
     raw.close();
     assert.equal(fnv1a64U16(f.data), ref.hash_full);
   });
@@ -359,17 +359,17 @@ describe('backends', () => {
   test('gpu falls back to CPU with a clear reason, or errors with fallback: "error"', async () => {
     const raw = await FlashRaw.openFile(file);
     try {
-      const f = await raw.decode({ backend: 'gpu' });
+      const f = await raw.decode({ output: 'raw-u16', backend: 'gpu' });
       assert.equal(f.backend.requested, 'gpu');
       assert.equal(f.backend.kind, 'cpu');
       assert.match(f.backend.fallbackReason, /without the `gpu` feature/);
       assert.equal(fnv1a64U16(f.data), expected['canon-5d3-mlv.dng'].hash_full);
-      const err = await raw.decode({ backend: 'webgpu', fallback: 'error' }).catch((e) => e);
+      const err = await raw.decode({ output: 'raw-u16', backend: 'webgpu', fallback: 'error' }).catch((e) => e);
       assert.ok(err instanceof GpuUnavailableError);
       assert.ok(err instanceof FlashRawError);
       assert.equal(err.kind, 'GpuUnavailable');
-      await assert.rejects(raw.decode({ backend: 'gpu', fallback: 'maybe' }), { kind: 'InvalidArgument' });
-      const simd = await raw.decode({ backend: 'cpu-simd' });
+      await assert.rejects(raw.decode({ output: 'raw-u16', backend: 'gpu', fallback: 'maybe' }), { kind: 'InvalidArgument' });
+      const simd = await raw.decode({ output: 'raw-u16', backend: 'cpu-simd' });
       assert.equal(simd.backend.requested, 'cpu-simd');
       assert.equal(simd.backend.fallbackReason, null);
     } finally {
@@ -384,7 +384,7 @@ describe('zero-copy', () => {
 
   test('zeroCopy frames view WASM memory until freed', async () => {
     const raw = await FlashRaw.openFile(file);
-    const f = await raw.decode({ zeroCopy: true });
+    const f = await raw.decode({ output: 'raw-u16', zeroCopy: true });
     assert.equal(f.zeroCopy, true);
     assert.equal(f.timings.copyMs, 0);
     assert.equal(fnv1a64U16(f.data), ref.hash_full);
@@ -395,7 +395,7 @@ describe('zero-copy', () => {
     const detached = f.detach();
     assert.equal(f.zeroCopy, false);
     assert.equal(fnv1a64U16(detached), ref.hash_full);
-    const g = await raw.decode({ zeroCopy: true });
+    const g = await raw.decode({ output: 'raw-u16', zeroCopy: true });
     g.free();
     assert.throws(() => g.data, { kind: 'Closed' });
     g.free(); // idempotent

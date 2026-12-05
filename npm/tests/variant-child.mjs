@@ -31,7 +31,7 @@ for (const file of process.argv.slice(2)) {
     }
   }
   if (raw.tiles.length > 1) {
-    const f = await raw.decodeTile(raw.tiles.length - 1);
+    const f = await raw.decodeTile(raw.tiles.length - 1, { output: 'raw-u16' });
     h.lastTile = fnv1a64U16(f.data);
   }
   raw.close();

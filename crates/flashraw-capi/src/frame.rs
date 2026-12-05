@@ -42,7 +42,7 @@ pub(crate) fn default_decode_options() -> flashraw_decode_options {
     flashraw_decode_options {
         size: std::mem::size_of::<flashraw_decode_options>() as u32,
         backend: flashraw_backend::FLASHRAW_BACKEND_AUTO as i32,
-        output: flashraw_output_format::FLASHRAW_OUTPUT_RAW_U16 as i32,
+        output: flashraw_output_format::FLASHRAW_OUTPUT_UNSPECIFIED as i32,
         demosaic: flashraw_demosaic::FLASHRAW_DEMOSAIC_AUTO as i32,
         corruption_policy: flashraw_corruption_policy::FLASHRAW_CORRUPTION_RECOVER as i32,
         threads: 0,
@@ -59,7 +59,7 @@ pub(crate) fn default_decode_options() -> flashraw_decode_options {
         color_space: flashraw_color_space::FLASHRAW_COLOR_SPACE_SRGB as i32,
         intent: flashraw_rendering_intent::FLASHRAW_INTENT_PERCEPTUAL as i32,
         black_point_compensation: 0,
-        highlights: 0,
+        highlights: flashraw_highlights::FLASHRAW_HIGHLIGHTS_AUTO as i32,
         output_profile: std::ptr::null(),
         output_profile_len: 0,
         white_balance: 0,
@@ -72,7 +72,7 @@ pub(crate) fn default_decode_options() -> flashraw_decode_options {
         cancel: std::ptr::null(),
         luma_noise_reduction: 0.0,
         chroma_noise_reduction: 0.0,
-        tone: flashraw_tone::FLASHRAW_TONE_STANDARD as i32,
+        tone: flashraw_tone::FLASHRAW_TONE_AUTO as i32,
         reserved2: 0,
         apply_gain_table_map: 0,
         reserved3: 0,
@@ -174,8 +174,10 @@ pub(crate) fn to_decode_options(
     Ok(d)
 }
 
-/// Decode the sensor data of `file` into a new frame (`*out`; NULL on failure). `opts` may
-/// be NULL for the defaults (raw 16-bit samples, all cores, recover policy).
+/// Decode `file` into a new frame (`*out`; NULL on failure). `opts` says what to produce
+/// (`flashraw_decode_options_init()`, then set `output`): the output has no default, so NULL
+/// options fail with `FLASHRAW_ERROR_INVALID_ARGUMENT`, as does a setting that does not apply to
+/// the output.
 ///
 /// Safe to call concurrently on the same file from several threads.
 ///
@@ -264,6 +266,39 @@ pub unsafe extern "C" fn flashraw_frame_cpp(frame: *const flashraw_frame) -> u32
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn flashraw_frame_bits_per_sample(frame: *const flashraw_frame) -> u32 {
     with_frame(frame, 0, |f| Ok(f.frame.bits_per_sample as u32))
+}
+
+/// What the finished photo does after a linear RGB frame: multiply the linear values by
+/// `2^exposure`, then apply the tone curve, `count` pairs of `(input, output)` from 0 to 1 to
+/// interpolate linearly. Writes `exposure`, `points` (the pairs, owned by the frame) and `count`
+/// (any of which may be NULL) and returns true; false, writing nothing, for frames without such a
+/// hint (other outputs, preview frames, camera profiles with their own tone curve).
+///
+/// # Safety
+/// `frame` must be NULL or a live frame; `exposure`, `points` and `count` NULL or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn flashraw_frame_tone_hint(
+    frame: *const flashraw_frame,
+    exposure: *mut f64,
+    points: *mut *const f32,
+    count: *mut usize,
+) -> bool {
+    with_frame(frame, false, |f| {
+        let Some(hint) = &f.frame.tone_hint else { return Ok(false) };
+        // SAFETY: each pointer is NULL or writable (the function's contract).
+        unsafe {
+            if let Some(p) = exposure.as_mut() {
+                *p = hint.exposure;
+            }
+            if let Some(p) = points.as_mut() {
+                *p = hint.curve.as_ptr().cast();
+            }
+            if let Some(p) = count.as_mut() {
+                *p = hint.curve.len();
+            }
+        }
+        Ok(true)
+    })
 }
 
 /// EXIF orientation (1-8) still to apply for display (1 for RGBA8, which has it applied).

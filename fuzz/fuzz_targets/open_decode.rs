@@ -3,7 +3,7 @@
 //! account for what they filled, and a strict decode that succeeds must equal the
 //! recovered decode, with no warnings.
 #![no_main]
-use flashraw::{CorruptionPolicy, DecodeOptions, FlashRaw, Limits, Rect};
+use flashraw::{OutputFormat, CorruptionPolicy, DecodeOptions, FlashRaw, Limits, Rect};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
@@ -14,7 +14,7 @@ fuzz_target!(|data: &[u8]| {
         for p in raw.previews() {
             let _ = raw.preview_bytes(p);
         }
-        let opts = |corruption_policy| DecodeOptions { limits, threads: Some(1), corruption_policy, ..Default::default() };
+        let opts = |corruption_policy| DecodeOptions { limits, threads: Some(1), corruption_policy, ..DecodeOptions::new(OutputFormat::RawU16) };
         let strict = raw.decode(opts(CorruptionPolicy::Strict));
         if let Err(e) = &strict {
             if let Some(t) = e.truncation() {

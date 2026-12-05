@@ -2,7 +2,7 @@
 
 use crate::color::ColorSpace;
 use crate::icc::{OutputProfile, RenderingIntent};
-use flashraw_core::{CameraProfile, CancelToken, Limits, Rect};
+use flashraw_core::{CameraProfile, CancelToken, Error, Limits, Rect, Result};
 
 /// Execution backend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
@@ -93,12 +93,11 @@ impl Backend {
 }
 
 /// What the decode produces.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum OutputFormat {
     /// Sensor samples as stored (u16, or f32 for floating-point DNG). No processing.
-    #[default]
     RawU16,
     /// Sensor samples converted to f32 without normalisation.
     RawF32,
@@ -150,6 +149,20 @@ impl OutputFormat {
     /// [`crate::RawFrame::orientation`].
     pub fn applies_orientation(self) -> bool {
         matches!(self.host_equivalent(), OutputFormat::Rgba8 | OutputFormat::Rgb16)
+    }
+    /// True for the outputs of the sensor data itself (`raw-u16`, `raw-f32`, `normalized`):
+    /// one sample per photosite, no colour processing.
+    pub fn is_sensor(self) -> bool {
+        !self.is_rgb()
+    }
+    /// True for the demosaiced outputs in linear light (`linear-rgb`, `linear-rgb-f16`,
+    /// `linear-rgb16`), for applications that do their own tone mapping.
+    pub fn is_linear_rgb(self) -> bool {
+        self.rgb_encoding().is_some_and(|e| !e.oriented())
+    }
+    /// True for the finished, viewable outputs (`rgba8`, `rgb16`).
+    pub fn is_display(self) -> bool {
+        self.rgb_encoding().is_some_and(|e| e.oriented())
     }
     /// True for the demosaiced RGB outputs (host or GPU-resident).
     pub fn is_rgb(self) -> bool {
@@ -258,13 +271,17 @@ pub enum Demosaic {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum Highlights {
-    /// Clamp each channel to the white level after white balance. Partly clipped pixels keep
-    /// a colour cast (usually magenta or yellow). The default.
+    /// The recommended handling, today [`Highlights::Clip`] for every output (the other modes
+    /// have drawbacks on coloured light sources or run on the CPU only). The default; it may
+    /// change between minor versions.
     #[default]
+    Auto,
+    /// Clamp each channel to the white level after white balance. Partly clipped pixels keep
+    /// a colour cast (usually magenta or yellow).
     Clip,
     /// Pixels with a channel at or near saturation fade smoothly to a neutral white, which
-    /// removes the colour cast around blown highlights. CPU only (the GPU backend decodes on
-    /// the CPU for it).
+    /// removes the colour cast around blown highlights. It also turns saturated colours (a lit
+    /// yellow sign, a blue lamp) white. Runs on the CPU and the GPU.
     Neutral,
     /// Hue-preserving: pixels that exceed the white level after white balance (a channel with a
     /// large multiplier, not yet at sensor saturation) are scaled down together instead of
@@ -289,6 +306,10 @@ pub enum Highlights {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum Tone {
+    /// [`Tone::Standard`] for the display outputs (`rgba8`, `rgb16`), [`Tone::Linear`] for the
+    /// linear outputs. The default.
+    #[default]
+    Auto,
     /// No tone curve: the linear values, as exposed, go through the transfer curve of the output
     /// colour space only (a colourimetric rendering; it looks darker and flatter than the
     /// renderings of cameras). The output of FlashRaw before 0.5.0.
@@ -302,8 +323,8 @@ pub enum Tone {
     /// go through the curve, the middle one keeps its place between them, in linear ProPhoto
     /// RGB). Not applied with a [`DecodeOptions::camera_profile`] that has its own tone curve.
     /// Runs on the CPU and the GPU.
-    /// [Design note](https://github.com/ybouane/flashraw/blob/main/docs/design/tone.md). The default.
-    #[default]
+    /// [Design note](https://github.com/ybouane/flashraw/blob/main/docs/design/tone.md).
+    /// Display outputs only; what linear outputs report in [`crate::RawFrame::tone_hint`].
     Standard,
 }
 
@@ -392,12 +413,23 @@ impl CorruptionPolicy {
     }
 }
 
-/// Options for [`crate::FlashRaw::decode`].
+/// Options for [`crate::FlashRaw::decode`]: start from [`DecodeOptions::new`] with the output you
+/// want and change what you need.
+///
+/// ```
+/// use flashraw::{DecodeOptions, OutputFormat};
+/// let photo = DecodeOptions::new(OutputFormat::Rgba8);
+/// let linear = DecodeOptions { exposure: 0.5, ..DecodeOptions::new(OutputFormat::LinearRgbF16) };
+/// ```
+///
+/// Settings that do not apply to the output are an error when decoding (see
+/// [`DecodeOptions::new`]). Two exceptions apply to every output but only matter to some:
+/// `crop` (sensor outputs are never cropped) and `apply_opcodes`.
 #[derive(Debug, Clone)]
 pub struct DecodeOptions {
     /// Execution backend. Default: [`Backend::Auto`].
     pub backend: Backend,
-    /// What the decode produces. Default: [`OutputFormat::RawU16`].
+    /// What the decode produces. Required ([`DecodeOptions::new`]).
     pub output: OutputFormat,
     /// Worker threads. `None` (the default) uses all cores (the global thread pool);
     /// `Some(1)` decodes single-threaded on the calling thread; `Some(n)` uses a pool of `n`
@@ -413,10 +445,10 @@ pub struct DecodeOptions {
     pub crop: bool,
     /// Demosaic algorithm for RGB outputs. Default: [`Demosaic::Auto`].
     pub demosaic: Demosaic,
-    /// Clipped highlights of RGB outputs. Default: [`Highlights::Clip`].
+    /// Clipped highlights of RGB outputs. Default: [`Highlights::Auto`].
     pub highlights: Highlights,
-    /// Tone of the display outputs ([`OutputFormat::Rgba8`], [`OutputFormat::Rgb16`]; the
-    /// linear outputs ignore it). Default: [`Tone::Standard`].
+    /// Tone of the display outputs ([`OutputFormat::Rgba8`], [`OutputFormat::Rgb16`]). Linear
+    /// outputs take only [`Tone::Linear`] or [`Tone::Auto`]. Default: [`Tone::Auto`].
     pub tone: Tone,
     /// White balance of RGB outputs. Default: [`WhiteBalanceMode::AsShot`].
     pub white_balance: WhiteBalanceMode,
@@ -459,7 +491,7 @@ pub struct DecodeOptions {
     /// without this option, so apply the same exposure, and the file's tone curve
     /// (`ProfileToneCurve`), afterwards. `exposure`, `black_point` and `white_point` come after the
     /// gain, and values may exceed white. Files without a map are unchanged. The display outputs
-    /// follow [`DecodeOptions::tone`] instead and raw outputs never change;
+    /// apply the map as part of their tone, so there the option is an error, as for sensor outputs;
     /// [`OutputFormat::LinearRgb16`] is rejected, since the integer range would clip the result.
     /// With a [`DecodeOptions::camera_profile`], the profile's rendering applies the map as it does
     /// for the display outputs.
@@ -543,17 +575,28 @@ impl DecodeOptions {
     }
 }
 
-impl Default for DecodeOptions {
-    fn default() -> Self {
+impl DecodeOptions {
+    /// The options of a decode to `output`, everything else at its default. There is no
+    /// `Default`: the output says what a decode is for, and with it what the other settings do.
+    ///
+    /// | Output | Family | Defaults |
+    /// |---|---|---|
+    /// | `Rgba8`, `Rgb16` | finished photo | auto demosaic and highlights, standard tone |
+    /// | `LinearRgbF32`, `LinearRgbF16`, `LinearRgb16` | linear light | auto demosaic and highlights, no tone |
+    /// | `RawU16`, `RawF32`, `NormalizedF32` | sensor data | as stored; no colour settings apply |
+    ///
+    /// A setting that does not apply to the output's family fails the decode with
+    /// [`crate::Error::InvalidArgument`] instead of being ignored.
+    pub fn new(output: OutputFormat) -> Self {
         DecodeOptions {
             backend: Backend::Auto,
-            output: OutputFormat::RawU16,
+            output,
             threads: None,
             region: None,
             crop: true,
-            demosaic: Demosaic::Bilinear,
-            highlights: Highlights::Clip,
-            tone: Tone::Standard,
+            demosaic: Demosaic::Auto,
+            highlights: Highlights::Auto,
+            tone: Tone::Auto,
             white_balance: WhiteBalanceMode::AsShot,
             white_balance_multipliers: None,
             noise_reduction: NoiseReduction::Auto,
@@ -573,6 +616,56 @@ impl Default for DecodeOptions {
             camera_profile: None,
             cancel: None,
         }
+    }
+
+    /// Check that every setting applies to the output, and replace the `Auto` highlights and
+    /// tone by what they stand for.
+    pub(crate) fn resolved(mut self) -> Result<Self> {
+        let out = self.output;
+        let sensor = out.is_sensor();
+        let display = out.is_display();
+        // Settings that were given and would not do anything.
+        let colour = [
+            ("demosaic", self.demosaic != Demosaic::Auto),
+            ("highlights", self.highlights != Highlights::Auto),
+            ("tone", self.tone != Tone::Auto),
+            ("white_balance", self.white_balance != WhiteBalanceMode::AsShot),
+            ("white_balance_multipliers", self.white_balance_multipliers.is_some()),
+            ("noise_reduction", self.noise_reduction != NoiseReduction::Auto),
+            ("luma_noise_reduction", self.luma_noise_reduction != 0.0),
+            ("chroma_noise_reduction", self.chroma_noise_reduction != 0.0),
+            ("chromatic_aberration", self.chromatic_aberration),
+            ("apply_gain_table_map", self.apply_gain_table_map),
+            ("exposure", self.exposure != 0.0),
+            ("black_point", self.black_point != 0.0),
+            ("white_point", self.white_point != 1.0),
+            ("preview_fallback", self.preview_fallback),
+            ("color_space", self.color_space != ColorSpace::Srgb),
+            ("output_profile", self.output_profile.is_some()),
+            ("camera_profile", self.camera_profile.is_some()),
+        ];
+        let not_applicable = |name: &str, why: &str| {
+            Err(Error::InvalidArgument(format!("`{name}` does not apply to {} output: {why}", out.name())))
+        };
+        if sensor {
+            if let Some((name, _)) = colour.iter().find(|(_, given)| *given) {
+                return not_applicable(name, "sensor data is returned without colour processing");
+            }
+        } else if display {
+            if self.apply_gain_table_map {
+                return not_applicable("apply_gain_table_map", "the display outputs apply the map with their tone");
+            }
+        } else if self.tone == Tone::Standard {
+            return not_applicable("tone", "linear outputs have no tone curve (see RawFrame::tone_hint)");
+        }
+        // Sensor outputs keep the `Auto`s, so that resolving twice gives the same options.
+        if !sensor && self.highlights == Highlights::Auto {
+            self.highlights = Highlights::Clip;
+        }
+        if !sensor && self.tone == Tone::Auto {
+            self.tone = if display { Tone::Standard } else { Tone::Linear };
+        }
+        Ok(self)
     }
 }
 
@@ -637,6 +730,7 @@ impl Highlights {
     /// Parse a highlight mode name (`clip`, `neutral`, `blend`, `reconstruct`; case-insensitive).
     pub fn parse(s: &str) -> Option<Self> {
         Some(match s.to_ascii_lowercase().as_str() {
+            "auto" => Highlights::Auto,
             "clip" => Highlights::Clip,
             "neutral" => Highlights::Neutral,
             "blend" => Highlights::Blend,
@@ -648,6 +742,7 @@ impl Highlights {
     /// Canonical name, accepted by [`Highlights::parse`].
     pub fn name(self) -> &'static str {
         match self {
+            Highlights::Auto => "auto",
             Highlights::Clip => "clip",
             Highlights::Neutral => "neutral",
             Highlights::Blend => "blend",
@@ -660,6 +755,7 @@ impl Tone {
     /// Parse a tone name (`linear`, `standard`; case-insensitive).
     pub fn parse(s: &str) -> Option<Self> {
         Some(match s.to_ascii_lowercase().as_str() {
+            "auto" => Tone::Auto,
             "linear" => Tone::Linear,
             "standard" => Tone::Standard,
             _ => return None,
@@ -669,6 +765,7 @@ impl Tone {
     /// Canonical name, accepted by [`Tone::parse`].
     pub fn name(self) -> &'static str {
         match self {
+            Tone::Auto => "auto",
             Tone::Linear => "linear",
             Tone::Standard => "standard",
         }

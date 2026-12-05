@@ -38,7 +38,7 @@ class _RawFile:
     def close(self) -> None: ...
     def decode(
         self,
-        output: str = "raw-u16",
+        output: str,
         backend: str = "auto",
         threads: Optional[int] = None,
         region: Optional[Tuple[int, int, int, int]] = None,
@@ -55,7 +55,7 @@ class _RawFile:
         output_profile: Optional[bytes] = None,
         intent: str = "perceptual",
         black_point_compensation: bool = False,
-        highlights: str = "clip",
+        highlights: str = "auto",
         white_balance: str = "as-shot",
         camera_profile: Optional[bytes] = None,
         camera_profile_embedded: bool = False,
@@ -64,7 +64,7 @@ class _RawFile:
         white_balance_multipliers: Optional[Tuple[float, float, float]] = None,
         luma_noise_reduction: float = 0.0,
         chroma_noise_reduction: float = 0.0,
-        tone: str = "standard",
+        tone: str = "auto",
         cancel: Optional[CancelToken] = None,
         apply_gain_table_map: bool = False,
     ) -> Tuple[npt.NDArray[Any], Dict[str, Any]]: ...

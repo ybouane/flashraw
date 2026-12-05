@@ -133,13 +133,13 @@ def test_rgb_encodings_and_levels(mlv_path: pathlib.Path) -> None:
 
 def test_multichannel_raw_output_shape() -> None:
     with flashraw.open(fixture_path("canon-5d3-lossy.dng")) as raw:
-        f = raw.decode()
+        f = raw.decode("raw-u16")
     assert f.channels == 3 and f.array.shape == (f.height, f.width, 3)
 
 
 def test_raw_hashes_match_expected(fixture_name: str) -> None:
     with flashraw.open(fixture_path(fixture_name)) as raw:
-        f = raw.decode()
+        f = raw.decode("raw-u16")
     exp = EXPECTED[fixture_name]
     assert f.array.dtype == np.uint16
     assert format(flashraw._flashraw.fnv1a64(f.array), "016x") == exp["hash_full"]
@@ -147,7 +147,7 @@ def test_raw_hashes_match_expected(fixture_name: str) -> None:
 
 def test_frame_fields(mlv_path: pathlib.Path) -> None:
     with flashraw.open(mlv_path) as raw:
-        f = raw.decode()
+        f = raw.decode("raw-u16")
         m = raw.metadata
     assert f.metadata is m
     assert f.origin == (0, 0)
@@ -169,16 +169,16 @@ def test_frame_fields(mlv_path: pathlib.Path) -> None:
 
 def test_region_and_active_crop(mlv_path: pathlib.Path) -> None:
     with flashraw.open(mlv_path) as raw:
-        full = raw.decode().array
+        full = raw.decode("raw-u16").array
         for region in (flashraw.Rect(10, 20, 64, 32), (10, 20, 64, 32), {"x": 10, "y": 20, "width": 64, "height": 32}):
-            f = raw.decode(region=region)
+            f = raw.decode("raw-u16", region=region)
             assert f.array.shape == (32, 64)
             assert f.origin == (10, 20)
             np.testing.assert_array_equal(f.array, full[20:52, 10:74])
         f = raw.decode_region((0, 0, 16, 16), "normalized")
         assert f.array.shape == (16, 16) and f.array.dtype == np.float32
         a = raw.frame_info.active_area
-        f = raw.decode(crop="active")
+        f = raw.decode("raw-u16", crop="active")
         assert f.array.shape == (a.height, a.width)
         assert f.origin == (a.x, a.y)
 
@@ -188,25 +188,25 @@ def test_tiles() -> None:
         assert raw.capabilities.random_access.kind == "tiles"
         tiles = raw.tiles
         assert len(tiles) == raw.capabilities.tiles > 1
-        full = raw.decode().array
+        full = raw.decode("raw-u16").array
         t = tiles[1]
-        f = raw.decode_tile(1)
+        f = raw.decode_tile(1, "raw-u16")
         assert f.origin == (t.rect.x, t.rect.y)
         np.testing.assert_array_equal(f.array, full[t.rect.slices])
 
 
 def test_options(mlv_path: pathlib.Path) -> None:
     with flashraw.open(mlv_path) as raw:
-        ref = raw.decode().array
+        ref = raw.decode("raw-u16").array
         for backend in flashraw.BACKENDS[:3]:
-            np.testing.assert_array_equal(raw.decode(backend=backend).array, ref)
-        np.testing.assert_array_equal(raw.decode(threads=1).array, ref)
-        assert raw.decode(threads=2).stats.backend.threads == 2
+            np.testing.assert_array_equal(raw.decode("raw-u16", backend=backend).array, ref)
+        np.testing.assert_array_equal(raw.decode("raw-u16", threads=1).array, ref)
+        assert raw.decode("raw-u16", threads=2).stats.backend.threads == 2
         half = raw.decode("linear-rgb", demosaic="half-size")
         assert half.width <= ref.shape[1] // 2 + 1
         uncropped = raw.decode("rgba8", crop=False)
         assert uncropped.array.ndim == 3
-        raw.decode(apply_opcodes=False, corruption_policy="strict")
+        raw.decode("raw-u16", apply_opcodes=False, corruption_policy="strict")
 
 
 def test_previews(mlv_path: pathlib.Path) -> None:
@@ -235,7 +235,7 @@ def test_previews(mlv_path: pathlib.Path) -> None:
 
 def test_inputs(mlv_path: pathlib.Path) -> None:
     data = mlv_path.read_bytes()
-    ref = flashraw.open(mlv_path).decode().array
+    ref = flashraw.open(mlv_path).decode("raw-u16").array
     sources = {
         "str path": (str(mlv_path), "mapped"),
         "pathlib": (mlv_path, "mapped"),
@@ -251,14 +251,14 @@ def test_inputs(mlv_path: pathlib.Path) -> None:
         with flashraw.open(src) as raw:
             assert raw.source == kind, name
             assert raw.byte_length == len(data), name
-            np.testing.assert_array_equal(raw.decode().array, ref, err_msg=name)
+            np.testing.assert_array_equal(raw.decode("raw-u16").array, ref, err_msg=name)
     with open(mlv_path, "rb") as fh:
         with flashraw.open(fh) as raw:
             assert raw.source == "borrowed"
-            np.testing.assert_array_equal(raw.decode().array, ref)
+            np.testing.assert_array_equal(raw.decode("raw-u16").array, ref)
     with open(mlv_path, "rb") as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as mm:
         with flashraw.open(mm) as raw:
-            np.testing.assert_array_equal(raw.decode().array, ref)
+            np.testing.assert_array_equal(raw.decode("raw-u16").array, ref)
 
 
 def test_detect_and_supports(mlv_path: pathlib.Path) -> None:
@@ -288,7 +288,7 @@ def test_to_pil(mlv_path: pathlib.Path) -> None:
         assert img.size == (f.width, f.height) and img.mode == "RGBA"
         np.testing.assert_array_equal(np.asarray(img), f.array)
         with pytest.raises(flashraw.InvalidArgumentError):
-            raw.decode().to_pil()
+            raw.decode("raw-u16").to_pil()
         p = raw.preview()
         assert p is not None and p.to_pil().size == (p.info.width, p.info.height)
 
@@ -307,12 +307,12 @@ def test_exif_and_xmp(mlv_path: pathlib.Path) -> None:
 
 def test_context_manager_closes(mlv_path: pathlib.Path) -> None:
     with flashraw.open(mlv_path) as raw:
-        frame = raw.decode()
+        frame = raw.decode("raw-u16")
         assert not raw.closed
     assert raw.closed
     assert "closed" in repr(raw)
     for call in (
-        lambda: raw.decode(),
+        lambda: raw.decode("raw-u16"),
         lambda: raw.preview_bytes(),
         lambda: raw.capabilities,
         lambda: raw.format,
@@ -340,7 +340,7 @@ def test_closing_borrowed_input_releases_it(mlv_path: pathlib.Path) -> None:
 
 def test_limits(mlv_path: pathlib.Path) -> None:
     with pytest.raises(flashraw.LimitExceededError):
-        flashraw.open(mlv_path, max_samples=1000).decode()
+        flashraw.open(mlv_path, max_samples=1000).decode("raw-u16")
     for src in (mlv_path, mlv_path.read_bytes()):
         with pytest.raises(flashraw.LimitExceededError):
             flashraw.open(src, max_dimension=100)
@@ -349,3 +349,14 @@ def test_limits(mlv_path: pathlib.Path) -> None:
 def test_public_names() -> None:
     for name in flashraw.__all__:
         assert hasattr(flashraw, name), name
+
+
+def test_tone_hint(mlv_path: pathlib.Path) -> None:
+    with flashraw.open(mlv_path) as raw:
+        linear = raw.decode("linear-rgb", demosaic="half-size")
+        hint = linear.tone_hint
+        assert isinstance(hint, flashraw.ToneHint)
+        assert len(hint.curve) == 257 and hint.curve[0] == (0.0, 0.0) and abs(hint.curve[-1][1] - 1.0) < 1e-6
+        assert all(a[0] < b[0] and a[1] <= b[1] + 1e-6 for a, b in zip(hint.curve, hint.curve[1:]))
+        for output in ("rgba8", "raw-u16"):
+            assert raw.decode(output).tone_hint is None

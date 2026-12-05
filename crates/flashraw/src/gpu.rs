@@ -78,6 +78,7 @@ pub fn calibrate() -> Result<(GpuCalibration, CpuCosts)> {
 /// What [`Backend::Auto`] would choose for this file and options (`None` when the
 /// decision does not involve the GPU at all, e.g. raw outputs or tiny frames).
 pub fn auto_decision(raw: &FlashRaw<'_>, opts: &DecodeOptions) -> Option<Decision> {
+    let opts = &opts.clone().resolved().ok()?;
     let mut w = workload(raw, opts)?;
     let ctx = flashraw_gpu::context().ok()?;
     // Frames beyond one storage binding run tiled; the cost model charges the bands.
@@ -179,10 +180,10 @@ pub fn ahd_spec(info: &FrameInfo, origin: (u32, u32)) -> Option<flashraw_gpu::Ed
 fn select(raw: &FlashRaw<'_>, opts: &DecodeOptions) -> Result<Option<(Arc<GpuContext>, Option<String>)>> {
     let resident = opts.output.is_gpu_resident();
     let base = opts.output.host_equivalent();
-    // The PPG and RCD demosaics, the highlight modes, the white balance modes, the edge-aware
-    // demosaic's smoothing levels, the chromatic aberration correction and camera profiles run on
-    // the CPU only.
-    if (opts.highlights != crate::Highlights::Clip
+    // The PPG and RCD demosaics, the `blend` and `reconstruct` highlight modes, the white balance
+    // modes, the edge-aware demosaic's smoothing levels, the chromatic aberration correction and
+    // camera profiles run on the CPU only.
+    if (matches!(opts.highlights, crate::Highlights::Blend | crate::Highlights::Reconstruct)
         || matches!(opts.demosaic, crate::Demosaic::Ppg | crate::Demosaic::Rcd)
         || opts.white_balance != crate::WhiteBalanceMode::AsShot
         || opts.white_balance_multipliers.is_some()
@@ -193,7 +194,7 @@ fn select(raw: &FlashRaw<'_>, opts: &DecodeOptions) -> Result<Option<(Arc<GpuCon
     {
         if resident {
             return Err(Error::NotAvailable(
-                "GPU-resident RGB output with the PPG or RCD demosaic, highlight modes, white balance modes, a noise level, chromatic aberration correction or a camera profile".into(),
+                "GPU-resident RGB output with the PPG or RCD demosaic, the blend or reconstruct highlight modes, white balance modes, a noise level, chromatic aberration correction or a camera profile".into(),
             ));
         }
         return Ok(None);
@@ -304,7 +305,8 @@ impl FlashRaw<'_> {
     /// waited on synchronously; also usable on native). Uses the GPU path (call
     /// `flashraw::gpu::init().await` first in the browser), except for host outputs that a
     /// DNG opcode list changes: those are decoded by the CPU pipeline, like [`FlashRaw::decode`].
-    pub async fn decode_gpu_async(&self, mut opts: DecodeOptions) -> Result<RawFrame> {
+    pub async fn decode_gpu_async(&self, opts: DecodeOptions) -> Result<RawFrame> {
+        let mut opts = opts.resolved()?;
         opts.demosaic = opts.demosaic.resolve_for(self.frame_info().cfa.as_ref(), opts.noise_reduction);
         if !opts.output.is_gpu_resident()
             && (opts.output_profile.is_some()
@@ -489,6 +491,7 @@ async fn run(
                 edge,
                 crop,
                 half_size: opts.demosaic == crate::Demosaic::HalfSize,
+                neutral_highlights: opts.highlights == crate::Highlights::Neutral,
                 wb: params.wb,
                 cam_to_rgb: params.cam_to_rgb,
                 orientation: params.orientation,
@@ -622,6 +625,7 @@ async fn run(
         source: crate::FrameSource::Sensor,
         color_space: output.as_ref().map_or(crate::ColorSpace::Srgb, |o| o.color_space),
         icc: output.as_ref().and_then(|o| o.profile_for(opts.output)),
+        tone_hint: raw.tone_hint(opts),
     })
 }
 

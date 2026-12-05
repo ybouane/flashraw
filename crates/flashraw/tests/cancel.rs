@@ -18,7 +18,9 @@ fn small() -> Vec<u8> {
 }
 
 fn opts(output: OutputFormat, demosaic: Demosaic, threads: Option<usize>) -> DecodeOptions {
-    DecodeOptions { output, demosaic, threads, backend: Backend::Cpu, ..Default::default() }
+    // Sensor outputs take no demosaic.
+    let demosaic = if output.is_sensor() { Demosaic::Auto } else { demosaic };
+    DecodeOptions { output, demosaic, threads, backend: Backend::Cpu, ..DecodeOptions::new(output) }
 }
 
 fn bytes_of(f: &flashraw::RawFrame) -> Vec<u8> {
@@ -76,7 +78,7 @@ fn a_token_cancelled_before_the_decode_stops_it_at_once() {
     let token = CancelToken::new();
     token.cancel();
     let region = flashraw::Rect { x: 0, y: 0, width: 64, height: 64 };
-    let e = raw.decode_region(region, DecodeOptions::default().with_cancel(token)).unwrap_err();
+    let e = raw.decode_region(region, DecodeOptions::new(OutputFormat::RawU16).with_cancel(token)).unwrap_err();
     assert!(e.is_cancelled());
 }
 
@@ -152,8 +154,8 @@ fn one_token_stops_several_decodes_and_leaves_no_state_behind() {
     // A cancelled decode on this thread leaves nothing behind for the next one.
     let t = CancelToken::new();
     t.cancel();
-    assert!(raw.decode(DecodeOptions::default().with_cancel(t)).is_err());
-    assert!(raw.decode(DecodeOptions::default()).is_ok());
+    assert!(raw.decode(DecodeOptions::new(OutputFormat::RawU16).with_cancel(t)).is_err());
+    assert!(raw.decode(DecodeOptions::new(OutputFormat::RawU16)).is_ok());
 }
 
 #[test]
@@ -169,7 +171,7 @@ fn cancelling_is_not_recovered_as_a_corrupt_file() {
         corruption_policy: CorruptionPolicy::Recover,
         preview_fallback: true,
         output: OutputFormat::Rgba8,
-        ..Default::default()
+        ..DecodeOptions::new(OutputFormat::Rgba8)
     }
     .with_cancel(token);
     assert!(raw.decode(o).unwrap_err().is_cancelled());

@@ -165,7 +165,7 @@ fn main() {
             if host == OutputFormat::RawU16 && !packed {
                 continue; // nothing to compare: entropy decoding is CPU-only
             }
-            let o = |backend, output| DecodeOptions { backend, output, demosaic, ..Default::default() };
+            let o = |backend, output| DecodeOptions { backend, output, demosaic, ..DecodeOptions::new(output) };
             let cpu = bench(&raw, &o(Backend::CpuSimd, host), iters);
             let gpu = bench(&raw, &o(Backend::Gpu, host), iters);
             let res = bench(&raw, &o(Backend::Gpu, resident), iters);

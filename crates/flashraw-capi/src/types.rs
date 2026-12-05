@@ -29,8 +29,10 @@ pub enum flashraw_backend {
 #[repr(i32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum flashraw_output_format {
-    /// Sensor samples as stored, `uint16_t` (floating-point data is scaled to 16 bits). The
-    /// default.
+    /// Not chosen yet (what `flashraw_decode_options_init()` sets): `flashraw_decode()` fails
+    /// with `FLASHRAW_ERROR_INVALID_ARGUMENT` until an output is set.
+    FLASHRAW_OUTPUT_UNSPECIFIED = -1,
+    /// Sensor samples as stored, `uint16_t` (floating-point data is scaled to 16 bits).
     FLASHRAW_OUTPUT_RAW_U16 = 0,
     /// Sensor samples as `float`, not normalised.
     FLASHRAW_OUTPUT_RAW_F32 = 1,
@@ -104,10 +106,9 @@ pub enum flashraw_noise_reduction {
 #[repr(i32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum flashraw_highlights {
-    /// Clamp each channel at the white level; partly clipped pixels keep a colour cast. The default.
+    /// Clamp each channel at the white level; partly clipped pixels keep a colour cast.
     FLASHRAW_HIGHLIGHTS_CLIP = 0,
-    /// Fade pixels at or near sensor saturation to white. CPU only (the GPU backend decodes on
-    /// the CPU for it).
+    /// Fade pixels at or near sensor saturation to white.
     FLASHRAW_HIGHLIGHTS_NEUTRAL = 1,
     /// Scale pixels that exceed the white level after white balance down together (keeps their
     /// colour); pixels at or near sensor saturation fade to white. CPU only.
@@ -115,6 +116,9 @@ pub enum flashraw_highlights {
     /// Rebuild clipped channels from the unclipped ones with a model fitted on the frame. CPU
     /// only.
     FLASHRAW_HIGHLIGHTS_RECONSTRUCT = 3,
+    /// The recommended handling, today clip; it may change between minor versions. The default
+    /// (`flashraw_decode_options_init`).
+    FLASHRAW_HIGHLIGHTS_AUTO = 4,
 }
 
 /// Tone of the display outputs (`flashraw_decode_options.tone`).
@@ -128,8 +132,11 @@ pub enum flashraw_tone {
     /// camera database measured for the model), then an S-curve that lifts the mid-tones and rolls
     /// the highlights off to white, without shifting hues: a natural
     /// photographic look. Applies to `FLASHRAW_OUTPUT_RGBA8` and `FLASHRAW_OUTPUT_RGB16`; skipped with a
-    /// camera profile that has its own tone curve. The default (`flashraw_decode_options_init`).
+    /// camera profile that has its own tone curve.
     FLASHRAW_TONE_STANDARD = 1,
+    /// Standard for the display outputs, none for the linear ones. The default
+    /// (`flashraw_decode_options_init`).
+    FLASHRAW_TONE_AUTO = 2,
 }
 
 /// Behaviour on truncated or corrupt sensor data (`flashraw_decode_options.corruption_policy`).
@@ -454,7 +461,7 @@ pub struct flashraw_open_options {
     pub size: u32,
     /// Maximum width or height of a decoded image (0 = default, 65535).
     pub max_dimension: u32,
-    /// Maximum number of samples in a decoded image (0 = default, 1.2 billion).
+    /// Maximum number of samples in a decoded image (0 = default, 320 million).
     pub max_samples: u64,
     /// Sigma X3F files: how much of the CAMF block to read. 0 (default): what developing
     /// needs; 1: nothing (`flashraw_file_camf()` finds none); 2: all of it, alongside the
@@ -466,7 +473,8 @@ pub struct flashraw_open_options {
 }
 
 /// Options for `flashraw_decode()` (size-versioned input struct; see
-/// `flashraw_decode_options_init()`). Pass NULL for the defaults.
+/// `flashraw_decode_options_init()`). Set `output` after the init: it has no default, so NULL
+/// options make `flashraw_decode()` fail.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct flashraw_decode_options {
@@ -562,7 +570,7 @@ pub struct flashraw_decode_options {
     /// colour noise reduction raw developers apply by default. Runs on the CPU and on the GPU
     /// backend.
     pub chroma_noise_reduction: f32,
-    /// `flashraw_tone` of the display outputs. Default `FLASHRAW_TONE_STANDARD` (1), also for callers
+    /// `flashraw_tone` of the display outputs. Default `FLASHRAW_TONE_AUTO` (2), also for callers
     /// built against a header without this field.
     pub tone: i32,
     /// Reserved, zero. (It was the padding at the end of the previous layout on 64-bit targets,
@@ -672,6 +680,11 @@ pub(crate) fn backend_from(v: i32) -> FfiResult<Backend> {
 
 pub(crate) fn output_from(v: i32) -> FfiResult<OutputFormat> {
     Ok(match v {
+        -1 => {
+            return Err(FfiError::invalid(
+                "`output` is not set (flashraw_output_format): choose what the decode produces".to_string(),
+            ));
+        }
         0 => OutputFormat::RawU16,
         1 => OutputFormat::RawF32,
         2 => OutputFormat::NormalizedF32,
@@ -755,6 +768,7 @@ pub(crate) fn tone_from(v: i32) -> FfiResult<flashraw::Tone> {
     Ok(match v {
         0 => flashraw::Tone::Linear,
         1 => flashraw::Tone::Standard,
+        2 => flashraw::Tone::Auto,
         _ => return Err(FfiError::invalid(format!("unknown tone {v}"))),
     })
 }
@@ -765,6 +779,7 @@ pub(crate) fn highlights_from(v: i32) -> FfiResult<flashraw::Highlights> {
         1 => flashraw::Highlights::Neutral,
         2 => flashraw::Highlights::Blend,
         3 => flashraw::Highlights::Reconstruct,
+        4 => flashraw::Highlights::Auto,
         _ => return Err(FfiError::invalid(format!("unknown highlights {v}"))),
     })
 }

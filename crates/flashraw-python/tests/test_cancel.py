@@ -50,9 +50,9 @@ def test_cancelled_before_the_decode(raw: flashraw.RawFile) -> None:
     assert "Cancelled" in flashraw.ERROR_KINDS
     # Other entry points that take decode options.
     with pytest.raises(flashraw.CancelledError):
-        raw.decode_region((0, 0, 64, 64), cancel=token)
+        raw.decode_region((0, 0, 64, 64), "raw-u16", cancel=token)
     with pytest.raises(flashraw.CancelledError):
-        raw.decode_tile(0, cancel=token)
+        raw.decode_tile(0, "raw-u16", cancel=token)
     # The file is still usable, and the next decode with a fresh token works.
     assert raw.decode("rgba8", cancel=flashraw.CancelToken()).array.shape[2] == 4
 

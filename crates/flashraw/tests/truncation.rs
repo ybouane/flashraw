@@ -5,7 +5,9 @@
 //! points: exactly at the end of the data, one byte short, mid-sample, mid-strip, with
 //! a strip or tile starting past the end of the file, and with ranges that overflow.
 
-use flashraw::{CorruptReason, CorruptionPolicy, DataUnit, DecodeOptions, Error, FlashRaw, RawFrame, Rect};
+use flashraw::{
+    CorruptReason, CorruptionPolicy, DataUnit, DecodeOptions, Error, FlashRaw, OutputFormat, RawFrame, Rect,
+};
 
 const W: u32 = 64;
 const H: u32 = 48;
@@ -176,7 +178,7 @@ fn ljpeg() -> Vec<u8> {
 }
 
 fn opts(policy: CorruptionPolicy) -> DecodeOptions {
-    DecodeOptions { corruption_policy: policy, threads: Some(2), ..Default::default() }
+    DecodeOptions { corruption_policy: policy, threads: Some(2), ..DecodeOptions::new(OutputFormat::RawU16) }
 }
 
 fn decode(data: &[u8], policy: CorruptionPolicy) -> flashraw::Result<RawFrame> {
@@ -189,7 +191,7 @@ fn strict_err(data: &[u8]) -> Error {
 
 #[test]
 fn recover_is_the_default() {
-    assert_eq!(DecodeOptions::default().corruption_policy, CorruptionPolicy::Recover);
+    assert_eq!(DecodeOptions::new(OutputFormat::RawU16).corruption_policy, CorruptionPolicy::Recover);
 }
 
 #[test]

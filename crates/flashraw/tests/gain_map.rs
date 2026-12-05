@@ -54,7 +54,7 @@ fn opts() -> DecodeOptions {
         output: OutputFormat::Rgb16,
         demosaic: Demosaic::Bilinear,
         backend: Backend::Cpu,
-        ..Default::default()
+        ..DecodeOptions::new(OutputFormat::Rgb16)
     }
 }
 
@@ -110,7 +110,13 @@ fn a_uniform_gain_is_exposure_before_the_curve() {
         assert_eq!(decode(&doubled, o.clone()), decode(&plain, o));
     }
     let raw = |bytes: &[u8]| {
-        FlashRaw::open(bytes).unwrap().decode(DecodeOptions::default()).unwrap().as_u16().unwrap().to_vec()
+        FlashRaw::open(bytes)
+            .unwrap()
+            .decode(DecodeOptions::new(OutputFormat::RawU16))
+            .unwrap()
+            .as_u16()
+            .unwrap()
+            .to_vec()
     };
     assert_eq!(raw(&doubled), raw(&plain));
 }
@@ -219,12 +225,13 @@ fn linear_outputs_apply_the_map_on_request() {
         let off = off_by(&floats(&doubled, denoised.clone()), &floats(&plain, denoised), 2.0);
         assert!(off < 2e-3, "{output:?} with noise reduction: {off}");
     }
-    // Display and raw outputs do not change with the option.
-    for o in [opts(), DecodeOptions::default()] {
-        assert_eq!(decode(&doubled, DecodeOptions { apply_gain_table_map: true, ..o.clone() }), decode(&doubled, o));
+    // The option means nothing for display and raw outputs: asking is an error.
+    let raw = FlashRaw::open(&doubled[..]).unwrap();
+    for o in [opts(), DecodeOptions::new(OutputFormat::RawU16)] {
+        let e = raw.decode(DecodeOptions { apply_gain_table_map: true, ..o }).unwrap_err();
+        assert!(e.to_string().contains("apply_gain_table_map"), "{e}");
     }
     // The integer linear output would clip.
-    let raw = FlashRaw::open(&doubled[..]).unwrap();
     let e = raw.decode(linear(OutputFormat::LinearRgb16)).unwrap_err();
     assert_eq!(e.kind(), "InvalidArgument", "{e}");
 }

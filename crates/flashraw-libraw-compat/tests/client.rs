@@ -194,8 +194,13 @@ fn c_client_on_corpus_sample() {
         let (_, out) = run_client(&exe, &["--no-process"], chunk);
         for (f, m) in chunk.iter().zip(&out) {
             let decodes = flashraw::FlashRaw::open_path(f).ok().and_then(|r| {
-                (r.frame_info().width <= 65535 && r.frame_info().height <= 65535)
-                    .then(|| r.decode(flashraw::DecodeOptions { apply_opcodes: false, ..Default::default() }).ok())?
+                (r.frame_info().width <= 65535 && r.frame_info().height <= 65535).then(|| {
+                    r.decode(flashraw::DecodeOptions {
+                        apply_opcodes: false,
+                        ..flashraw::DecodeOptions::new(flashraw::OutputFormat::RawU16)
+                    })
+                    .ok()
+                })?
             });
             let Some(frame) = decodes else { continue };
             assert_eq!(m.get("unpack").map(String::as_str), Some("0"), "{}: {m:?}", f.display());

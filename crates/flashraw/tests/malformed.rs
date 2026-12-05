@@ -135,7 +135,7 @@ fn exercise(data: &[u8]) -> Result<(), String> {
                         check_error(&e)?;
                     }
                 }
-                let opts = DecodeOptions { limits, threads: Some(2), ..Default::default() };
+                let opts = DecodeOptions { limits, threads: Some(2), ..DecodeOptions::new(OutputFormat::RawU16) };
                 check_decode(&raw.decode(opts.clone()))?;
                 check_decode(&raw.decode_region(flashraw::Rect::new(1, 1, 7, 5), opts))
             }
@@ -158,7 +158,7 @@ fn baseline_fixtures_decode() {
     for (name, d) in [("uncompressed", uncompressed_dng()), ("ljpeg", ljpeg_dng())] {
         let bytes = d.build();
         let raw = FlashRaw::open(&bytes[..]).unwrap_or_else(|e| panic!("{name}: {e}"));
-        let f = raw.decode(DecodeOptions::default()).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let f = raw.decode(DecodeOptions::new(OutputFormat::RawU16)).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(f.as_u16().unwrap(), &samples()[..], "{name}");
     }
 }
@@ -173,10 +173,11 @@ fn truncated_payload() {
         // A payload truncated mid-stream is never silent garbage: an error under the
         // strict policy, a frame flagged incomplete (with warnings) under the default.
         let raw = FlashRaw::open(&full[..full.len() - 200]).expect("metadata parses without the payload");
-        let strict = DecodeOptions { corruption_policy: CorruptionPolicy::Strict, ..Default::default() };
+        let strict =
+            DecodeOptions { corruption_policy: CorruptionPolicy::Strict, ..DecodeOptions::new(OutputFormat::RawU16) };
         let e = raw.decode(strict).expect_err("truncated payload must fail under Strict");
         assert!(e.truncation().is_some(), "{e}");
-        let f = raw.decode(DecodeOptions::default()).expect("recovered by default");
+        let f = raw.decode(DecodeOptions::new(OutputFormat::RawU16)).expect("recovered by default");
         assert!(f.is_incomplete() && !f.warnings().is_empty());
     }
 }
@@ -185,10 +186,11 @@ fn truncated_payload() {
 fn invalid_offsets_and_counts() {
     let mut d = uncompressed_dng();
     d.set(0x0111, 4, 1, longs(&[0xFFFF_FFF0]));
-    let strict = DecodeOptions { corruption_policy: CorruptionPolicy::Strict, ..Default::default() };
+    let strict =
+        DecodeOptions { corruption_policy: CorruptionPolicy::Strict, ..DecodeOptions::new(OutputFormat::RawU16) };
     let r = FlashRaw::open(&d.build()[..]).and_then(|r| r.decode(strict));
     assert!(r.is_err_and(|e| e.truncation().is_some_and(|t| t.starts_beyond_eof())));
-    let f = FlashRaw::open(&d.build()[..]).and_then(|r| r.decode(DecodeOptions::default())).unwrap();
+    let f = FlashRaw::open(&d.build()[..]).and_then(|r| r.decode(DecodeOptions::new(OutputFormat::RawU16))).unwrap();
     assert!(f.is_incomplete());
     let mut d = uncompressed_dng();
     d.set(0x0117, 4, 1, longs(&[u32::MAX]));
@@ -221,7 +223,7 @@ fn huge_dimensions_and_overflow() {
         d.set(0x0101, 4, 1, longs(&[h]));
         let bytes = d.build();
         exercise(&bytes).unwrap();
-        let r = FlashRaw::open(&bytes[..]).and_then(|r| r.decode(DecodeOptions::default()));
+        let r = FlashRaw::open(&bytes[..]).and_then(|r| r.decode(DecodeOptions::new(OutputFormat::RawU16)));
         assert!(r.is_err(), "{w}x{h} must be rejected");
     }
     // Tile sizes that overflow tile-count arithmetic.
@@ -257,7 +259,7 @@ fn hostile_tile_sizes() {
         for (bps, float) in [(16, false), (32, true), (16, true)] {
             let bytes = tiled_deflate(tw, th, bps, float).build();
             exercise(&bytes).unwrap();
-            let r = FlashRaw::open(&bytes[..]).and_then(|r| r.decode(DecodeOptions::default()));
+            let r = FlashRaw::open(&bytes[..]).and_then(|r| r.decode(DecodeOptions::new(OutputFormat::RawU16)));
             assert!(r.is_err(), "tile {tw}x{th} bps {bps} float {float} must be rejected");
         }
     }
@@ -502,13 +504,13 @@ fn dng_opcode_lists() {
     d.entries[n].2 = d.entries[n].3.len() as u32;
     let bytes = d.build();
     let raw = FlashRaw::open(&bytes[..]).unwrap();
-    let on = raw.decode(DecodeOptions::default()).unwrap();
-    let off = raw.decode(DecodeOptions { apply_opcodes: false, ..Default::default() }).unwrap();
+    let on = raw.decode(DecodeOptions::new(OutputFormat::RawU16)).unwrap();
+    let off = raw.decode(DecodeOptions { apply_opcodes: false, ..DecodeOptions::new(OutputFormat::RawU16) }).unwrap();
     let (a, b) = (on.as_u16().unwrap(), off.as_u16().unwrap());
     assert!(a.iter().zip(b).all(|(x, y)| *x == *y * 2)); // samples stay below 32768
     assert!(on.stats.opcodes.iter().any(|n| n.contains("applied MapTable")), "{:?}", on.stats.opcodes);
     // Region decodes use whole-buffer coordinates.
-    let r = raw.decode_region(flashraw::Rect::new(3, 2, 5, 4), DecodeOptions::default()).unwrap();
+    let r = raw.decode_region(flashraw::Rect::new(3, 2, 5, 4), DecodeOptions::new(OutputFormat::RawU16)).unwrap();
     assert_eq!(r.as_u16().unwrap()[0], b[2 * W as usize + 3] * 2);
 
     // List 2: rows scaled by 0.5 on normalised output; raw output untouched.
@@ -525,7 +527,11 @@ fn dng_opcode_lists() {
     let raw = FlashRaw::open(&bytes[..]).unwrap();
     let norm = |apply| {
         let f = raw
-            .decode(DecodeOptions { output: OutputFormat::NormalizedF32, apply_opcodes: apply, ..Default::default() })
+            .decode(DecodeOptions {
+                output: OutputFormat::NormalizedF32,
+                apply_opcodes: apply,
+                ..DecodeOptions::new(OutputFormat::NormalizedF32)
+            })
             .unwrap();
         match f.data {
             RawPixelData::F32(v) => v,
@@ -534,16 +540,16 @@ fn dng_opcode_lists() {
     };
     let (a, b) = (norm(true), norm(false));
     assert!(a.iter().zip(&b).all(|(x, y)| (x - y * 0.5).abs() < 1e-6));
-    let raw_out = raw.decode(DecodeOptions::default()).unwrap();
+    let raw_out = raw.decode(DecodeOptions::new(OutputFormat::RawU16)).unwrap();
     assert_eq!(raw_out.as_u16().unwrap(), &samples()[..]);
     // RGB output takes the staged path and still succeeds.
-    raw.decode(DecodeOptions { output: OutputFormat::Rgba8, ..Default::default() }).unwrap();
+    raw.decode(DecodeOptions { output: OutputFormat::Rgba8, ..DecodeOptions::new(OutputFormat::Rgba8) }).unwrap();
 
     // Garbage lists are reported and ignored.
     let mut d = uncompressed_dng();
     d.set(0xC740, 7, 12, vec![0, 0, 0, 9, 1, 2, 3, 4, 5, 6, 7, 8]);
     let bytes = d.build();
-    let f = FlashRaw::open(&bytes[..]).unwrap().decode(DecodeOptions::default()).unwrap();
+    let f = FlashRaw::open(&bytes[..]).unwrap().decode(DecodeOptions::new(OutputFormat::RawU16)).unwrap();
     assert_eq!(f.as_u16().unwrap(), &samples()[..]);
     assert!(f.stats.opcodes.iter().any(|n| n.contains("OpcodeList1: not applied")), "{:?}", f.stats.opcodes);
     exercise(&bytes).unwrap();

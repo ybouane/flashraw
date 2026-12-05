@@ -16,7 +16,11 @@ fn corpus() -> Option<PathBuf> {
 
 /// Mean R, G, B of the central 20% of an RGBA8 development.
 fn centre_mean(raw: &FlashRaw) -> [f64; 3] {
-    let opts = DecodeOptions { output: OutputFormat::Rgba8, demosaic: Demosaic::HalfSize, ..Default::default() };
+    let opts = DecodeOptions {
+        output: OutputFormat::Rgba8,
+        demosaic: Demosaic::HalfSize,
+        ..DecodeOptions::new(OutputFormat::Rgba8)
+    };
     let f = raw.decode(opts).unwrap();
     let px = f.as_u8().unwrap();
     let (w, h) = (f.width as usize, f.height as usize);
@@ -63,7 +67,7 @@ fn camera_balanced_images_develop_like_full_size() {
         assert!(rs.frame_info().white_balance_applied, "{small}: white balance not marked as applied");
         assert!(rs.frame_info().white_balance.is_some(), "{small}: as-shot multipliers kept");
         assert!(!rf.frame_info().white_balance_applied, "{full}");
-        let raw = rs.decode(DecodeOptions::default()).unwrap();
+        let raw = rs.decode(DecodeOptions::new(OutputFormat::RawU16)).unwrap();
         assert!(raw.white_balance_applied && raw.white_balance.is_some(), "{small}: raw frame");
         let (a, b) = (centre_mean(&rs), centre_mean(&rf));
         let ok = if small.starts_with("Sony") {

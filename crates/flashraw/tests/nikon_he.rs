@@ -34,8 +34,8 @@ fn one_thread_and_many_give_the_same_buffer() {
     let files = he_files(&corpus);
     for path in files.iter().step_by(3) {
         let raw = FlashRaw::open_path(path).unwrap();
-        let one = raw.decode(DecodeOptions { threads: Some(1), ..Default::default() }).unwrap();
-        let many = raw.decode(DecodeOptions::default()).unwrap();
+        let one = raw.decode(DecodeOptions { threads: Some(1), ..DecodeOptions::new(OutputFormat::RawU16) }).unwrap();
+        let many = raw.decode(DecodeOptions::new(OutputFormat::RawU16)).unwrap();
         let (a, b) = (one.as_u16().unwrap(), many.as_u16().unwrap());
         assert_eq!((one.width, one.height), (many.width, many.height));
         assert!(a == b, "{}: threads differ", path.display());
@@ -95,7 +95,7 @@ fn damaged_streams_fail_the_decode_but_not_the_open() {
         assert!(!raw.previews().is_empty(), "{name}");
         for policy in [CorruptionPolicy::Recover, CorruptionPolicy::Strict] {
             for output in [OutputFormat::RawU16, OutputFormat::Rgba8] {
-                let opts = DecodeOptions { output, corruption_policy: policy, ..Default::default() };
+                let opts = DecodeOptions { output, corruption_policy: policy, ..DecodeOptions::new(output) };
                 let e = raw.decode(opts).expect_err(&format!("{name}: {policy:?}"));
                 assert!(matches!(e, Error::CorruptFile { .. }), "{name}: {e}");
             }

@@ -288,13 +288,77 @@ The workflows in `.github/workflows/` define builds for Linux ARM64, macOS x86-6
 (wheels, the C library, the LibRaw shim) but run only on manual dispatch and have not been run
 regularly; Windows paths are untested. See [docs/testing.md](docs/testing.md).
 
+## 🔬 What happens to your file
+
+Every decode starts by reading the file (camera details and the embedded JPEG preview need nothing
+more) and unpacking the sensor data. What you ask for decides how far the processing goes:
+
+| You ask for | You get |
+|---|---|
+| `raw-u16`, `raw-f32` | the sensor values as stored: one colour per pixel |
+| `normalized` | the same, rescaled so black is 0 and white is 1 |
+| `linear-rgb`, `linear-rgb-f16`, `linear-rgb16` | a full-colour image in linear light, for your own processing |
+| `rgba8`, `rgb16` | a finished, viewable photo |
+
+There is no default output: you say what you want.
+
+### What happens for each output
+
+✅ by default · ⚙️ only if you ask · — never. Steps are in order.
+
+| Step | raw | normalized | linear | finished |
+|---|---|---|---|---|
+| Unpack the sensor data | ✅ | ✅ | ✅ | ✅ |
+| DNG corrections stored in the file (bad pixels, shading) ¹ | ✅ partly | ✅ partly | ✅ | ✅ |
+| Set black and white levels | — | ✅ | ✅ | ✅ |
+| Fix lateral chromatic aberration (estimated from the image) | — | — | ⚙️ | ⚙️ |
+| Demosaic: fill in the two missing colours of each pixel | — | — | ✅ | ✅ |
+| White balance | — | — | ✅ | ✅ |
+| Highlight handling ² | — | — | ✅ | ✅ |
+| Convert to standard colours (sRGB unless you pick another space) | — | — | ✅ | ✅ |
+| DNG camera profile | — | — | ⚙️ | ⚙️ |
+| Noise reduction | — | — | ⚙️ | ⚙️ |
+| DNG gain map (local tone mapping of phone DNGs) | — | — | ⚙️ ³ | ✅ |
+| Your exposure, black point and white point | — | — | ⚙️ | ⚙️ |
+| Camera brightness offset and tone curve ⁴ | — | — | — | ✅ |
+| Display encoding (sRGB gamma, or your ICC profile) | — | — | — ⁵ | ✅ |
+| Crop to the picture area | — | — | ✅ | ✅ |
+| Rotate upright | — | — | — | ✅ |
+
+¹ DNG opcode lists; `apply_opcodes: false` turns them off. Geometric opcodes are not applied.
+² Clipping each channel by default; see the table of settings.
+³ Float outputs (`linear-rgb`, `linear-rgb-f16`) only.
+⁴ Linear frames report what would happen here (`tone_hint`), so you can continue yourself.
+⁵ Linear output stays linear; an ICC profile with a matrix converts its colours.
+
+### Default settings
+
+| Setting | Default | What it means | Other choices |
+|---|---|---|---|
+| `demosaic` | `auto` | AHD on Bayer sensors, edge-aware on X-Trans, bilinear otherwise | `bilinear` (fastest), `half-size`, `edge-aware`, `ahd`, `ppg`, `rcd` |
+| `white_balance` | `as-shot` | the camera's balance | `daylight`, `auto`, your own multipliers |
+| `highlights` | `auto` (today `clip`) | each channel is clipped at white | `neutral`, `blend`, `reconstruct` |
+| `color_space` | sRGB | | Display P3, Adobe RGB, ProPhoto, Rec. 2020, ICC profile |
+| `tone` | `standard` on finished photos | brightness offset and a gentle S-curve | `linear` (none) |
+| noise reduction | off | | luma and chroma strengths from 0 to 1 |
+| `crop` | on | the camera's picture area | off |
+| `limits` | 320 million samples, 65,535 pixels per side | a 200 MP mosaic, or 100 MP stored as three colours | raise them for larger files |
+| backend and threads | automatic, all cores | | CPU, SIMD, GPU; any thread count |
+
+A setting that does not apply to the output you asked for (a tone curve on sensor data, say) is an
+error, not silently ignored. Some choices run on the CPU only: the `blend` and `reconstruct`
+highlight modes, the `daylight` and `auto` white balances, PPG and RCD, camera profiles and the
+chromatic aberration correction; the GPU backend decodes on the CPU for them. What the file
+contains matters too: Foveon and monochrome files need no demosaic, and damaged files are decoded
+as far as possible with a warning ([below](#truncated-and-corrupt-sensor-data)).
+
 ## 🚀 Quick start
 
 ### 🦀 Rust
 
 ```toml
 [dependencies]
-flashraw = "0.1"
+flashraw = "0.7"
 ```
 
 ```rust
@@ -311,11 +375,10 @@ fn main() -> flashraw::Result<()> {
         std::fs::write("preview.jpg", raw.preview_bytes(p)?)?;
     }
 
-    // Sensor data:
+    // Sensor data: start from the output you want, change what you need.
     let frame = raw.decode(DecodeOptions {
         backend: Backend::Auto,
-        output: OutputFormat::RawU16,
-        ..Default::default()
+        ..DecodeOptions::new(OutputFormat::RawU16)
     })?;
     println!(
         "{}x{} CFA {:?} black {:?} white {:?} via {}",
@@ -323,8 +386,8 @@ fn main() -> flashraw::Result<()> {
         frame.white_level.values, frame.stats().backend.decode
     );
 
-    // Display-ready RGBA8 (bilinear demosaic, as-shot WB, colour matrix, sRGB, orientation):
-    let rgba = raw.decode(DecodeOptions { output: OutputFormat::Rgba8, ..Default::default() })?;
+    // A finished photo: demosaic, as-shot white balance, colour matrix, tone, sRGB, upright.
+    let rgba = raw.decode(DecodeOptions::new(OutputFormat::Rgba8))?;
     Ok(())
 }
 ```
@@ -337,7 +400,7 @@ Other entry points: `decode_region(rect, opts)`, `decode_tile(index, opts)`,
 `capabilities()`, `previews()` / `thumbnail()` / `decode_preview_rgb()`,
 `flashraw::read_metadata(bytes)`, `flashraw::supports(bytes)`.
 
-Output formats: `RawU16` (default), `RawF32`, `NormalizedF32` (black-subtracted,
+Output formats (there is no default): `RawU16`, `RawF32`, `NormalizedF32` (black-subtracted,
 white-scaled), linear sRGB-primaries RGB as `LinearRgbF32`, `LinearRgbF16` (half floats,
 half the memory) or `LinearRgb16`, and display-ready sRGB as `Rgba8` or `Rgb16` (16-bit,
 orientation applied; with a standard tone by default, `Tone::Linear` for none). RGB outputs take
@@ -355,7 +418,7 @@ import flashraw
 
 with flashraw.open("photo.NEF") as raw:
     print(raw.metadata.camera.name, raw.metadata.exposure.iso)
-    sensor = raw.decode().array                  # numpy uint16 (h, w), zero-copy
+    sensor = raw.decode("raw-u16").array         # numpy uint16 (h, w), zero-copy
     rgba = raw.decode(output="rgba8").array      # numpy uint8 (h, w, 4), display-ready
 ```
 
@@ -436,10 +499,10 @@ cargo install flashraw-cli --features gpu,jpegxl    # + GPU backend (`--backend 
 
 flashraw info photo.CR3                     # summary (--json for machine output)
 flashraw dump-metadata photo.ARW            # everything, as JSON
-flashraw decode photo.NEF out.raw           # raw u16 samples (.pgm/.tiff also supported)
+flashraw decode photo.NEF out.raw --output raw-u16   # sensor samples (.pgm/.tiff also supported)
 flashraw decode photo.RAF out.jpg --output rgba8 --profile
-flashraw decode photo.DNG tile.pgm --tile 12
-flashraw decode photo.DNG crop.pgm --region 1000,800,512,512
+flashraw decode photo.DNG tile.pgm --output raw-u16 --tile 12
+flashraw decode photo.DNG crop.pgm --output raw-u16 --region 1000,800,512,512
 flashraw preview photo.CR2 preview.jpg      # embedded full-size JPEG
 flashraw thumbnail photo.CR2 thumb.jpg
 flashraw benchmark photo.NEF --iterations 10 --threads 8
@@ -449,11 +512,14 @@ flashraw supported                          # format/mode support matrix
 flashraw camera-db validate|generate|compare|stats|coverage|crops|probe
 ```
 
-Options of `decode` and `benchmark` (`flashraw decode --help` is authoritative):
+Options of `decode` and `benchmark` (`flashraw decode --help` is authoritative; `decode` needs
+`--output`):
 `--format`, `--backend auto|cpu|simd|gpu`,
 `--output raw-u16|raw-f32|normalized|linear-rgb|linear-rgb16|linear-rgb-f16|rgba8|rgb16`,
-`--region x,y,w,h`, `--tile N`, `--threads N`, `--demosaic bilinear|half`, `--no-opcodes`,
+`--region x,y,w,h`, `--tile N`, `--threads N`, `--demosaic auto|bilinear|half|ahd|edge-aware|ppg|rcd`,
+`--highlights auto|clip|neutral|blend|reconstruct`, `--no-opcodes`, `--gain-table-map`,
 `--exposure EV`, `--black-point V`, `--white-point V`, `--tone standard|linear`, `--strict`, `--preview-fallback`,
+`--max-samples N`,
 `--color-space srgb|display-p3|adobe-rgb|prophoto|rec2020`, `--output-profile FILE.icc`,
 `--intent perceptual|relative|saturation|absolute`, `--bpc`, `--profile`, `--json`. Names differ
 slightly between bindings: [docs/api-names.md](docs/api-names.md).
@@ -531,8 +597,8 @@ FlashRaw follows semver. The public API is everything documented at the crate ro
 - Result and metadata structs (`RawFrame`, `RawMetadata`, `FrameInfo`,
   `DecodeStatistics`, `Limits`, ...) are `#[non_exhaustive]`: read their fields; build
   `Limits` with `Limits::default().with_max_samples(..)`.
-- Build `DecodeOptions` with `..Default::default()` (new options are added as fields
-  with backwards-compatible defaults, e.g. `corruption_policy`).
+- Build `DecodeOptions` from `DecodeOptions::new(output)`, changing fields with struct update
+  syntax (new options are added as fields with backwards-compatible defaults).
 - `Error::CorruptFile` and its structured cause (`CorruptReason`, `Truncation`,
   `DataUnit`) and `DecodeWarning` are `#[non_exhaustive]`; read them through their
   fields and `Error::truncation()` / `Error::corrupt_reason()`.

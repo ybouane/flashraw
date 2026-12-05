@@ -25,7 +25,11 @@ fn corpus() -> Option<PathBuf> {
 }
 
 fn opts(policy: CorruptionPolicy) -> DecodeOptions {
-    DecodeOptions { output: OutputFormat::RawU16, corruption_policy: policy, ..Default::default() }
+    DecodeOptions {
+        output: OutputFormat::RawU16,
+        corruption_policy: policy,
+        ..DecodeOptions::new(OutputFormat::RawU16)
+    }
 }
 
 /// Geometry and sensor-data extent of a complete file.

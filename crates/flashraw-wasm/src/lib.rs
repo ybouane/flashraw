@@ -126,7 +126,7 @@ mod bindings {
             "threads": cfg!(feature = "threads"),
             "jpegxl": cfg!(feature = "jpegxl"),
             "threadCount": thread_count(),
-            "maxSamples": api::DEFAULT_MAX_SAMPLES,
+            "maxSamples": flashraw::Limits::default().max_samples,
         })
         .to_string()
     }

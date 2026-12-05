@@ -8,7 +8,7 @@ fn fixture(name: &str) -> Vec<u8> {
 }
 
 fn opts(output: OutputFormat, profile: Option<CameraProfile>) -> DecodeOptions {
-    DecodeOptions { output, demosaic: Demosaic::HalfSize, camera_profile: profile, ..Default::default() }
+    DecodeOptions { output, demosaic: Demosaic::HalfSize, camera_profile: profile, ..DecodeOptions::new(output) }
 }
 
 fn means(v: &[f32]) -> [f64; 3] {
@@ -102,13 +102,14 @@ fn threads_and_backends_agree() {
 }
 
 #[test]
-fn raw_outputs_ignore_the_profile() {
+fn raw_outputs_refuse_the_profile() {
     let bytes = fixture("canon-5d3-lossy.dng");
     let raw = FlashRaw::open(&bytes[..]).unwrap();
     let profile = raw.embedded_camera_profile().unwrap();
-    let a = raw.decode(opts(OutputFormat::RawU16, None)).unwrap();
-    let b = raw.decode(opts(OutputFormat::RawU16, Some(profile))).unwrap();
-    assert_eq!(a.data, b.data);
+    let plain = DecodeOptions::new(OutputFormat::RawU16);
+    raw.decode(plain.clone()).unwrap();
+    let e = raw.decode(DecodeOptions { camera_profile: Some(profile), ..plain }).unwrap_err();
+    assert!(e.to_string().contains("camera_profile"), "{e}");
 }
 
 #[test]

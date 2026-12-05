@@ -35,7 +35,7 @@ fn ready() -> Option<Vec<PathBuf>> {
 }
 
 fn opts(backend: Backend, output: OutputFormat) -> DecodeOptions {
-    DecodeOptions { backend, output, ..Default::default() }
+    DecodeOptions { backend, output, ..DecodeOptions::new(output) }
 }
 
 fn rgba_close(a: &[u8], b: &[u8], what: &str) {
@@ -178,7 +178,7 @@ fn resident_outputs_require_gpu_backend() {
     let raw = FlashRaw::open_path(&files[0]).unwrap();
     assert!(raw.decode(opts(Backend::Cpu, OutputFormat::GpuRgba8)).is_err());
     // Default decode (Auto + RawU16) stays on the CPU.
-    let f = raw.decode(DecodeOptions::default()).unwrap();
+    let f = raw.decode(DecodeOptions::new(OutputFormat::RawU16)).unwrap();
     assert!(f.stats.backend.gpu_adapter.is_none());
 }
 
@@ -355,17 +355,31 @@ fn gpu_gain_table_map_matches_cpu() {
         let raw = FlashRaw::open(&bytes[..]).unwrap();
         assert!(raw.metadata().dng.as_ref().unwrap().gain_table_map.is_some());
         for (label, o) in [
-            ("bilinear", DecodeOptions { demosaic: Demosaic::Bilinear, ..Default::default() }),
-            ("half", DecodeOptions { demosaic: Demosaic::HalfSize, ..Default::default() }),
-            ("region", DecodeOptions { demosaic: Demosaic::Bilinear, region: Some(region), ..Default::default() }),
-            ("exposure", DecodeOptions { demosaic: Demosaic::Bilinear, exposure: -0.7, ..Default::default() }),
+            ("bilinear", DecodeOptions { demosaic: Demosaic::Bilinear, ..DecodeOptions::new(OutputFormat::RawU16) }),
+            ("half", DecodeOptions { demosaic: Demosaic::HalfSize, ..DecodeOptions::new(OutputFormat::RawU16) }),
+            (
+                "region",
+                DecodeOptions {
+                    demosaic: Demosaic::Bilinear,
+                    region: Some(region),
+                    ..DecodeOptions::new(OutputFormat::RawU16)
+                },
+            ),
+            (
+                "exposure",
+                DecodeOptions {
+                    demosaic: Demosaic::Bilinear,
+                    exposure: -0.7,
+                    ..DecodeOptions::new(OutputFormat::RawU16)
+                },
+            ),
             (
                 "noise",
                 DecodeOptions {
                     demosaic: Demosaic::Bilinear,
                     luma_noise_reduction: 0.4,
                     chroma_noise_reduction: 0.6,
-                    ..Default::default()
+                    ..DecodeOptions::new(OutputFormat::RawU16)
                 },
             ),
         ] {
@@ -384,7 +398,11 @@ fn gpu_gain_table_map_matches_cpu() {
                 raw.decode(DecodeOptions { tone: flashraw::Tone::Linear, backend: Backend::Cpu, ..o }).unwrap();
             assert!(linear.as_u16().unwrap() != a);
         }
-        let o = DecodeOptions { demosaic: Demosaic::Bilinear, backend: Backend::Gpu, ..Default::default() };
+        let o = DecodeOptions {
+            demosaic: Demosaic::Bilinear,
+            backend: Backend::Gpu,
+            ..DecodeOptions::new(OutputFormat::RawU16)
+        };
         let host = raw.decode(DecodeOptions { output: OutputFormat::Rgba8, ..o.clone() }).unwrap();
         let resident = raw.decode(DecodeOptions { output: OutputFormat::GpuRgba8, ..o.clone() }).unwrap();
         assert_eq!(resident.download().unwrap().as_u8(), host.as_u8());
@@ -405,5 +423,37 @@ fn gpu_gain_table_map_matches_cpu() {
             let held = raw.decode(DecodeOptions { output: OutputFormat::GpuLinearRgbF32, ..o }).unwrap();
             assert_eq!(held.download().unwrap().as_f32().map(<[f32]>::len), Some(b.len()));
         }
+    }
+}
+
+/// Neutral highlights on the GPU match the CPU, for each demosaic the GPU has.
+#[test]
+fn gpu_neutral_highlights_match_cpu() {
+    if !flashraw::gpu_available() {
+        eprintln!("skipped: no GPU adapter");
+        return;
+    }
+    // A white level inside the scene's range and a strong red balance.
+    let bytes = gain_map_dng(false, 1);
+    let mut bytes = bytes;
+    let entry = [0x1D, 0xC6, 4, 0, 1, 0, 0, 0];
+    let at = bytes.windows(8).position(|w| w == entry).expect("WhiteLevel entry") + 8;
+    bytes[at..at + 4].copy_from_slice(&24000u32.to_le_bytes());
+    let raw = FlashRaw::open(&bytes[..]).unwrap();
+    for demosaic in [Demosaic::Bilinear, Demosaic::HalfSize, Demosaic::Ahd, Demosaic::EdgeAware] {
+        let o = DecodeOptions {
+            demosaic,
+            highlights: flashraw::Highlights::Neutral,
+            tone: flashraw::Tone::Linear,
+            ..DecodeOptions::new(OutputFormat::Rgb16)
+        };
+        let cpu = raw.decode(DecodeOptions { backend: Backend::Cpu, ..o.clone() }).unwrap();
+        let gpu = raw.decode(DecodeOptions { backend: Backend::Gpu, ..o.clone() }).unwrap();
+        assert!(gpu.stats.stage_ms(Stage::GpuCompute) > 0.0, "{demosaic:?}: not run on the GPU");
+        let (a, b) = (cpu.as_u16().unwrap(), gpu.as_u16().unwrap());
+        let off = a.iter().zip(b).filter(|(x, y)| x.abs_diff(**y) > 200).count();
+        assert!(off * 200 <= a.len(), "{demosaic:?}: {off} samples far off");
+        let clip = raw.decode(DecodeOptions { highlights: flashraw::Highlights::Clip, backend: Backend::Cpu, ..o });
+        assert!(clip.unwrap().as_u16().unwrap() != a, "{demosaic:?}: neutral changed nothing here");
     }
 }

@@ -57,8 +57,8 @@ an unsupported-camera issue), and denial of service by a legitimately huge file 
 
 ## What you should do as a caller
 
-* **Set `Limits` for untrusted files.** The defaults (1.2 billion samples, 65,535 pixels per side) accommodate
-  400 MP medium-format sensors and can mean several gigabytes of memory for one decode. For user uploads
+* **Set `Limits` for untrusted files.** The defaults (320 million samples, 65,535 pixels per side) accommodate
+  200 MP sensors and can mean several gigabytes of memory for one decode. For user uploads
   use much smaller values, for example `Limits::default().with_max_samples(200_000_000)` in Rust,
   `max_samples=` in Python (`flashraw.open`), `{ limits: { maxSamples } }` in JavaScript.
 * **Bound `threads`** in services: `DecodeOptions::threads = Some(n)` (and the `threads` argument of the

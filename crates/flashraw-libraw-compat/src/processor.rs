@@ -499,8 +499,12 @@ pub fn unpack(d: &mut libraw_data_t, st: &mut State) -> c_int {
     let Some(raw) = st.raw.as_ref() else {
         return if st.info.is_some() { err::LIBRAW_INPUT_CLOSED } else { err::LIBRAW_OUT_OF_ORDER_CALL };
     };
-    let opts =
-        DecodeOptions { apply_opcodes: false, corruption_policy: CorruptionPolicy::Recover, ..Default::default() };
+    let opts = DecodeOptions {
+        apply_opcodes: false,
+        corruption_policy: CorruptionPolicy::Recover,
+        limits: crate::api::limits(),
+        ..DecodeOptions::new(flashraw::OutputFormat::RawU16)
+    };
     let frame = match raw.decode(opts) {
         Ok(f) => f,
         Err(e) => {

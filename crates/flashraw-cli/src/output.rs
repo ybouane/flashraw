@@ -366,14 +366,14 @@ pub fn benchmark(path: &Path, opts: &DecodeOptions, iterations: usize, as_json: 
     let mut last = None;
     // Warm-up (page cache, thread pool).
     {
-        let raw = FlashRaw::open(&bytes[..]).map_err(|e| e.to_string())?;
+        let raw = FlashRaw::open_with(&bytes[..], crate::limits()).map_err(|e| e.to_string())?;
         raw.decode(opts.clone()).map_err(|e| e.to_string())?;
     }
     for _ in 0..iterations {
         // Release the previous frame first so peak RSS reflects a single decode.
         drop(last.take());
         let t = std::time::Instant::now();
-        let raw = FlashRaw::open(&bytes[..]).map_err(|e| e.to_string())?;
+        let raw = FlashRaw::open_with(&bytes[..], crate::limits()).map_err(|e| e.to_string())?;
         open_ms.push(t.elapsed().as_secs_f64() * 1000.0);
         let t = std::time::Instant::now();
         let f = raw.decode(opts.clone()).map_err(|e| e.to_string())?;
@@ -471,17 +471,24 @@ fn error_json(path: &Path, e: &flashraw::Error) -> Value {
 
 pub fn verify(path: &Path, dump_dir: Option<&Path>, apply_opcodes: bool, policy: CorruptionPolicy) -> Value {
     let t0 = std::time::Instant::now();
-    let raw = match FlashRaw::open_path(path) {
-        Ok(r) => r,
-        Err(e) => return error_json(path, &e),
-    };
+    let raw =
+        match FlashRaw::open_path_with_options(path, flashraw::OpenOptions::default().with_limits(crate::limits())) {
+            Ok(r) => r,
+            Err(e) => return error_json(path, &e),
+        };
     let open_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let m = raw.metadata().clone();
     let info = raw.frame_info().clone();
     let t1 = std::time::Instant::now();
     // By default sensor data as stored, without DNG opcode lists applied, so the hashes
     // describe the payload decode alone.
-    let frame = match raw.decode(DecodeOptions { apply_opcodes, corruption_policy: policy, ..Default::default() }) {
+    let opts = DecodeOptions {
+        apply_opcodes,
+        corruption_policy: policy,
+        limits: crate::limits(),
+        ..DecodeOptions::new(OutputFormat::RawU16)
+    };
+    let frame = match raw.decode(opts) {
         Ok(f) => f,
         Err(e) => {
             let mut v = error_json(path, &e);

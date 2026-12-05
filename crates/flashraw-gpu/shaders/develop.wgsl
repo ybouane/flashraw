@@ -92,7 +92,19 @@ fn finish(rgb_in: vec3<f32>, dx: u32, dy: u32) {
 // `finish` for a pixel that is already white balanced (the edge-aware demosaic balances the
 // mosaic before interpolating).
 fn finish_balanced(rgb_bal: vec3<f32>, dx: u32, dy: u32) {
-    let rgb = clamp(rgb_bal, vec3<f32>(0.0), vec3<f32>(1.0));
+    var rgb = clamp(rgb_bal, vec3<f32>(0.0), vec3<f32>(1.0));
+    if (P.neutral != 0u) {
+        // Pixels at or near sensor saturation (judged as measured, before white balance) fade
+        // to the brightest balanced channel (the CPU `Highlights::Neutral`).
+        let seen = rgb_bal / P.wb.xyz;
+        let s = max(max(seen.x, seen.y), seen.z);
+        if (s > 0.95) {
+            let x = min((s - 0.95) / (1.0 - 0.95), 1.0);
+            let t = x * x * (3.0 - 2.0 * x);
+            let mx = max(max(rgb.x, rgb.y), rgb.z);
+            rgb = rgb + (vec3<f32>(mx) - rgb) * t;
+        }
+    }
     var r = P.m0.x * rgb.x + P.m0.y * rgb.y + P.m0.z * rgb.z;
     var g = P.m1.x * rgb.x + P.m1.y * rgb.y + P.m1.z * rgb.z;
     var b = P.m2.x * rgb.x + P.m2.y * rgb.y + P.m2.z * rgb.z;

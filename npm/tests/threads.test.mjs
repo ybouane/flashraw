@@ -94,10 +94,10 @@ describe('threaded build in this process', { skip: process.env.FLASHRAW_WASM_THR
     const raw = await FlashRaw.openFile(file);
     const others = await Promise.all([1, 2, 3].map(() => FlashRaw.openFile(file)));
     const frames = await Promise.all([
-      raw.decode(),
+      raw.decode({ output: 'raw-u16' }),
       raw.decode({ output: 'rgba8' }),
-      raw.decode(),
-      ...others.map((r) => r.decode()),
+      raw.decode({ output: 'raw-u16' }),
+      ...others.map((r) => r.decode({ output: 'raw-u16' })),
     ]);
     for (const i of [0, 2, 3, 4, 5]) assert.equal(fnv1a64U16(frames[i].data), want);
     assert.equal(frames[1].data.length, frames[1].width * frames[1].height * 4);
@@ -111,25 +111,25 @@ describe('threaded build in this process', { skip: process.env.FLASHRAW_WASM_THR
     raw.close();
     const f = await p;
     assert.ok(f.data.length > 0);
-    await assert.rejects(raw.decode(), { kind: 'Closed' });
+    await assert.rejects(raw.decode({ output: 'raw-u16' }), { kind: 'Closed' });
   });
 
   test('zero-copy frames, tiles, previews and errors work across threads', async () => {
     const raw = await FlashRaw.openFile(fixture('bmpcc-tiles.dng'));
-    const z = await raw.decode({ zeroCopy: true });
+    const z = await raw.decode({ output: 'raw-u16', zeroCopy: true });
     assert.equal(fnv1a64U16(z.data), expected['bmpcc-tiles.dng'].hash_full);
     z.free();
-    const tile = await raw.decodeTile(0);
+    const tile = await raw.decodeTile(0, { output: 'raw-u16' });
     assert.equal(tile.width, raw.tiles[0].rect.width);
     const p = await raw.preview({ format: 'rgba8' });
     if (p) assert.equal(p.data.length, p.width * p.height * 4);
     await assert.rejects(raw.decode({ output: 'png' }), { kind: 'InvalidArgument' });
-    await assert.rejects(raw.decodeTile(9999), { kind: 'InvalidArgument' });
+    await assert.rejects(raw.decodeTile(9999, { output: 'raw-u16' }), { kind: 'InvalidArgument' });
     raw.close();
     await assert.rejects(FlashRaw.open(new Uint8Array(4096)), { kind: 'UnsupportedFormat' });
     // The pool survives errors.
     const again = await FlashRaw.openFile(fixture('canon-a410-chdk.dng'));
-    assert.equal(fnv1a64U16((await again.decode()).data), expected['canon-a410-chdk.dng'].hash_full);
+    assert.equal(fnv1a64U16((await again.decode({ output: 'raw-u16' })).data), expected['canon-a410-chdk.dng'].hash_full);
     again.close();
   });
 });

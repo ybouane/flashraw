@@ -99,7 +99,8 @@ pub(crate) struct Params {
     pub off_tone: u32,
     pub tone: u32,
     pub tone_n: u32,
-    pub tone_pad: u32,
+    /// 1: neutral highlights (`flashraw::Highlights::Neutral`).
+    pub neutral: u32,
     pub wb: [f32; 4],
     pub m0: [f32; 4],
     pub m1: [f32; 4],
@@ -444,7 +445,7 @@ mod tests {
             "off_tone",
             "tone",
             "tone_n",
-            "tone_pad",
+            "neutral",
             "wb",
             "m0",
             "m1",

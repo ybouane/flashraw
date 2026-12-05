@@ -58,6 +58,7 @@ from ._types import (
     GainTableMapInfo,
     Exposure,
     FrameInfo,
+    ToneHint,
     Gps,
     Lens,
     Metadata,
@@ -119,6 +120,7 @@ __all__ = [
     "Opcode",
     "Metadata",
     "FrameInfo",
+    "ToneHint",
     "RandomAccess",
     "Capabilities",
     "TileInfo",
@@ -229,6 +231,7 @@ class Frame:
         "stats",
         "warnings",
         "source",
+        "tone_hint",
         "color_space",
         "icc_profile",
         "metadata",
@@ -267,6 +270,9 @@ class Frame:
     #: ``output_profile`` that was used. ``None`` for raw outputs and preview frames.
     icc_profile: Optional[bytes]
     metadata: Metadata
+    #: Linear RGB outputs: how the finished photo would continue (:class:`ToneHint`);
+    #: ``None`` otherwise.
+    tone_hint: Optional[ToneHint]
 
     def __init__(self, array: "npt.NDArray[Any]", info: Dict[str, Any], metadata: Metadata, wall_ms: float = 0.0) -> None:
         self.array = array
@@ -291,6 +297,7 @@ class Frame:
         self.stats = DecodeStats._from(info["stats"], wall_ms)
         self.warnings = tuple(DecodeWarning._from(w) for w in info["warnings"])
         self.source = info.get("source", "sensor")
+        self.tone_hint = ToneHint._from(info.get("tone_hint"))
         self.color_space = info.get("color_space", "srgb")
         self.icc_profile = info.get("icc_profile")
         self.metadata = metadata
@@ -650,7 +657,7 @@ class RawFile:
 
     def decode(
         self,
-        output: str = "raw-u16",
+        output: str,
         *,
         backend: str = "auto",
         threads: Optional[int] = None,
@@ -667,7 +674,7 @@ class RawFile:
         output_profile: Union[bytes, "os.PathLike[str]", str, None] = None,
         intent: str = "perceptual",
         black_point_compensation: bool = False,
-        highlights: str = "clip",
+        highlights: str = "auto",
         white_balance: str = "as-shot",
         chromatic_aberration: bool = False,
         camera_profile: Union[bytes, "os.PathLike[str]", str, None] = None,
@@ -675,11 +682,14 @@ class RawFile:
         white_balance_multipliers: Optional[Tuple[float, float, float]] = None,
         luma_noise_reduction: float = 0.0,
         chroma_noise_reduction: float = 0.0,
-        tone: str = "standard",
+        tone: str = "auto",
         cancel: Optional["CancelToken"] = None,
         apply_gain_table_map: bool = False,
     ) -> Frame:
         """Decode the sensor data. The GIL is released while decoding.
+
+        ``output`` is required: it says what the decode is for, and with it which settings
+        apply. A setting that does not apply to it raises :class:`InvalidArgumentError`.
 
         Args:
             output: ``"raw-u16"`` (sensor samples as stored, uint16), ``"raw-f32"``
@@ -729,7 +739,7 @@ class RawFile:
             intent: rendering intent for ``output_profile``: ``"perceptual"`` (default),
                 ``"relative"``, ``"saturation"`` or ``"absolute"``.
             black_point_compensation: black point compensation for ``output_profile``.
-            highlights: ``"clip"`` (default), ``"neutral"`` (fade pixels at or near sensor
+            highlights: ``"auto"`` (default: the recommended handling, today ``"clip"``), ``"clip"``, ``"neutral"`` (fade pixels at or near sensor
                 saturation to white instead of leaving a colour cast) or ``"blend"`` (the same,
                 and pixels above white after white balance keep their colour) or ``"reconstruct"``
                 (also rebuild clipped channels from a model fitted on the frame) (CPU only).
@@ -748,7 +758,7 @@ class RawFile:
             chroma_noise_reduction: colour noise reduction of RGB outputs, ``0.0`` (default, none) to
                 ``1.0``; ``0.5`` matches the colour noise reduction raw developers apply by default
                 (CPU and GPU).
-            tone: tone of the display outputs (``"rgba8"``, ``"rgb16"``): ``"standard"`` (default: the
+            tone: tone of the display outputs (``"rgba8"``, ``"rgb16"``): ``"standard"`` (their default: the
                 camera's brightness offset, from the DNG baseline exposure or the camera database,
                 then an S-curve that lifts the mid-tones and rolls the
                 highlights off, a natural photographic look; skipped with a
@@ -807,14 +817,14 @@ class RawFile:
         )
         return Frame(array, info, self.metadata, (time.perf_counter() - t0) * 1e3)
 
-    def decode_region(self, region: RectLike, output: str = "raw-u16", **options: Any) -> Frame:
+    def decode_region(self, region: RectLike, output: str, **options: Any) -> Frame:
         """Decode only ``region`` (sensor-buffer coordinates); see :meth:`decode`."""
         return self.decode(output, region=region, **options)
 
     def decode_tile(
         self,
         index: int,
-        output: str = "raw-u16",
+        output: str,
         *,
         backend: str = "auto",
         threads: Optional[int] = None,
@@ -828,7 +838,7 @@ class RawFile:
         output_profile: Union[bytes, "os.PathLike[str]", str, None] = None,
         intent: str = "perceptual",
         black_point_compensation: bool = False,
-        highlights: str = "clip",
+        highlights: str = "auto",
         white_balance: str = "as-shot",
         chromatic_aberration: bool = False,
         camera_profile: Union[bytes, "os.PathLike[str]", str, None] = None,
@@ -836,7 +846,7 @@ class RawFile:
         white_balance_multipliers: Optional[Tuple[float, float, float]] = None,
         luma_noise_reduction: float = 0.0,
         chroma_noise_reduction: float = 0.0,
-        tone: str = "standard",
+        tone: str = "auto",
         cancel: Optional["CancelToken"] = None,
         apply_gain_table_map: bool = False,
     ) -> Frame:

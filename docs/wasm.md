@@ -34,8 +34,8 @@ architecture, memory model, builds, sizes and performance. User-facing API docs:
   no rayon, no mmap (the `threads` feature adds rayon, `gpu` the WebGPU backend). `#[wasm_bindgen(start)]` installs a `performance.now()` clock via
   `flashraw_core::profile::set_clock` (`Instant` is unavailable on `wasm32-unknown-unknown`) and a
   panic hook that records the panic message for the JS error.
-- Default limits on wasm32 are tighter than native (400 M samples instead of 1.2 G): the address
-  space is 4 GiB and an allocation failure in WASM is an abort, not an error.
+- The default limits are those of the native library (320 M samples): the wasm32 address space is
+  4 GiB and an allocation failure in WASM is an abort, not an error.
 - Errors are JS `Error`s with a `kind` (= `flashraw::Error::kind()`), mapped to subclasses
   (`CorruptFileError`, …). A WASM trap (Rust panic/OOM) becomes `InternalError` with the panic
   message, and the affected handle is marked unusable.

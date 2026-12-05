@@ -102,7 +102,8 @@ files.
 An application that does its own tone mapping decodes to a linear float output with
 `apply_gain_table_map` (CLI `--gain-table-map`, JavaScript `applyGainTableMap`). The pixels are
 multiplied by their gains, looked up as above, and **keep the scale of a decode without the option**:
-the baseline exposure only serves the lookup. Then, to arrive at what `Tone::Standard` shows:
+the baseline exposure only serves the lookup. Then, to arrive at what `Tone::Standard` shows (the
+frame's `tone_hint` holds both numbers and the curve's points, for every linear decode):
 
 1. Multiply by `2^(BaselineExposure + BaselineExposureOffset)` (the offset only when the file has a
    `ProfileToneCurve`). Your own exposure adjustment can follow here.

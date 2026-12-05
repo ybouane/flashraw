@@ -44,6 +44,7 @@ int main(int argc, char **argv) {
             jobs.push_back(std::async(std::launch::async, [&raw, i] {
                 flashraw::decode_options o;
                 o.threads = 1 + i;
+                o.output = flashraw::output_format::raw_u16;
                 return raw.decode(o);
             }));
         std::vector<flashraw::frame> frames;

@@ -33,7 +33,7 @@ describe('corpus DNGs vs native CLI', { skip: !corpusRoot || !cliBinary() ? 'cor
         return;
       }
       try {
-        const frame = await raw.decode().catch((e) => e);
+        const frame = await raw.decode({ output: 'raw-u16' }).catch((e) => e);
         if (ref.error_kind) {
           // Unsupported by the native decoder too (e.g. lossy cinema DNG): same structured kind.
           assert.ok(frame instanceof FlashRawError, 'native failed, WASM must fail too');

@@ -77,7 +77,7 @@ def test_parallel_decodes_are_faster_than_serial() -> None:
 
 def test_concurrent_decodes_of_many_files(fixture_name: str) -> None:
     path = fixture_path(fixture_name)
-    ref = flashraw.open(path).decode().array
+    ref = flashraw.open(path).decode("raw-u16").array
     with ThreadPoolExecutor(max_workers=4) as pool:
         outs = list(pool.map(lambda _: flashraw.imread(path, "raw-u16"), range(8)))
     for o in outs:

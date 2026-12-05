@@ -55,7 +55,11 @@ fn recent_cr3_bodies_match_their_preview_balance() {
         let raw = FlashRaw::open_path(&path).unwrap();
         let fi = raw.frame_info();
         let black = fi.black_level.values.iter().copied().fold(f32::INFINITY, f32::min);
-        let opts = DecodeOptions { output: OutputFormat::Rgba8, demosaic: Demosaic::HalfSize, ..Default::default() };
+        let opts = DecodeOptions {
+            output: OutputFormat::Rgba8,
+            demosaic: Demosaic::HalfSize,
+            ..DecodeOptions::new(OutputFormat::Rgba8)
+        };
         let f = raw.decode(opts).unwrap();
         let (rr, rb) = ratios(f.as_u8().unwrap(), 4);
         let p = raw

@@ -101,7 +101,9 @@ export async function usage(buffer: ArrayBuffer, file: Blob): Promise<void> {
   // @ts-expect-error exposure is a number
   await raw.decode({ output: 'rgb16', exposure: '1' });
 
-  const dflt = await raw.decode();
+  // @ts-expect-error `output` is required
+  await raw.decode();
+  const dflt = await raw.decode({ output: 'raw-u16' });
   const dfltData: Uint16Array = dflt.data;
 
   const region = await raw.decodeRegion({ x: 0, y: 0, width: 64, height: 64 }, { output: 'normalized' });
@@ -123,8 +125,8 @@ export async function usage(buffer: ArrayBuffer, file: Blob): Promise<void> {
     }
   }
   void [halfBits, dt, origin, notF32, be, xy, wbApplied, frameWbApplied];
-  const tile = await raw.decodeTile(0);
-  const zc = await raw.decode({ zeroCopy: true });
+  const tile = await raw.decodeTile(0, { output: 'raw-u16' });
+  const zc = await raw.decode({ output: 'raw-u16', zeroCopy: true });
   zc.free();
   {
     using frame2 = await raw.decode({ zeroCopy: true, output: 'raw-f32' });
@@ -132,7 +134,7 @@ export async function usage(buffer: ArrayBuffer, file: Blob): Promise<void> {
     void d;
   }
 
-  const opts: DecodeOptions = { backend: 'gpu', fallback: 'cpu' };
+  const opts: DecodeOptions = { output: 'rgba8', backend: 'gpu', fallback: 'cpu' };
   try {
     await raw.decode({ ...opts, fallback: 'error' });
   } catch (e) {
@@ -176,7 +178,7 @@ export async function usage(buffer: ArrayBuffer, file: Blob): Promise<void> {
   const jx = await init({ jpegxl: 'auto' as JpegXlMode, jpegxlWasm: new URL('https://cdn.example/flashraw_simd_jxl.wasm') });
   const jxlBinary: WasmBinary = await loadJpegXlSupport();
   const jxlCaps: { loaded: boolean; binary: WasmBinary | null; reason: string | null } = (await getCapabilities()).jpegxl;
-  const jxlFrame = await decodeRaw(new Uint8Array(buffer));
+  const jxlFrame = await decodeRaw(new Uint8Array(buffer), { output: 'raw-u16' });
   const servedBy: WasmBinary = jxlFrame.backend.binary;
   const hasJxl: boolean = jxlFrame.backend.jpegxl;
   const modes: readonly JpegXlMode[] = JPEGXL_MODES;
@@ -184,12 +186,12 @@ export async function usage(buffer: ArrayBuffer, file: Blob): Promise<void> {
 
   const m: RawMetadata = await readMetadata(file);
   const f: DecodedFrame<'rgba8'> = await decodeRaw(new Uint8Array(buffer), { output: 'rgba8' });
-  const strict = await decodeRaw(new Uint8Array(buffer), { corruptionPolicy: 'strict' });
+  const strict = await decodeRaw(new Uint8Array(buffer), { output: 'raw-u16', corruptionPolicy: 'strict' });
   const incomplete: boolean = strict.incomplete;
   const filled: number = strict.warnings.map((w: DecodeWarning) => w.samplesFilled).reduce((a, b) => a + b, 0);
   const unitIndex: number | null = strict.warnings[0]?.index ?? null;
   try {
-    await decodeRaw(new Uint8Array(buffer), { corruptionPolicy: 'recover' });
+    await decodeRaw(new Uint8Array(buffer), { output: 'raw-u16', corruptionPolicy: 'recover' });
   } catch (e) {
     if (e instanceof FlashRawError && e.corrupt) {
       const info: CorruptInfo = e.corrupt;
@@ -217,7 +219,7 @@ export async function usage(buffer: ArrayBuffer, file: Blob): Promise<void> {
   const wf: WorkerFrame<'rgba8'> = await pool.decode(file, { output: 'rgba8' });
   const wd: Uint8ClampedArray = wf.data;
   const remote = await pool.open(buffer, { transfer: true });
-  const rf = await remote.decode();
+  const rf = await remote.decode({ output: 'raw-u16' });
   const rd: Uint16Array = rf.data;
   const wh = await pool.decode(file, { output: 'normalized', sampleType: 'f16' });
   const whd: Uint16Array = wh.data;

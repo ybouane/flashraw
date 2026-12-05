@@ -55,10 +55,10 @@ def test_raw_u16_hash_matches_cli(path: Path) -> None:
     if v is None or "hash_full" not in v or v.get("hash_full") is None:
         # The CLI could not decode it (unsupported mode): Python must fail cleanly too.
         with pytest.raises(flashraw.FlashRawError):
-            flashraw.open(path).decode()
+            flashraw.open(path).decode("raw-u16")
         return
     with flashraw.open(path) as raw:
-        frame = raw.decode()
+        frame = raw.decode("raw-u16")
         m = raw.metadata
     a = frame.array
     assert a.dtype == np.uint16
@@ -73,7 +73,7 @@ def test_raw_u16_hash_matches_cli(path: Path) -> None:
     assert len(frame.warnings) == len(v["warnings"])
     # Same samples through a bytes input (zero-copy) as through the memory-mapped path.
     with flashraw.open(path.read_bytes()) as raw:
-        assert format(flashraw._flashraw.fnv1a64(raw.decode().array), "016x") == v["hash_full"]
+        assert format(flashraw._flashraw.fnv1a64(raw.decode("raw-u16").array), "016x") == v["hash_full"]
 
 
 # Images the camera white-balanced itself, and a full-size Bayer file of the same body.
@@ -94,7 +94,7 @@ def test_camera_applied_white_balance(rel: str, applied: bool) -> None:
         assert raw.metadata.white_balance_applied is applied
         assert raw.frame_info.white_balance_applied is applied
         assert raw.metadata.white_balance is not None
-        f = raw.decode(output="rgba8", demosaic="half-size")
+        f = raw.decode("raw-u16", output="rgba8", demosaic="half-size")
     assert f.white_balance_applied is applied
     assert f.white_balance == raw.metadata.white_balance
     mean = f.array[..., :3].reshape(-1, 3).mean(axis=0)

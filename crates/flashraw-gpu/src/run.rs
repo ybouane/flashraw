@@ -129,6 +129,9 @@ pub struct DevelopSpec<'a> {
     pub curve: Option<GpuCurve>,
     /// Tone of the display outputs (`Rgba8`, `Rgb16`; the linear outputs ignore it); `None`: none.
     pub tone: Option<GpuTone<'a>>,
+    /// Fade pixels at or near sensor saturation to neutral white (`Highlights::Neutral`)
+    /// instead of only clamping each channel.
+    pub neutral_highlights: bool,
     /// Edge-aware demosaic (Bayer and X-Trans mosaics) instead of the bilinear one; ignored
     /// with `half_size` and for frames that are not a single-component mosaic.
     pub edge: Option<EdgeSpec>,
@@ -540,6 +543,7 @@ impl GpuContext {
                 p.dev_w = dw;
                 p.dev_h = dh;
                 p.wb = d.wb;
+                p.neutral = u32::from(d.neutral_highlights);
                 curve = d.curve;
                 tone = d.tone;
                 let m = d.cam_to_rgb;

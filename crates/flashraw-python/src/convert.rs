@@ -485,6 +485,7 @@ pub fn frame(f: &RawFrame, requested_backend: &str) -> Value {
             "opcodes": s.opcodes,
         },
         "source": f.source.name(),
+        "tone_hint": f.tone_hint.as_ref().map(|t| json!({ "exposure": num(t.exposure), "curve": t.curve })),
         "warnings": f.warnings().iter().map(warning).collect::<Vec<_>>(),
     })
 }

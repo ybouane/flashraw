@@ -64,10 +64,14 @@ fn superccd_renders_match_the_previews() {
         let info = raw.frame_info().clone();
         assert_eq!(info.layout, SensorLayout::OtherCfa, "{rel}");
         // Raw outputs: the stored grid.
-        let r = raw.decode(DecodeOptions::default()).unwrap();
+        let r = raw.decode(DecodeOptions::new(OutputFormat::RawU16)).unwrap();
         assert_eq!((r.width, r.height, r.sensor_layout), (info.width, info.height, SensorLayout::OtherCfa), "{rel}");
         // RGB: square pixels, oriented, with the aspect ratio and content of the preview.
-        let opts = DecodeOptions { output: OutputFormat::Rgba8, demosaic: Demosaic::HalfSize, ..Default::default() };
+        let opts = DecodeOptions {
+            output: OutputFormat::Rgba8,
+            demosaic: Demosaic::HalfSize,
+            ..DecodeOptions::new(OutputFormat::Rgba8)
+        };
         let f = raw.decode(opts).unwrap();
         let samples = info.active_area.width as f64 * info.active_area.height as f64 / 4.0;
         let pixels = f.width as f64 * f.height as f64;
@@ -164,16 +168,17 @@ fn staggered_dng_rgb_has_square_pixels() {
         let f = staggered_dng(layout, scale);
         let raw = FlashRaw::open(&f[..]).unwrap();
         assert_eq!(raw.frame_info().layout, SensorLayout::OtherCfa);
-        let r = raw.decode(DecodeOptions::default()).unwrap();
+        let r = raw.decode(DecodeOptions::new(OutputFormat::RawU16)).unwrap();
         assert_eq!((r.width, r.height), (W, H), "raw output keeps the stored grid");
-        let opts = DecodeOptions { output: OutputFormat::Rgba8, ..Default::default() };
+        let opts = DecodeOptions { output: OutputFormat::Rgba8, ..DecodeOptions::new(OutputFormat::Rgba8) };
         let rgb = raw.decode(opts).unwrap();
         assert_eq!((rgb.width, rgb.height), want, "CFALayout {layout}");
     }
     // A rectangular layout is not resampled.
     let f = staggered_dng(1, (1, 1));
-    let rgb =
-        FlashRaw::open(&f[..]).unwrap().decode(DecodeOptions { output: OutputFormat::Rgba8, ..Default::default() });
+    let rgb = FlashRaw::open(&f[..])
+        .unwrap()
+        .decode(DecodeOptions { output: OutputFormat::Rgba8, ..DecodeOptions::new(OutputFormat::Rgba8) });
     assert_eq!(rgb.map(|r| (r.width, r.height)).unwrap(), (W, H));
 }
 
@@ -187,9 +192,10 @@ fn non_square_pixels_are_stretched() {
         return;
     }
     let raw = FlashRaw::open_path(&path).unwrap();
-    let r = raw.decode(DecodeOptions::default()).unwrap();
+    let r = raw.decode(DecodeOptions::new(OutputFormat::RawU16)).unwrap();
     assert_eq!((r.width, r.height), (raw.frame_info().width, raw.frame_info().height));
-    let f = raw.decode(DecodeOptions { output: OutputFormat::Rgba8, ..Default::default() }).unwrap();
+    let f =
+        raw.decode(DecodeOptions { output: OutputFormat::Rgba8, ..DecodeOptions::new(OutputFormat::Rgba8) }).unwrap();
     let aspect = f.width as f64 / f.height as f64;
     assert!((aspect / (4.0 / 3.0) - 1.0).abs() < 0.01, "{}x{}", f.width, f.height);
 }

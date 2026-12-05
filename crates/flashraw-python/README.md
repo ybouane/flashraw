@@ -47,7 +47,7 @@ with flashraw.open("photo.NEF") as raw:          # path, bytes, bytearray, memor
     print(m.camera.name, m.lens.model, m.exposure.iso, m.exposure.exposure_time)
     print(m.cfa.pattern, m.black_level.mean, m.white_level, m.white_balance)
 
-    frame = raw.decode()                          # sensor data
+    frame = raw.decode("raw-u16")                 # sensor data (the output is required)
     frame.array                                   # numpy uint16, shape (height, width)
     frame.active_view()                           # view of the active area
 
@@ -60,11 +60,11 @@ with flashraw.open("photo.NEF") as raw:          # path, bytes, bytearray, memor
 image = flashraw.imread("photo.CR3")              # RGBA8 array
 ```
 
-Outputs (`output=`, the first argument of `decode` / `imread`):
+Outputs (`output=`, the first argument of `decode`, required; `imread` defaults to `rgba8`):
 
 | `output` | dtype, shape | content |
 |---|---|---|
-| `raw-u16` | uint16 `(h, w)` or `(h, w, c)` | sensor samples as stored (default) |
+| `raw-u16` | uint16 `(h, w)` or `(h, w, c)` | sensor samples as stored |
 | `raw-f32` | float32 `(h, w)` or `(h, w, c)` | the same as floats (floating-point DNGs unscaled) |
 | `normalized` | float32 `(h, w)` or `(h, w, c)` | black-subtracted, white-normalised to [0, 1], CFA layout kept |
 | `linear-rgb` | float32 `(h, w, 3)` | demosaiced, white-balanced, linear sRGB primaries (or `color_space`) |

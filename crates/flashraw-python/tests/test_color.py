@@ -17,7 +17,7 @@ def test_default_is_srgb(mlv_path: pathlib.Path) -> None:
         assert a.color_space == "srgb"
         assert np.array_equal(a.array, b.array)
         assert a.icc_profile is not None and a.icc_profile[36:40] == b"acsp"
-        assert raw.decode().icc_profile is None
+        assert raw.decode("raw-u16").icc_profile is None
 
 
 @pytest.mark.parametrize("space", [s for s in flashraw.COLOR_SPACES if s != "srgb"])

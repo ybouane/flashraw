@@ -67,7 +67,7 @@ fn corpus_regression() {
                                 r.decode(flashraw::DecodeOptions {
                                     threads,
                                     apply_opcodes: false,
-                                    ..Default::default()
+                                    ..flashraw::DecodeOptions::new(flashraw::OutputFormat::RawU16)
                                 })
                             })
                             .map(|f| {

@@ -19,7 +19,7 @@ fn corpus() -> Option<PathBuf> {
 }
 
 fn opts(output: OutputFormat, demosaic: Demosaic) -> DecodeOptions {
-    DecodeOptions { output, demosaic, ..Default::default() }
+    DecodeOptions { output, demosaic, ..DecodeOptions::new(output) }
 }
 
 #[test]

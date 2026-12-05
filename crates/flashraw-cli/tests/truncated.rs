@@ -94,7 +94,14 @@ fn decode_reports_warnings() {
     let p = write_temp("decode", &truncated_dng(4));
     let out_path = p.with_extension("raw");
     let run = |extra: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_flashraw")).arg("decode").arg(&p).arg(&out_path).args(extra).output().unwrap()
+        Command::new(env!("CARGO_BIN_EXE_flashraw"))
+            .arg("decode")
+            .arg(&p)
+            .arg(&out_path)
+            .args(["--output", "raw-u16"])
+            .args(extra)
+            .output()
+            .unwrap()
     };
     let o = run(&["--json"]);
     assert!(o.status.success());

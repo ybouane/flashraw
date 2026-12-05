@@ -162,8 +162,12 @@ enum flashraw_output_format
 #endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
  {
     /**
-     * Sensor samples as stored, `uint16_t` (floating-point data is scaled to 16 bits). The
-     * default.
+     * Not chosen yet (what `flashraw_decode_options_init()` sets): `flashraw_decode()` fails
+     * with `FLASHRAW_ERROR_INVALID_ARGUMENT` until an output is set.
+     */
+    FLASHRAW_OUTPUT_UNSPECIFIED = -1,
+    /**
+     * Sensor samples as stored, `uint16_t` (floating-point data is scaled to 16 bits).
      */
     FLASHRAW_OUTPUT_RAW_U16 = 0,
     /**
@@ -327,12 +331,11 @@ enum flashraw_highlights
 #endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
  {
     /**
-     * Clamp each channel at the white level; partly clipped pixels keep a colour cast. The default.
+     * Clamp each channel at the white level; partly clipped pixels keep a colour cast.
      */
     FLASHRAW_HIGHLIGHTS_CLIP = 0,
     /**
-     * Fade pixels at or near sensor saturation to white. CPU only (the GPU backend decodes on
-     * the CPU for it).
+     * Fade pixels at or near sensor saturation to white.
      */
     FLASHRAW_HIGHLIGHTS_NEUTRAL = 1,
     /**
@@ -345,6 +348,11 @@ enum flashraw_highlights
      * only.
      */
     FLASHRAW_HIGHLIGHTS_RECONSTRUCT = 3,
+    /**
+     * The recommended handling, today clip; it may change between minor versions. The default
+     * (`flashraw_decode_options_init`).
+     */
+    FLASHRAW_HIGHLIGHTS_AUTO = 4,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
@@ -372,9 +380,14 @@ enum flashraw_tone
      * camera database measured for the model), then an S-curve that lifts the mid-tones and rolls
      * the highlights off to white, without shifting hues: a natural
      * photographic look. Applies to `FLASHRAW_OUTPUT_RGBA8` and `FLASHRAW_OUTPUT_RGB16`; skipped with a
-     * camera profile that has its own tone curve. The default (`flashraw_decode_options_init`).
+     * camera profile that has its own tone curve.
      */
     FLASHRAW_TONE_STANDARD = 1,
+    /**
+     * Standard for the display outputs, none for the linear ones. The default
+     * (`flashraw_decode_options_init`).
+     */
+    FLASHRAW_TONE_AUTO = 2,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
@@ -864,7 +877,7 @@ typedef struct flashraw_open_options {
      */
     uint32_t max_dimension;
     /**
-     * Maximum number of samples in a decoded image (0 = default, 1.2 billion).
+     * Maximum number of samples in a decoded image (0 = default, 320 million).
      */
     uint64_t max_samples;
     /**
@@ -995,7 +1008,8 @@ typedef struct flashraw_preview_info {
 
 /**
  * Options for `flashraw_decode()` (size-versioned input struct; see
- * `flashraw_decode_options_init()`). Pass NULL for the defaults.
+ * `flashraw_decode_options_init()`). Set `output` after the init: it has no default, so NULL
+ * options make `flashraw_decode()` fail.
  */
 typedef struct flashraw_decode_options {
     /**
@@ -1155,7 +1169,7 @@ typedef struct flashraw_decode_options {
      */
     float chroma_noise_reduction;
     /**
-     * `flashraw_tone` of the display outputs. Default `FLASHRAW_TONE_STANDARD` (1), also for callers
+     * `flashraw_tone` of the display outputs. Default `FLASHRAW_TONE_AUTO` (2), also for callers
      * built against a header without this field.
      */
     int32_t tone;
@@ -1910,8 +1924,10 @@ double flashraw_file_parse_ms(const struct flashraw_file *f);
 flashraw_status flashraw_decode_options_init(struct flashraw_decode_options *opts);
 
 /**
- * Decode the sensor data of `file` into a new frame (`*out`; NULL on failure). `opts` may
- * be NULL for the defaults (raw 16-bit samples, all cores, recover policy).
+ * Decode `file` into a new frame (`*out`; NULL on failure). `opts` says what to produce
+ * (`flashraw_decode_options_init()`, then set `output`): the output has no default, so NULL
+ * options fail with `FLASHRAW_ERROR_INVALID_ARGUMENT`, as does a setting that does not apply to
+ * the output.
  *
  * Safe to call concurrently on the same file from several threads.
  *
@@ -1964,6 +1980,21 @@ uint32_t flashraw_frame_cpp(const struct flashraw_frame *frame);
  * `frame` must be NULL or a live frame.
  */
 uint32_t flashraw_frame_bits_per_sample(const struct flashraw_frame *frame);
+
+/**
+ * What the finished photo does after a linear RGB frame: multiply the linear values by
+ * `2^exposure`, then apply the tone curve, `count` pairs of `(input, output)` from 0 to 1 to
+ * interpolate linearly. Writes `exposure`, `points` (the pairs, owned by the frame) and `count`
+ * (any of which may be NULL) and returns true; false, writing nothing, for frames without such a
+ * hint (other outputs, preview frames, camera profiles with their own tone curve).
+ *
+ * # Safety
+ * `frame` must be NULL or a live frame; `exposure`, `points` and `count` NULL or writable.
+ */
+bool flashraw_frame_tone_hint(const struct flashraw_frame *frame,
+                              double *exposure,
+                              const float **points,
+                              size_t *count);
 
 /**
  * EXIF orientation (1-8) still to apply for display (1 for RGBA8, which has it applied).

@@ -70,7 +70,7 @@ describe('gain table maps', () => {
   test('applyGainTableMap on linear output', async () => {
     const raw = await FlashRaw.open(doubled);
     const without = await raw.decode(linear);
-    const withMap = await raw.decode({ ...linear, applyGainTableMap: true });
+    const withMap = await raw.decode({ output: 'raw-u16', ...linear, applyGainTableMap: true });
     let worst = 0;
     without.data.forEach((v, i) => (worst = Math.max(worst, Math.abs(withMap.data[i] - 2 * v))));
     assert.ok(worst < 1e-3, `${worst}`);

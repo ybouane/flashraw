@@ -83,7 +83,7 @@ describe('JPEG XL DNGs in this process (auto mode)', () => {
     await init();
     for (const file of PLAIN) {
       const raw = await FlashRaw.openFile(file);
-      const f = await raw.decode();
+      const f = await raw.decode({ output: 'raw-u16' });
       assert.equal(f.backend.jpegxl, false);
       assert.equal(f.backend.binary, raw.binary);
       if (expected[basename(file)]) assert.equal(fnv1a64U16(f.data), expected[basename(file)].hash_full);
@@ -102,7 +102,7 @@ describe('JPEG XL DNGs in this process (auto mode)', () => {
       const raw = await FlashRaw.openFile(file);
       assert.equal(raw.frameInfo.compression, 'jpeg-xl');
       assert.equal(raw.binary, small, 'opened with the small build');
-      const f = await raw.decode();
+      const f = await raw.decode({ output: 'raw-u16' });
       assert.equal(raw.binary, `${small}-jxl`);
       assert.deepEqual([f.backend.binary, f.backend.jpegxl], [`${small}-jxl`, true]);
       const hash = fnv1a64U16(f.data);
@@ -126,14 +126,14 @@ describe('JPEG XL DNGs in this process (auto mode)', () => {
 
   test('close() while the file moves to the JPEG XL engine', { skip: noJxl }, async () => {
     const raw = await FlashRaw.openFile(QUICK[0]);
-    const p = raw.decode();
+    const p = raw.decode({ output: 'raw-u16' });
     raw.close();
     await assert.rejects(p, { kind: 'Closed' });
     // Zero-copy previews keep pointing at the original copy after the move.
     const again = await FlashRaw.openFile(JXL_FILES.at(-1));
     const preview = await again.preview({ zeroCopy: true });
     const before = preview && preview.data.slice();
-    await again.decode();
+    await again.decode({ output: 'raw-u16' });
     if (preview) assert.deepEqual(preview.data, before);
     again.close();
     assert.equal(_internals().jpegxl.loads, 1);
@@ -222,11 +222,11 @@ describe('JPEG XL in the worker pool', () => {
   test('pool workers load the variant on demand', { skip: noJxl }, async () => {
     const pool = createWorkerPool({ size: 1 });
     try {
-      const plain = await pool.decode(PLAIN[0]);
+      const plain = await pool.decode(PLAIN[0], { output: 'raw-u16' });
       assert.deepEqual([plain.backend.binary, plain.backend.jpegxl], ['simd', false]);
       assert.equal((await pool.getCapabilities()).jpegxl.loaded, false);
       const file = JXL_FILES[0];
-      const f = await pool.decode(file);
+      const f = await pool.decode(file, { output: 'raw-u16' });
       assert.deepEqual([f.backend.binary, f.backend.jpegxl], ['simd-jxl', true]);
       if (reference[file]) assert.equal(fnv1a64U16(f.data), reference[file]);
       const caps = await pool.getCapabilities();
@@ -241,8 +241,8 @@ describe('JPEG XL in the worker pool', () => {
     const always = createWorkerPool({ size: 1, init: { jpegxl: 'always' } });
     try {
       assert.equal((await never.getCapabilities()).jpegxl.mode, 'never');
-      if (JXL_FILES.length) await assert.rejects(never.decode(JXL_FILES[0]), { kind: 'UnsupportedCompression', message: /jpegxl/ });
-      const f = await always.decode(PLAIN[0]);
+      if (JXL_FILES.length) await assert.rejects(never.decode(JXL_FILES[0], { output: 'raw-u16' }), { kind: 'UnsupportedCompression', message: /jpegxl/ });
+      const f = await always.decode(PLAIN[0], { output: 'raw-u16' });
       assert.deepEqual([f.backend.binary, fnv1a64U16(f.data)], ['simd-jxl', expected['canon-5d3-mlv.dng'].hash_full]);
     } finally {
       never.terminate();

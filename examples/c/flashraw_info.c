@@ -80,7 +80,8 @@ static void print_metadata(const flashraw_file *f) {
 
 static int decode_raw(const flashraw_file *f) {
     flashraw_decode_options o;
-    flashraw_decode_options_init(&o); /* raw 16-bit samples, all cores */
+    flashraw_decode_options_init(&o); /* all cores; the output must be chosen */
+    o.output = FLASHRAW_OUTPUT_RAW_U16; /* the sensor data, 16-bit */
     flashraw_frame *fr = NULL;
     if (flashraw_decode(f, &o, &fr) != FLASHRAW_OK) return fail("raw decode");
 

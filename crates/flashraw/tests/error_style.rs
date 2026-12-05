@@ -10,7 +10,7 @@
 mod common;
 
 use common::error_style::{check_decode, check_error, error_violation, violation};
-use flashraw::{CorruptionPolicy, DecodeOptions, Error, FlashRaw, Limits};
+use flashraw::{CorruptionPolicy, DecodeOptions, Error, FlashRaw, Limits, OutputFormat};
 use std::path::{Path, PathBuf};
 
 // --- Source scan ----------------------------------------------------------------------
@@ -398,7 +398,12 @@ fn check_all(data: &[u8]) -> Result<(), String> {
         }
     }
     for policy in [CorruptionPolicy::Strict, CorruptionPolicy::Recover] {
-        let opts = DecodeOptions { limits, threads: Some(2), corruption_policy: policy, ..Default::default() };
+        let opts = DecodeOptions {
+            limits,
+            threads: Some(2),
+            corruption_policy: policy,
+            ..DecodeOptions::new(OutputFormat::RawU16)
+        };
         check_decode(&raw.decode(opts.clone()))?;
         check_decode(&raw.decode_region(flashraw::Rect::new(1, 1, 7, 5), opts.clone()))?;
         check_decode(&raw.decode_region(flashraw::Rect::new(0, 0, u32::MAX / 2, 4), opts))?;

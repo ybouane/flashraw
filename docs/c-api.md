@@ -125,7 +125,7 @@ All functions are prefixed `flashraw_`. Handles are opaque (`flashraw_file`, `fl
 | everything else | `file_metadata_json()` — the escape hatch: all metadata (EXIF, GPS, DNG tags, orientation records, opcode lists, capabilities) as JSON, so new fields need no ABI change |
 
 **Decoding**: `decode_options_init(&o)` then set `backend` (`FLASHRAW_BACKEND_*`), `output`
-(`FLASHRAW_OUTPUT_RAW_U16`, `_RAW_F32`, `_NORMALIZED_F32`, `_LINEAR_RGB_F32`,
+(required: `decode_options_init` leaves it `FLASHRAW_OUTPUT_UNSPECIFIED`; `FLASHRAW_OUTPUT_RAW_U16`, `_RAW_F32`, `_NORMALIZED_F32`, `_LINEAR_RGB_F32`,
 `_LINEAR_RGB_F16` (half floats), `_LINEAR_RGB16`, `_RGBA8`, `_RGB16` (16-bit display sRGB)),
 `threads` (0 = all cores), `use_region` + `region`, `crop`, `demosaic` (`AUTO` default, `BILINEAR`,
 `HALF_SIZE`, `EDGE_AWARE`, `AHD`, `PPG`, `RCD`), `apply_opcodes`, `apply_gain_table_map` (linear float
@@ -140,6 +140,9 @@ data (a mode FlashRaw does not implement yet) return the embedded full-size prev
 `camera_profile_len` (the bytes of a DNG camera profile, a `.dcp` file, to render the RGB outputs
 with; CPU only) or `camera_profile_embedded` (non-zero: the profile stored in the DNG, an error when
 it has none) and `cancel` (a `flashraw_cancel_token`, see below); `decode(file, &o, &frame)`.
+`highlights` and `tone` default to `_AUTO`. A setting that does not apply to the output fails with
+`FLASHRAW_ERROR_INVALID_ARGUMENT`. For linear frames, `flashraw_frame_tone_hint()` gives the brightness
+offset and tone curve a finished photo would use.
 
 **Cancelling a decode**: `flashraw_cancel_token_new()` makes a token; put it in
 `flashraw_decode_options.cancel` and call `flashraw_cancel_token_cancel(token)` from another thread. The

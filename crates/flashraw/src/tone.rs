@@ -79,6 +79,22 @@ fn standard_table() -> Arc<Table> {
         .clone()
 }
 
+/// The curve the standard tone applies, `file` (a DNG `ProfileToneCurve`) or FlashRaw's own, as
+/// 257 `[input, output]` points, denser in the shadows ([`crate::ToneHint::curve`]).
+pub(crate) fn curve_points(file: Option<&[[f32; 2]]>) -> Vec<[f32; 2]> {
+    let curve = Curve::new(file.unwrap_or(&POINTS));
+    (0..=256u32)
+        .map(|i| {
+            let x = (i as f32 / 256.0).powi(2);
+            let y = match file {
+                Some(_) => curve.eval(x),
+                None => curve.eval(x.powf(1.0 / GAMMA)).clamp(0.0, 1.0).powf(GAMMA),
+            };
+            [x, y.clamp(0.0, 1.0)]
+        })
+        .collect()
+}
+
 /// The tone of one decode: the curve after an exposure gain, applied in linear ProPhoto RGB to
 /// pixels in the linear output colour space.
 pub struct ToneMap {

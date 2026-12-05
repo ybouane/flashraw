@@ -6,7 +6,7 @@ const info = await init();
 const hashes = {};
 for (const file of process.argv.slice(2)) {
   const raw = await FlashRaw.openFile(file);
-  const u16 = await raw.decode();
+  const u16 = await raw.decode({ output: 'raw-u16' });
   const rgba = await raw.decode({ output: 'rgba8' });
   raw.close();
   // Hash RGBA bytes pairwise as u16 to reuse the same FNV helper.

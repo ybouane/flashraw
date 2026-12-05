@@ -14,7 +14,7 @@ fn fixture(name: &str) -> Vec<u8> {
 }
 
 fn opts(output: OutputFormat, tone: Tone) -> DecodeOptions {
-    DecodeOptions { output, tone, demosaic: Demosaic::HalfSize, backend: Backend::Cpu, ..Default::default() }
+    DecodeOptions { output, tone, demosaic: Demosaic::HalfSize, backend: Backend::Cpu, ..DecodeOptions::new(output) }
 }
 
 fn rgb16(raw: &FlashRaw<'_>, o: DecodeOptions) -> Vec<u16> {
@@ -33,7 +33,10 @@ fn standard_is_the_default_and_lifts_the_mid_tones() {
     let raw = FlashRaw::open(&bytes[..]).unwrap();
     let plain = rgb16(&raw, opts(OutputFormat::Rgb16, Tone::Linear));
     let toned = rgb16(&raw, opts(OutputFormat::Rgb16, Tone::Standard));
-    assert_eq!(toned, rgb16(&raw, DecodeOptions { demosaic: Demosaic::HalfSize, ..Default::default() }));
+    assert_eq!(
+        toned,
+        rgb16(&raw, DecodeOptions { demosaic: Demosaic::HalfSize, ..DecodeOptions::new(OutputFormat::RawU16) })
+    );
     assert_eq!(plain.len(), toned.len());
     // Mid-tones (linear 0.1 to 0.3) come out about one stop brighter; the darkest values darker.
     let (mut mid, mut n_mid, mut dark, mut n_dark) = (0.0, 0, 0.0, 0);
@@ -99,13 +102,19 @@ fn rgba8_rgb16_threads_and_tiles_agree() {
 }
 
 #[test]
-fn linear_and_raw_outputs_ignore_the_tone() {
+fn linear_and_raw_outputs_have_no_tone() {
     let bytes = fixture("canon-5d3-mlv.dng");
     let raw = FlashRaw::open(&bytes[..]).unwrap();
-    for output in [OutputFormat::LinearRgbF32, OutputFormat::LinearRgb16, OutputFormat::RawU16] {
+    for output in [OutputFormat::LinearRgbF32, OutputFormat::LinearRgb16] {
         let a = raw.decode(opts(output, Tone::Linear)).unwrap();
-        let b = raw.decode(opts(output, Tone::Standard)).unwrap();
+        let b = raw.decode(opts(output, Tone::Auto)).unwrap();
         assert_eq!(a.data, b.data, "{output:?}");
+        let e = raw.decode(opts(output, Tone::Standard)).unwrap_err();
+        assert!(e.to_string().contains("tone"), "{e}");
+        assert!(a.tone_hint.is_some(), "{output:?}");
+    }
+    for t in [Tone::Linear, Tone::Standard] {
+        assert!(raw.decode(DecodeOptions { tone: t, ..DecodeOptions::new(OutputFormat::RawU16) }).is_err());
     }
 }
 
@@ -164,6 +173,7 @@ fn names_parse() {
     assert_eq!(Tone::parse("linear"), Some(Tone::Linear));
     assert_eq!(Tone::parse("filmic"), None);
     assert_eq!(Tone::Standard.name(), "standard");
-    assert_eq!(Tone::default(), Tone::Standard);
-    assert_eq!(DecodeOptions::default().tone, Tone::Standard);
+    assert_eq!(Tone::parse("auto"), Some(Tone::Auto));
+    assert_eq!(Tone::default(), Tone::Auto);
+    assert_eq!(DecodeOptions::new(OutputFormat::Rgb16).tone, Tone::Auto);
 }

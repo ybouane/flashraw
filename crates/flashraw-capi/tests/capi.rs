@@ -47,7 +47,11 @@ fn options() -> flashraw_decode_options {
     // SAFETY: valid out pointer.
     assert_eq!(unsafe { flashraw_decode_options_init(o.as_mut_ptr()) }, flashraw_status::FLASHRAW_OK);
     // SAFETY: initialised by the call above.
-    unsafe { o.assume_init() }
+    let mut o = unsafe { o.assume_init() };
+    // No output is chosen by default; most tests look at the sensor data.
+    assert_eq!(o.output, flashraw_output_format::FLASHRAW_OUTPUT_UNSPECIFIED as i32);
+    o.output = flashraw_output_format::FLASHRAW_OUTPUT_RAW_U16 as i32;
+    o
 }
 
 fn decode(f: *const flashraw_file, o: &flashraw_decode_options) -> Result<*mut flashraw_frame, flashraw_status> {
@@ -307,10 +311,11 @@ fn color_spaces_and_profiles() {
         let pp = flashraw_frame_icc_profile(p3, &mut plen);
         assert_eq!(std::slice::from_raw_parts(pp, plen), &buf[..]);
         assert_eq!(flashraw_icc_profile(99, false, std::ptr::null_mut(), 0), 0);
-        // Raw outputs carry no profile.
+        // Raw outputs carry no profile, and a colour space for them is refused.
         let mut raw = options();
         raw.color_space = flashraw_color_space::FLASHRAW_COLOR_SPACE_PROPHOTO as i32;
-        let r = decode(f, &raw).unwrap();
+        assert_eq!(decode(f, &raw), Err(flashraw_status::FLASHRAW_ERROR_INVALID_ARGUMENT));
+        let r = decode(f, &options()).unwrap();
         assert!(flashraw_frame_icc_profile(r, &mut len).is_null() && len == 0);
         for fr in [srgb, r] {
             flashraw_frame_free(fr);
@@ -520,8 +525,27 @@ fn errors_and_null_pointers() {
         let mut o = options();
         o.max_samples = 100;
         assert_eq!(decode(f, &o), Err(flashraw_status::FLASHRAW_ERROR_LIMIT_EXCEEDED));
-        // NULL options = defaults.
-        assert_eq!(flashraw_decode(f, null(), &mut fr), flashraw_status::FLASHRAW_OK);
+        // No options, or options without an output: nothing says what to produce.
+        assert_eq!(flashraw_decode(f, null(), &mut fr), flashraw_status::FLASHRAW_ERROR_INVALID_ARGUMENT);
+        assert!(last_error().contains("output"));
+        let mut o = options();
+        o.output = flashraw_output_format::FLASHRAW_OUTPUT_UNSPECIFIED as i32;
+        assert_eq!(decode(f, &o), Err(flashraw_status::FLASHRAW_ERROR_INVALID_ARGUMENT));
+        // A setting that does not apply to the output.
+        let mut o = options();
+        o.exposure = 1.0;
+        assert_eq!(decode(f, &o), Err(flashraw_status::FLASHRAW_ERROR_INVALID_ARGUMENT));
+        assert!(last_error().contains("exposure"));
+        // A linear frame carries the tone hint, other frames do not.
+        let mut o = options();
+        o.output = flashraw_output_format::FLASHRAW_OUTPUT_LINEAR_RGB_F32 as i32;
+        let fr_linear = decode(f, &o).unwrap();
+        let (mut ev, mut points, mut count) = (f64::NAN, std::ptr::null::<f32>(), 0usize);
+        assert!(flashraw_frame_tone_hint(fr_linear, &mut ev, &mut points, &mut count));
+        assert!(ev.is_finite() && count == 257 && *points == 0.0 && (*points.add(2 * count - 1) - 1.0).abs() < 1e-6);
+        flashraw_frame_free(fr_linear);
+        fr = decode(f, &options()).unwrap();
+        assert!(!flashraw_frame_tone_hint(fr, &mut ev, &mut points, &mut count));
         flashraw_frame_free(fr);
         flashraw_file_free(f);
     }
@@ -560,7 +584,7 @@ fn versioned_structs() {
         let s = flashraw_open_path(path.as_ptr(), &oo, &mut g);
         // Either refused at open or at decode: the limit must apply.
         if s == flashraw_status::FLASHRAW_OK {
-            assert_eq!(flashraw_decode(g, null(), &mut fr), flashraw_status::FLASHRAW_ERROR_LIMIT_EXCEEDED);
+            assert_eq!(flashraw_decode(g, &options(), &mut fr), flashraw_status::FLASHRAW_ERROR_LIMIT_EXCEEDED);
             flashraw_file_free(g);
         } else {
             assert_eq!(s, flashraw_status::FLASHRAW_ERROR_LIMIT_EXCEEDED);
@@ -592,8 +616,10 @@ fn preview_fallback() {
         assert_eq!(v["source"], "preview");
         assert_eq!(v["warnings"][0]["kind"], "preview-fallback");
         flashraw_frame_free(fr);
-        // Raw outputs never fall back.
+        // Raw outputs never fall back: asking them to is an error.
         o.output = flashraw_output_format::FLASHRAW_OUTPUT_RAW_U16 as i32;
+        assert_eq!(decode(f, &o), Err(flashraw_status::FLASHRAW_ERROR_INVALID_ARGUMENT));
+        o.preview_fallback = 0;
         assert_eq!(decode(f, &o), Err(flashraw_status::FLASHRAW_ERROR_UNSUPPORTED_COMPRESSION));
         flashraw_file_free(f);
         assert_eq!(flashraw_frame_source(null()), flashraw_pixel_source::FLASHRAW_SOURCE_SENSOR as i32);
@@ -783,7 +809,8 @@ fn corpus_sample_matches_rust_api() {
     let step = (files.len() / 40).max(1);
     for p in files.iter().step_by(step) {
         let Ok(rust) = flashraw::FlashRaw::open_path(p) else { continue };
-        let Ok(expected) = rust.decode(Default::default()) else { continue };
+        let raw_u16 = flashraw::DecodeOptions::new(flashraw::OutputFormat::RawU16);
+        let Ok(expected) = rust.decode(raw_u16) else { continue };
         let f = open_path(p);
         let fr = decode(f, &options()).unwrap_or_else(|s| panic!("{}: {s:?} {}", p.display(), last_error()));
         // SAFETY: live handles, freed below.

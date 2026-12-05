@@ -16,7 +16,7 @@ fuzz_target!(|data: &[u8]| {
         output,
         threads: Some(threads),
         corruption_policy: if c[1] & 1 == 0 { CorruptionPolicy::Recover } else { CorruptionPolicy::Strict },
-        ..Default::default()
+        ..DecodeOptions::new(output)
     };
     let single = raw.decode(opts(1));
     let multi = raw.decode(opts(threads));

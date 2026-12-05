@@ -65,7 +65,7 @@ fn measure(path: &Path, demosaic: Demosaic) -> ((f64, f64), Option<(f64, f64)>) 
     });
     assert_eq!(distinct, Some(4), "{}: expected a four-colour CFA", path.display());
     let frame = raw
-        .decode(DecodeOptions { output: OutputFormat::Rgba8, demosaic, ..Default::default() })
+        .decode(DecodeOptions { output: OutputFormat::Rgba8, demosaic, ..DecodeOptions::new(OutputFormat::Rgba8) })
         .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     let render = balance(frame.data.as_u8().expect("rgba8"), 4);
     let preview = raw.preview().map(|p| {

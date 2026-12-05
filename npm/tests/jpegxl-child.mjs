@@ -18,12 +18,12 @@ for (const file of process.argv.slice(2)) {
   r.loadsBeforeDecode = _internals().jpegxl.loads;
   try {
     // Two concurrent decodes: the variant still loads once and the file moves once.
-    const [f, again] = await Promise.all([raw.decode(), raw.decode()]);
+    const [f, again] = await Promise.all([raw.decode({ output: 'raw-u16' }), raw.decode({ output: 'raw-u16' })]);
     r.hash = fnv1a64U16(f.data);
     r.same = fnv1a64U16(again.data) === r.hash;
     r.size = [f.width, f.height, f.data.length];
     r.backend = { binary: f.backend.binary, jpegxl: f.backend.jpegxl, threads: f.backend.threads };
-    const region = await raw.decodeRegion({ x: 16, y: 16, width: 64, height: 32 });
+    const region = await raw.decodeRegion({ x: 16, y: 16, width: 64, height: 32 }, { output: 'raw-u16' });
     r.region = [region.width, region.height];
   } catch (e) {
     r.error = { name: e.name, kind: e.kind, message: e.message };

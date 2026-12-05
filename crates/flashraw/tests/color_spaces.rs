@@ -13,7 +13,13 @@ fn fixture(name: &str) -> Vec<u8> {
 
 fn opts(output: OutputFormat, cs: ColorSpace) -> DecodeOptions {
     // Without the tone, so the display outputs are the linear ones through the space's curve.
-    DecodeOptions { output, color_space: cs, demosaic: Demosaic::HalfSize, tone: Tone::Linear, ..Default::default() }
+    DecodeOptions {
+        output,
+        color_space: cs,
+        demosaic: Demosaic::HalfSize,
+        tone: Tone::Linear,
+        ..DecodeOptions::new(output)
+    }
 }
 
 const RGB_OUTPUTS: [OutputFormat; 5] = [
@@ -131,21 +137,25 @@ fn regions_match_the_full_decode() {
 fn frames_report_their_space_and_profile() {
     let bytes = fixture("canon-5d3-mlv.dng");
     let raw = FlashRaw::open(&bytes[..]).unwrap();
-    let def = raw.decode(DecodeOptions { output: OutputFormat::Rgba8, ..Default::default() }).unwrap();
+    let def =
+        raw.decode(DecodeOptions { output: OutputFormat::Rgba8, ..DecodeOptions::new(OutputFormat::Rgba8) }).unwrap();
     assert_eq!(def.color_space, ColorSpace::Srgb);
     assert_eq!(def.icc_profile().unwrap(), ColorSpace::Srgb.icc_profile());
     let lin = raw.decode(opts(OutputFormat::LinearRgbF32, ColorSpace::DisplayP3)).unwrap();
     assert_eq!(lin.icc_profile().unwrap(), ColorSpace::DisplayP3.icc_profile_linear());
     let disp = raw.decode(opts(OutputFormat::Rgb16, ColorSpace::DisplayP3)).unwrap();
     assert_eq!(disp.icc_profile().unwrap(), ColorSpace::DisplayP3.icc_profile());
-    let rawf = raw.decode(opts(OutputFormat::RawU16, ColorSpace::ProPhoto)).unwrap();
+    assert!(raw.decode(opts(OutputFormat::RawU16, ColorSpace::ProPhoto)).is_err());
+    let rawf = raw.decode(DecodeOptions::new(OutputFormat::RawU16)).unwrap();
     assert!(rawf.icc_profile().is_none());
     assert!(matches!(&rawf.data, RawPixelData::U16(_)));
     // Custom needs a profile.
     let e = raw.decode(opts(OutputFormat::Rgba8, ColorSpace::Custom)).unwrap_err();
     assert!(matches!(e, Error::InvalidArgument(_)), "{e}");
-    // Sensor-domain outputs ignore the colour space entirely (even Custom).
-    assert!(raw.decode(opts(OutputFormat::RawU16, ColorSpace::Custom)).is_ok());
+    // Sensor-domain outputs have no colour space to choose.
+    let custom = DecodeOptions { color_space: ColorSpace::Custom, ..DecodeOptions::new(OutputFormat::RawU16) };
+    let e = raw.decode(custom).unwrap_err();
+    assert!(e.to_string().contains("color_space"), "{e}");
 }
 
 #[test]

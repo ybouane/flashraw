@@ -183,6 +183,12 @@ fn open_with(
     rc
 }
 
+/// The emulated library has no cap on the image size, so this shim allows more than FlashRaw's
+/// default: 400 MP multi-shot files with three colours per pixel.
+pub(crate) fn limits() -> flashraw::Limits {
+    flashraw::Limits::default().with_max_samples(1_200_000_000)
+}
+
 /// Open a file (memory-mapped). The path is passed to the OS as bytes on Unix and as UTF-8
 /// elsewhere.
 ///
@@ -203,8 +209,12 @@ pub unsafe extern "C" fn libraw_open_file(lr: *mut libraw_data_t, path: *const c
         };
         #[cfg(not(unix))]
         let p = std::path::PathBuf::from(String::from_utf8_lossy(&bytes).into_owned());
-        open_with(d, st, || FlashRaw::open_path(&p))
+        open_with(d, st, || open_path(&p))
     })
+}
+
+fn open_path(p: &std::path::Path) -> flashraw::Result<FlashRaw<'static>> {
+    FlashRaw::open_path_with_options(p, flashraw::OpenOptions::default().with_limits(limits()))
 }
 
 /// Open a file from a wide-character path (Windows).
@@ -225,7 +235,7 @@ pub unsafe extern "C" fn libraw_open_wfile(lr: *mut libraw_data_t, path: *const 
     }
     // SAFETY: `n` readable code units precede the terminator.
     let p = std::path::PathBuf::from(std::ffi::OsString::from_wide(unsafe { std::slice::from_raw_parts(path, n) }));
-    with(lr, |d, st| open_with(d, st, || FlashRaw::open_path(&p)))
+    with(lr, |d, st| open_with(d, st, || open_path(&p)))
 }
 
 /// Open a file held in memory. As with LibRaw the buffer is not copied: it must stay valid
@@ -244,7 +254,7 @@ pub unsafe extern "C" fn libraw_open_buffer(lr: *mut libraw_data_t, buffer: *con
     // (documented contract, identical to LibRaw's); the 'static borrow lives only in the
     // handle's `State::raw`, which is dropped before the buffer may be released.
     let bytes: &'static [u8] = unsafe { std::slice::from_raw_parts(buffer as *const u8, size) };
-    with(lr, |d, st| open_with(d, st, || FlashRaw::open(bytes)))
+    with(lr, |d, st| open_with(d, st, || FlashRaw::open_with(bytes, limits())))
 }
 
 /// Not implemented: raw Bayer buffers without a container.

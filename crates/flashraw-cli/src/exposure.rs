@@ -23,10 +23,11 @@ const MIN_JPEG_WIDTH: u32 = 320;
 
 /// Measure one file; errors are reported in the returned object.
 pub fn measure(path: &Path) -> Value {
-    let raw = match FlashRaw::open_path(path) {
-        Ok(r) => r,
-        Err(e) => return json!({"file": path, "error": e.to_string()}),
-    };
+    let raw =
+        match FlashRaw::open_path_with_options(path, flashraw::OpenOptions::default().with_limits(crate::limits())) {
+            Ok(r) => r,
+            Err(e) => return json!({"file": path, "error": e.to_string()}),
+        };
     let m = raw.metadata();
     let mut out = json!({
         "file": path,
@@ -96,7 +97,8 @@ fn offset(raw: &FlashRaw, p: &PreviewInfo) -> Result<(f64, Vec<Option<f64>>), St
         output: OutputFormat::LinearRgbF32,
         demosaic: Demosaic::HalfSize,
         tone: Tone::Linear,
-        ..Default::default()
+        limits: crate::limits(),
+        ..DecodeOptions::new(OutputFormat::LinearRgbF32)
     };
     let f = raw.decode(opts).map_err(|e| e.to_string())?;
     let rgb = f.as_f32().ok_or("no f32 output")?;

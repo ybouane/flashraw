@@ -223,7 +223,7 @@ await init({ threads: false });    // or force the single-threaded build
 
 Threads are Web Workers (`dist/thread-worker.browser.js`) sharing one `WebAssembly.Memory`: one
 coordinator runs the decode, the others are rayon workers; the main thread never blocks, so
-`await raw.decode()` keeps the UI responsive. Output is bit-identical to the single-threaded build.
+`await raw.decode(...)` keeps the UI responsive. Output is bit-identical to the single-threaded build.
 The thread count is fixed at initialisation. `zeroCopy` views point into a `SharedArrayBuffer`
 (`toImageData()` copies; the default copied output is an ordinary `ArrayBuffer`).
 
@@ -279,11 +279,11 @@ const f = await raw.decode({
   noiseReduction: 'auto',   // edge-aware smoothing: 'off' | 'low' | 'medium' | 'high' (not auto: CPU only)
   lumaNoiseReduction: 0,    // RGB outputs: brightness noise reduction, 0 (none) to 1
   chromaNoiseReduction: 0,  // RGB outputs: colour noise reduction, 0 (none) to 1; 0.5 = raw developers' default
-  tone: 'standard',         // rgba8/rgb16: camera brightness offset and an S-curve, a natural photographic look; 'linear' = no curve
+  tone: 'auto',             // rgba8/rgb16: 'standard' (camera brightness offset and an S-curve), their default, or 'linear' (no curve)
   applyGainTableMap: false, // linear-rgb: apply the DNG gain table map (below), for your own tone mapping
   chromaticAberration: false, // RGB outputs: correct lateral chromatic aberration of Bayer frames (CPU only)
   whiteBalance: 'as-shot',  // RGB outputs: 'as-shot' | 'auto' (refine the camera's over the near-neutral areas; CPU only)
-  highlights: 'clip',       // RGB outputs: 'clip' | 'neutral' (fade clipped pixels to white) | 'blend' (also keep the colour of pixels above white after white balance) | 'reconstruct' (rebuild clipped channels from the frame's unclipped blocks); CPU only
+  highlights: 'auto',       // RGB outputs: 'auto' (today 'clip') | 'clip' | 'neutral' (fade clipped pixels to white) | 'blend' | 'reconstruct' (the last two CPU only)
   crop: true,               // RGB outputs: apply the default crop; raw outputs: 'active' = active area only
   sampleType: 'f32',        // normalized, linear-rgb: 'f16' = half floats (Uint16Array bits, half the memory)
   exposure: 0,              // RGB outputs: EV applied to linear values before encoding
@@ -362,6 +362,10 @@ using f = await raw.decode({ zeroCopy: true }); // f.data is a view into WASM me
 process(f.data);                                 // re-read f.data after other flashraw calls
 // freed at the end of the block (or call f.free(); f.detach() copies out and frees)
 ```
+
+`output` is required, and a setting that does not apply to it (`exposure` on `raw-u16`, say) throws
+`InvalidArgumentError`. Linear frames carry `frame.toneHint` (`{ exposure, curve }`): what a finished
+photo does next.
 
 ## DNG gain table maps: your own tone mapping
 
@@ -456,7 +460,7 @@ other files:
 await init();                        // jpegxl: 'auto' (default): the small build
 const raw = await FlashRaw.open(file); // metadata, previews: small build, even for JPEG XL DNGs
 raw.frameInfo.compression;           // 'jpeg-xl'
-const f = await raw.decode();        // first JPEG XL decode: loads the JPEG XL variant (once), then decodes
+const f = await raw.decode({ output: 'raw-u16' }); // first JPEG XL decode: loads the JPEG XL variant (once), then decodes
 f.backend.binary;                    // 'simd-jxl' / 'threads-jxl' (or 'simd' / 'threads' for other files)
 raw.binary;                          // the binary now serving this file
 

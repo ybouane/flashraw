@@ -69,7 +69,11 @@ fn renders_follow_the_preview_colour_balance() {
         let info = raw.frame_info();
         assert!(info.white_balance.is_some(), "{}: no white balance", path.display());
         assert_eq!(info.color_matrices.source, ColorSource::File, "{}", path.display());
-        let opts = DecodeOptions { output: OutputFormat::Rgba8, demosaic: Demosaic::HalfSize, ..Default::default() };
+        let opts = DecodeOptions {
+            output: OutputFormat::Rgba8,
+            demosaic: Demosaic::HalfSize,
+            ..DecodeOptions::new(OutputFormat::Rgba8)
+        };
         // Lens shading from the CAMF block for every generation but Quattro (the SD1
         // Merrill sample was taken with a lens its tables do not cover).
         let model = &raw.metadata().model;
@@ -112,7 +116,11 @@ fn clipped_highlights_are_neutral() {
         return;
     }
     let raw = FlashRaw::open_path(&path).unwrap();
-    let opts = DecodeOptions { output: OutputFormat::Rgba8, demosaic: Demosaic::HalfSize, ..Default::default() };
+    let opts = DecodeOptions {
+        output: OutputFormat::Rgba8,
+        demosaic: Demosaic::HalfSize,
+        ..DecodeOptions::new(OutputFormat::Rgba8)
+    };
     let frame = raw.decode(opts).unwrap();
     let (mut s, mut n) = ([0f64; 3], 0usize);
     for p in frame.as_u8().unwrap().chunks_exact(4).filter(|p| p[..3].iter().any(|&v| v >= 250)) {

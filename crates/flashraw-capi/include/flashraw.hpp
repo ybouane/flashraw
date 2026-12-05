@@ -165,6 +165,8 @@ enum class backend : std::int32_t {
 };
 
 enum class output_format : std::int32_t {
+    /// Not chosen: a decode with it fails.
+    unspecified = FLASHRAW_OUTPUT_UNSPECIFIED,
     raw_u16 = FLASHRAW_OUTPUT_RAW_U16,
     raw_f32 = FLASHRAW_OUTPUT_RAW_F32,
     normalized_f32 = FLASHRAW_OUTPUT_NORMALIZED_F32,
@@ -204,12 +206,16 @@ enum class highlights : std::int32_t {
     neutral = FLASHRAW_HIGHLIGHTS_NEUTRAL,
     blend = FLASHRAW_HIGHLIGHTS_BLEND,
     reconstruct = FLASHRAW_HIGHLIGHTS_RECONSTRUCT,
+    /// The recommended handling, today clip.
+    auto_ = FLASHRAW_HIGHLIGHTS_AUTO,
 };
 
 /// Tone of the display outputs (`flashraw_tone`).
 enum class tone : std::int32_t {
     linear = FLASHRAW_TONE_LINEAR,
     standard = FLASHRAW_TONE_STANDARD,
+    /// Standard for display outputs, none for linear ones.
+    auto_ = FLASHRAW_TONE_AUTO,
 };
 
 enum class corruption_policy : std::int32_t {
@@ -356,9 +362,10 @@ private:
 
 struct decode_options {
     flashraw::backend backend = flashraw::backend::automatic;
-    flashraw::output_format output = flashraw::output_format::raw_u16;
+    /// What to produce. Required.
+    flashraw::output_format output = flashraw::output_format::unspecified;
     flashraw::demosaic demosaic = flashraw::demosaic::auto_;
-    flashraw::highlights highlights = flashraw::highlights::clip;
+    flashraw::highlights highlights = flashraw::highlights::auto_;
     flashraw::white_balance white_balance = flashraw::white_balance::as_shot;
     /// Red, green and blue multipliers of the camera RGB, replacing `white_balance` (all zero: not set).
     std::array<float, 3> white_balance_multipliers = {0.0f, 0.0f, 0.0f};
@@ -369,7 +376,7 @@ struct decode_options {
     float chroma_noise_reduction = 0.0f;
     /// Tone of the display outputs (rgba8, rgb16): standard (the default: the camera's
     /// brightness offset and an S-curve) or linear (none).
-    flashraw::tone tone = flashraw::tone::standard;
+    flashraw::tone tone = flashraw::tone::auto_;
     /// Correct the lateral chromatic aberration of Bayer frames (RGB outputs, CPU only).
     bool chromatic_aberration = false;
     flashraw::corruption_policy corruption = flashraw::corruption_policy::recover;
@@ -553,6 +560,22 @@ public:
         std::size_t n = 0;
         const std::uint8_t *p = flashraw_frame_icc_profile(h(), &n);
         return p ? std::vector<std::uint8_t>(p, p + n) : std::vector<std::uint8_t>();
+    }
+    /// What the finished photo does after a linear RGB frame (`flashraw_frame_tone_hint`):
+    /// the exposure in stops and the `(input, output)` tone curve; empty for other frames.
+    struct tone_hint_t {
+        double exposure = 0.0;
+        std::vector<std::array<float, 2>> curve;
+    };
+    std::optional<tone_hint_t> tone_hint() const {
+        double exposure = 0.0;
+        const float *points = nullptr;
+        std::size_t count = 0;
+        if (!flashraw_frame_tone_hint(h(), &exposure, &points, &count)) return std::nullopt;
+        tone_hint_t t{exposure, {}};
+        t.curve.reserve(count);
+        for (std::size_t i = 0; i < count; ++i) t.curve.push_back({points[2 * i], points[2 * i + 1]});
+        return t;
     }
     /// EXIF orientation still to apply (1 for RGBA8).
     std::uint32_t orientation() const { return flashraw_frame_orientation(h()); }

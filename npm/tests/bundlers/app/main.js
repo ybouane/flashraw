@@ -42,14 +42,14 @@ async function main() {
   const jxl = await fetch('./jxl.dng');
   if (jxl.ok) {
     const r = await FlashRaw.open(await jxl.blob());
-    const f = await r.decode();
+    const f = await r.decode({ output: 'raw-u16' });
     r.close();
     out.jxl = { hash: fnv1a64U16(f.data), binary: f.backend.binary, fetched: jxlFetches() };
   }
   if (globalThis.__withWorker) {
     const { createWorkerPool } = await import('flashraw/worker');
     const pool = createWorkerPool({ size: 1 });
-    const w = await pool.decode(bytes);
+    const w = await pool.decode(bytes, { output: 'raw-u16' });
     pool.terminate();
     out.workerHash = fnv1a64U16(w.data);
   }

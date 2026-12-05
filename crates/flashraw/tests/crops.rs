@@ -102,13 +102,17 @@ fn corpus_outputs_follow_crop() {
             .map(|p| (p.width, p.height))
             .max_by_key(|&(w, h)| w as u64 * h as u64)
             .unwrap();
-        let opts = DecodeOptions { output: OutputFormat::Rgba8, demosaic: Demosaic::HalfSize, ..Default::default() };
+        let opts = DecodeOptions {
+            output: OutputFormat::Rgba8,
+            demosaic: Demosaic::HalfSize,
+            ..DecodeOptions::new(OutputFormat::Rgba8)
+        };
         let f = raw.decode(opts).unwrap();
         let swap = raw.metadata().orientation.exif() >= 5;
         let (w, h) = if swap { (info.crop.height, info.crop.width) } else { (info.crop.width, info.crop.height) };
         assert_eq!((f.width, f.height), (w / 2, h / 2), "{rel}: half-size RGBA");
         assert_eq!((info.crop.width, info.crop.height), jpeg, "{rel}: crop vs the camera's JPEG");
-        let f = raw.decode(DecodeOptions::default()).unwrap();
+        let f = raw.decode(DecodeOptions::new(OutputFormat::RawU16)).unwrap();
         assert_eq!((f.width, f.height), (info.width, info.height), "{rel}: raw output is the full buffer");
         assert_eq!(f.crop, info.crop, "{rel}: raw output reports the crop");
         assert_ne!(f.crop, Rect::full(info.width, info.height));

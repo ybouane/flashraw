@@ -462,6 +462,7 @@ pub fn frame(f: &RawFrame, requested_backend: &str) -> Value {
         "whiteBalanceApplied": f.white_balance_applied,
         "colorMatrices": colors(&f.color_matrices),
         "orientation": f.orientation.exif(),
+        "toneHint": f.tone_hint.as_ref().map(|t| json!({ "exposure": num(t.exposure), "curve": t.curve })),
         "backend": {
             "requested": requested_backend,
             "kind": if s.backend.gpu_adapter.is_some() { "gpu" } else { "cpu" },
