@@ -374,7 +374,11 @@ the device away at any time.
   not replace such a context; install a new one with `set_context`.
 * **Browser.** `npm` watches `GPUDevice.lost`, and gives each GPU decode a watchdog
   (`gpuTimeoutMs`, default 60 s) that destroys the device, which rejects everything waiting on
-  it. With `fallback: 'cpu'` (the default) the CPU then decodes.
+  it. With `fallback: 'cpu'` (the default) the CPU then decodes. WebKit returns a detached buffer
+  where other browsers throw on a destroyed device; FlashRaw guards the buffers of its device so
+  that the decode still settles. The browser checks (`npm/tests/browser/run.mjs`) were run with
+  WebGPU on an Apple M1 Ultra in Chrome 158 and in WebKit 26.6, and with Chromium's software
+  adapter on Linux. Not run: Windows (Direct3D 12) and integrated or discrete PC GPUs.
 
 **Bounded submissions.** One band is one queue submission, and bands are sized for about 150 ms
 of GPU time each (`GpuContext::set_submission_target_ms`), not only for the binding limits: the

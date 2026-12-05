@@ -19,6 +19,13 @@ synthetic test frames differ from the CPU, by up to 25 codes (mean |diff| 2.6e-5
 none differ (`crates/flashraw-gpu/tests/ahd.rs`). A 24 MP Canon CR2 to RGBA8 on that machine: 130 ms with
 `--backend gpu` (kernel time 26 ms) against 168 ms on the CPU.
 
+On real photographs the differences are isolated pixels. Five Bayer files (12 to 24 MP; Canon, Nikon, Sony, Panasonic,
+Olympus) developed to 16-bit sRGB on the same machine: mean |difference| 0.0036 to 0.0057 codes of 65535, 99 % of
+samples identical, 0.013 % to 0.057 % of pixels more than 1 code apart, 0.0002 % to 0.0024 % more than 64 codes
+(at most 641), no channel bias (below 0.001 codes), PSNR 103 to 111 dB, SSIM 1.000000, CIE76 colour difference at the
+99.9th percentile 0.003 (maximum 1.6). The worst spots are single pixel pairs where an AHD near-tie breaks
+differently.
+
 ## Method
 
 Per pixel, on the white-balanced mosaic (clipped at the white level):
