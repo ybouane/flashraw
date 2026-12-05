@@ -55,6 +55,7 @@ from ._types import (
     DecodeWarning,
     DngInfo,
     DngProfile,
+    GainTableMapInfo,
     Exposure,
     FrameInfo,
     Gps,
@@ -114,6 +115,7 @@ __all__ = [
     "Gps",
     "DngProfile",
     "DngInfo",
+    "GainTableMapInfo",
     "Opcode",
     "Metadata",
     "FrameInfo",
@@ -554,6 +556,21 @@ class RawFile:
 
     # -- EXIF and XMP ---------------------------------------------------------------------
 
+    def gain_table_map(self) -> "Optional[npt.NDArray[np.float32]]":
+        """The gains of the DNG gain table map (``ProfileGainTableMap``): a float32 array of
+        shape ``(points_v, points_h, points_n)``, or ``None`` when the file has none. Its
+        placement and input are ``metadata.dng.gain_table_map``
+        (:class:`GainTableMapInfo`). To have the map applied instead, see
+        ``apply_gain_table_map`` of :meth:`decode`.
+        """
+        dng = self.metadata.dng
+        info = None if dng is None else dng.gain_table_map
+        data = None if info is None else self._native.gain_table_map_gains()
+        if info is None or data is None:
+            return None
+        shape = (info.points_v, info.points_h, info.points_n)
+        return np.frombuffer(data, dtype=np.float32).reshape(shape).copy()
+
     @property
     def exif_bytes(self) -> Optional[bytes]:
         """The EXIF metadata as a standalone TIFF stream (``II*\\0`` or ``MM\\0*``, what a JPEG's APP1
@@ -660,6 +677,7 @@ class RawFile:
         chroma_noise_reduction: float = 0.0,
         tone: str = "standard",
         cancel: Optional["CancelToken"] = None,
+        apply_gain_table_map: bool = False,
     ) -> Frame:
         """Decode the sensor data. The GIL is released while decoding.
 
@@ -742,6 +760,13 @@ class RawFile:
                 colour matrices replace the file's and its hue/sat map, look table and tone curve
                 are applied; ``exposure`` and the black and white points come after. Three-colour
                 sensors only; CPU only. ``None`` (default): the file's own colour matrices.
+            apply_gain_table_map: linear float outputs (``"linear-rgb"``, ``"linear-rgb-f16"``):
+                multiply each pixel by the gain of the file's DNG gain table map (the local tone
+                mapping of ProRAW and other phone DNGs), for doing your own tone mapping. The
+                baseline exposure is used to look the gain up but not applied: apply it, and the
+                file's tone curve (``metadata.dng.profile.tone_curve_points``), afterwards. Files
+                without a map are unchanged; the display outputs apply it anyway
+                (``tone="standard"``); ``"linear-rgb16"`` is rejected.
             cancel: a :class:`CancelToken`. Calling its ``cancel()`` from another thread makes this
                 decode raise :class:`CancelledError` soon after (within a few milliseconds, once the
                 running chunk, strip or band finishes) instead of finishing, and frees its cores.
@@ -778,6 +803,7 @@ class RawFile:
             chroma_noise_reduction,
             tone,
             cancel,
+            apply_gain_table_map,
         )
         return Frame(array, info, self.metadata, (time.perf_counter() - t0) * 1e3)
 
@@ -812,6 +838,7 @@ class RawFile:
         chroma_noise_reduction: float = 0.0,
         tone: str = "standard",
         cancel: Optional["CancelToken"] = None,
+        apply_gain_table_map: bool = False,
     ) -> Frame:
         """Decode one independently decodable tile/strip (see :attr:`tiles`)."""
         profile, embedded = _camera_profile(camera_profile)
@@ -845,6 +872,7 @@ class RawFile:
             chroma_noise_reduction,
             tone,
             cancel,
+            apply_gain_table_map,
         )
         return Frame(array, info, self.metadata, (time.perf_counter() - t0) * 1e3)
 

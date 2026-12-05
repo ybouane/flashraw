@@ -15,6 +15,12 @@ use flashraw_core::{GainTableMap, Rect};
 /// A cell of the map along one axis: the two tables and the weight of the second.
 type Cell = (u32, u32, f32);
 
+/// Linear output RGB (reached from linear sRGB by `out_from_srgb`) to linear ProPhoto.
+fn to_prophoto(out_from_srgb: &Mat) -> [[f32; 3]; 3] {
+    let m: Mat = mul(&ColorSpace::ProPhoto.matrix_from_srgb(), &inv(out_from_srgb));
+    m.map(|r| r.map(|v| v as f32))
+}
+
 /// The gain map of one developed frame.
 #[derive(Debug, Clone)]
 pub(crate) struct GainPlacement {
@@ -77,9 +83,10 @@ impl GainPlacement {
         self.exposure
     }
 
-    /// The same placement for the GPU kernels.
+    /// The same placement for the GPU kernels, for output reached from linear sRGB by
+    /// `out_from_srgb`.
     #[cfg(feature = "gpu")]
-    pub fn gpu(&self) -> flashraw_gpu::GpuGainMap<'_> {
+    pub fn gpu(&self, out_from_srgb: &Mat) -> flashraw_gpu::GpuGainMap<'_> {
         let m = &self.map;
         // Position in table units: `origin + step * pixel`, clamped by the kernel.
         let axis = |p0: f64, dp: f64, origin: f64, spacing: f64, points: u32| {
@@ -92,6 +99,7 @@ impl GainPlacement {
             points: [m.points_v, m.points_h, m.points_n],
             input_weights: m.input_weights,
             gamma: m.gamma,
+            to_prophoto: to_prophoto(out_from_srgb),
             exposure: self.exposure,
             origin: [h0, v0],
             step: [dh, dv],
@@ -112,8 +120,7 @@ pub struct GainRows {
 impl GainRows {
     /// The pass for output reached from linear sRGB by `out_from_srgb`.
     pub(crate) fn new(placement: GainPlacement, out_from_srgb: &Mat, levels: Option<Levels>) -> Self {
-        let m: Mat = mul(&ColorSpace::ProPhoto.matrix_from_srgb(), &inv(out_from_srgb));
-        GainRows { placement, to_pp: m.map(|r| r.map(|v| v as f32)), levels }
+        GainRows { placement, to_pp: to_prophoto(out_from_srgb), levels }
     }
 
     /// The interleaved RGB pixels of developed row `y` from column `x0`, in place.

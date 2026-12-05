@@ -450,6 +450,21 @@ pub struct DecodeOptions {
     /// Apply DNG opcode lists (bad pixels, lens-shading gain maps, ...) in their
     /// specified stages. Geometric opcodes are never applied. Default: true.
     pub apply_opcodes: bool,
+    /// Apply the DNG gain table map (`ProfileGainTableMap`, the local tone mapping of ProRAW and
+    /// other phone DNGs) to the linear outputs [`OutputFormat::LinearRgbF32`],
+    /// [`OutputFormat::LinearRgbF16`] and [`OutputFormat::GpuLinearRgbF32`], for applications that
+    /// do their own tone mapping. Each pixel is multiplied by the gain the map holds for it, looked
+    /// up as `Tone::Standard` looks it up (after the file's baseline exposure and its profile's
+    /// offset). The exposure itself is **not** applied: the output keeps the scale of a decode
+    /// without this option, so apply the same exposure, and the file's tone curve
+    /// (`ProfileToneCurve`), afterwards. `exposure`, `black_point` and `white_point` come after the
+    /// gain, and values may exceed white. Files without a map are unchanged. The display outputs
+    /// follow [`DecodeOptions::tone`] instead and raw outputs never change;
+    /// [`OutputFormat::LinearRgb16`] is rejected, since the integer range would clip the result.
+    /// With a [`DecodeOptions::camera_profile`], the profile's rendering applies the map as it does
+    /// for the display outputs.
+    /// Default: false.
+    pub apply_gain_table_map: bool,
     /// Safety limits for untrusted input.
     pub limits: Limits,
     /// Truncated or corrupt sensor data: decode what is there and report it in
@@ -546,6 +561,7 @@ impl Default for DecodeOptions {
             chroma_noise_reduction: 0.0,
             chromatic_aberration: false,
             apply_opcodes: true,
+            apply_gain_table_map: false,
             limits: Limits::default(),
             corruption_policy: CorruptionPolicy::Recover,
             exposure: 0.0,

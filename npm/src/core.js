@@ -1060,6 +1060,14 @@ export class FlashRaw {
     return this.#call((r) => r.camf());
   }
 
+  /**
+   * The gains of the DNG gain table map (`Float32Array`, `pointsV * pointsH * pointsN`), or `null`.
+   * Its placement and input are `metadata.dng.gainTableMap`.
+   */
+  async gainTableMap() {
+    return this.#call((r) => r.gainTableMapGains());
+  }
+
   /** EXIF metadata as a standalone TIFF stream (a copy), or `null` if the file has none. */
   async exifBytes() {
     return this.#span((r) => r.exifSpan());

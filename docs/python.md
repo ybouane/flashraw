@@ -175,6 +175,7 @@ frame = raw.decode(
     white_balance="as-shot",     # or "daylight" (D65 from the colour matrix), or "auto": refine the camera's balance over the near-neutral areas (RGB outputs, CPU only)
     highlights="clip",           # or "neutral" (fade clipped pixels to white) "blend" (also keep the colour of pixels above white) or "reconstruct" (rebuild clipped channels from the frame's unclipped blocks); RGB outputs, CPU only
     apply_opcodes=True,          # DNG opcode lists (bad pixels, gain maps, ...)
+    apply_gain_table_map=False,  # linear float outputs: the DNG gain table map (docs/design/tone.md)
     corruption_policy="recover", # or "strict"
     exposure=0.0,                # RGB outputs: EV applied to linear values before encoding
     black_point=0.0,             # RGB outputs: linear value mapped to black (after exposure)

@@ -280,6 +280,7 @@ const f = await raw.decode({
   lumaNoiseReduction: 0,    // RGB outputs: brightness noise reduction, 0 (none) to 1
   chromaNoiseReduction: 0,  // RGB outputs: colour noise reduction, 0 (none) to 1; 0.5 = raw developers' default
   tone: 'standard',         // rgba8/rgb16: camera brightness offset and an S-curve, a natural photographic look; 'linear' = no curve
+  applyGainTableMap: false, // linear-rgb: apply the DNG gain table map (below), for your own tone mapping
   chromaticAberration: false, // RGB outputs: correct lateral chromatic aberration of Bayer frames (CPU only)
   whiteBalance: 'as-shot',  // RGB outputs: 'as-shot' | 'auto' (refine the camera's over the near-neutral areas; CPU only)
   highlights: 'clip',       // RGB outputs: 'clip' | 'neutral' (fade clipped pixels to white) | 'blend' (also keep the colour of pixels above white after white balance) | 'reconstruct' (rebuild clipped channels from the frame's unclipped blocks); CPU only
@@ -361,6 +362,25 @@ using f = await raw.decode({ zeroCopy: true }); // f.data is a view into WASM me
 process(f.data);                                 // re-read f.data after other flashraw calls
 // freed at the end of the block (or call f.free(); f.detach() copies out and frees)
 ```
+
+## DNG gain table maps: your own tone mapping
+
+ProRAW and other phone DNGs carry a local tone map. `rgba8` and `rgb16` apply it; an app that decodes
+to linear light can ask for it too:
+
+```js
+const raw = await FlashRaw.open(bytes);
+const f = await raw.decode({ output: 'linear-rgb', sampleType: 'f16', applyGainTableMap: true });
+const { dng } = raw.metadata;
+// Then, in your shader: multiply by 2^ev, apply the file's tone curve, encode.
+const curve = dng?.profile.toneCurvePoints ?? null;           // [[input, output], ...]
+const ev = (dng?.baselineExposure ?? 0) + (curve ? dng.profile.baselineExposureOffset ?? 0 : 0);
+```
+
+The pixels keep their scale (the baseline exposure only serves the gain lookup) and may exceed 1. Files
+without a map are unchanged. To apply the map yourself instead, `metadata.dng.gainTableMap` describes it
+and `await raw.gainTableMap()` returns its gains. Details:
+[gain table maps](https://github.com/ybouane/flashraw/blob/main/docs/design/tone.md#gain-table-maps-in-your-own-pipeline).
 
 ## Sigma X3F: native planes and CAMF
 

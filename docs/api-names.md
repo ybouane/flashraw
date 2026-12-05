@@ -53,6 +53,8 @@ aarch64, SIMD128 on WebAssembly); the rest of the develop pipeline is the same c
 | Tile | `decode_tile(index, opts)` | `--tile N` | `decode_tile(index)` | `decodeTile(index)` |
 | Crop RGB outputs | `crop: bool` | (always cropped) | `crop=True \| "active"` (`"active"` is Python/JS only) | `crop: true \| 'active'` |
 | DNG opcodes | `apply_opcodes` | `--no-opcodes` | `apply_opcodes` | `applyOpcodes` |
+| DNG gain table map on linear float outputs | `apply_gain_table_map` | `--gain-table-map` | `apply_gain_table_map` | `applyGainTableMap` |
+| Gain table map and tone curve data | `metadata().dng.gain_table_map`, `.camera_profile.tone_curve` | `info` (shape only) | `metadata.dng.gain_table_map`, `.profile.tone_curve_points`, `raw.gain_table_map()` | `metadata.dng.gainTableMap`, `.profile.toneCurvePoints`, `await raw.gainTableMap()` |
 | EXIF as a standalone TIFF stream, XMP packet | `FlashRaw::exif_bytes()`, `FlashRaw::xmp_bytes()` (`Option<&[u8]>`) | `flashraw exif FILE OUT`, `flashraw xmp FILE OUT` | `raw.exif_bytes`, `raw.xmp_bytes` (`bytes` or `None`) | `await raw.exifBytes()`, `await raw.xmpBytes()` (`Uint8Array` or `null`) |
 | X3F sensor planes as stored; whole CAMF block | `FlashRaw::foveon_sensor()`, `FlashRaw::camf()`; open option `camf` | - | `raw.foveon_sensor()`, `raw.camf()`; `open(camf=)` | `await raw.foveonSensor()`, `await raw.camf()`; `open(_, { camf })` |
 | Preview fallback | `preview_fallback` | `--preview-fallback` | `preview_fallback` | `previewFallback` |

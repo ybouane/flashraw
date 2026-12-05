@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **DNG gain table maps for your own tone mapping.** `DecodeOptions::apply_gain_table_map` (CLI
+  `--gain-table-map`, Python `apply_gain_table_map`, JavaScript `applyGainTableMap`, C
+  `apply_gain_table_map`) applies the map to the linear float outputs, on the CPU and the GPU; the baseline
+  exposure only serves the lookup, so the output keeps its scale
+  ([how to use it](docs/design/tone.md#gain-table-maps-in-your-own-pipeline)). JavaScript and Python
+  metadata now carry the map's shape and placement and the points of `ProfileToneCurve`, and
+  `raw.gainTableMap()` / `raw.gain_table_map()` return its gains
+  ([#7](https://github.com/ybouane/flashraw/issues/7)).
+- **Rust API change:** `DecodeOptions` has a new field, `apply_gain_table_map`; construct it with
+  `..Default::default()` as the examples do. The C decode options grew at the end (older callers are
+  unaffected).
+
 ## 0.6.0 (2026-12-04)
 
 DNG gain table maps, a much faster Sigma X3F decoder with access to the sensor planes and the whole calibration

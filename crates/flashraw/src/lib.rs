@@ -402,6 +402,11 @@ impl<'a> FlashRaw<'a> {
         if opts.tone != Tone::Standard || !enc.oriented() {
             return None;
         }
+        Some(self.file_tone(opts))
+    }
+
+    /// The tone a display output of this file gets (see [`FlashRaw::standard_tone`]).
+    fn file_tone<'s>(&'s self, opts: &'s DecodeOptions) -> StandardTone<'s> {
         let dng = self.metadata().dng.as_ref();
         let gain = opts
             .camera_profile
@@ -414,7 +419,31 @@ impl<'a> FlashRaw<'a> {
             dng.and_then(|d| d.camera_profile.as_ref()).filter(|_| gain.is_some() && opts.camera_profile.is_none());
         let curve = own.and_then(|p| p.tone_curve.as_deref()).filter(|c| c.len() >= 2);
         let offset = own.filter(|_| curve.is_some()).map_or(0.0, |p| p.baseline_exposure_offset);
-        Some(StandardTone { exposure: self.tone_exposure() + offset, curve, gain })
+        StandardTone { exposure: self.tone_exposure() + offset, curve, gain }
+    }
+
+    /// The gain table map of a decode with `opts` to `enc`, placed on the developed frame: the
+    /// crop `crop` of the window at `origin` of a frame with active area `active`. `Tone::Standard`
+    /// applies it to the display outputs, [`DecodeOptions::apply_gain_table_map`] to the linear
+    /// ones; both look it up at the same exposure.
+    pub(crate) fn gain_placement(
+        &self,
+        opts: &DecodeOptions,
+        enc: process::RgbEncoding,
+        origin: (u32, u32),
+        crop: Rect,
+        active: Rect,
+    ) -> Option<gain_map::GainPlacement> {
+        let tone = match enc.oriented() {
+            true => self.standard_tone(opts, enc)?,
+            false if opts.apply_gain_table_map => self.file_tone(opts),
+            false => return None,
+        };
+        let half = opts.demosaic == Demosaic::HalfSize;
+        let step = if half { 2.0 } else { 1.0 };
+        let first = ((origin.0 + crop.x) as f64 + step / 2.0, (origin.1 + crop.y) as f64 + step / 2.0);
+        let width = if half { crop.width / 2 } else { crop.width };
+        Some(gain_map::GainPlacement::new(tone.gain?, tone.exposure, active, first, step, width))
     }
 
     /// The file's XMP packet (UTF-8 XML), zero-copy: TIFF tag 700, the XMP box of a CR3, or the
@@ -453,6 +482,13 @@ impl<'a> FlashRaw<'a> {
         opts.demosaic = opts.demosaic.resolve_for(self.decoder.frame_info().cfa.as_ref(), opts.noise_reduction);
         if opts.luma_noise_reduction.is_nan() || opts.chroma_noise_reduction.is_nan() {
             return Err(Error::InvalidArgument("noise reduction strengths must be numbers from 0 to 1".into()));
+        }
+        if opts.apply_gain_table_map && opts.output == OutputFormat::LinearRgb16 {
+            return Err(Error::InvalidArgument(
+                "apply_gain_table_map needs a float output (linear-rgb or linear-rgb-f16): gains above 1 would \
+                 clip in linear-rgb16"
+                    .into(),
+            ));
         }
         if opts.demosaic.requires_bayer() && opts.output.is_rgb() && !process::is_bayer(self.decoder.frame_info()) {
             return Err(Error::InvalidArgument(format!(
@@ -689,18 +725,10 @@ impl<'a> FlashRaw<'a> {
                 }
                 // A camera profile replaces the colour conversion: the develop pass delivers
                 // balanced camera RGB and the profile turns it into the output space.
-                // The standard tone, and its gain table map (a DNG's local tone mapping), which is
+                // The standard tone, and the gain table map (a DNG's local tone mapping), which is
                 // applied to linear values by position.
                 let standard = self.standard_tone(opts, enc);
-                let gain =
-                    standard.as_ref().and_then(|t| t.gain.map(|map| (map, t.exposure))).map(|(map, baseline)| {
-                        let half = opts.demosaic == Demosaic::HalfSize;
-                        let step = if half { 2.0 } else { 1.0 };
-                        let first = ((origin.0 + crop.x) as f64 + step / 2.0, (origin.1 + crop.y) as f64 + step / 2.0);
-                        let width = if half { crop.width / 2 } else { crop.width };
-                        let active = frame_info_for_post.active_area;
-                        gain_map::GainPlacement::new(map, baseline, active, first, step, width)
-                    });
+                let gain = self.gain_placement(opts, enc, origin, crop, frame_info_for_post.active_area);
                 let profile_render = match &opts.camera_profile {
                     Some(cp) => {
                         if params.cam4_to_rgb.is_some() {

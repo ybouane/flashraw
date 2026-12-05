@@ -379,8 +379,8 @@ pub struct DevelopParams {
     /// Tone of the display encoders ([`crate::Tone::Standard`]), applied to the linear output
     /// values just before the transfer curve.
     pub tone: Option<std::sync::Arc<ToneMap>>,
-    /// A gain table map of the display encoders (with the exposure and black / white points,
-    /// which then are not in `levels`), applied to the linear output values before `tone`.
+    /// A gain table map (with the exposure and black / white points, which then are not in
+    /// `levels`), applied to the linear output values before `tone`.
     pub gain: Option<std::sync::Arc<GainRows>>,
 }
 
@@ -452,6 +452,8 @@ impl DevelopParams {
             wb: [1.0; 4],
             cam_to_rgb: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
             levels: None,
+            // A gain table map applies to output RGB, after the colour conversion.
+            gain: None,
             ..self.clone()
         }
     }
@@ -1492,7 +1494,11 @@ pub fn develop(
         let mut cache = RowCache::new(img.width as usize * img.cpp as usize);
         let n = chunk.len() / rl;
         k.strip_to(&mut cache, first, n, ow as usize, &mut |i, x0, px| {
-            chunk[i * rl + x0 * 3..i * rl + (x0 + px.len()) * 3].copy_from_slice(px.as_flattened());
+            let out = &mut chunk[i * rl + x0 * 3..i * rl + (x0 + px.len()) * 3];
+            out.copy_from_slice(px.as_flattened());
+            if let Some(g) = &params.gain {
+                g.apply(first + i, x0, out);
+            }
         });
     });
     Ok(Developed { width: ow, height: oh, rgb: out })
@@ -1586,11 +1592,11 @@ pub(crate) fn develop_staged(
             (dw, dh, ch, RawPixelData::U16(px))
         }
         RgbEncoding::LinearF16 => {
-            let (dw, dh, px) = run_oriented(&k, w, h, o, parallel, band, None, Sample(f32_to_f16))?;
+            let (dw, dh, px) = run_oriented(&k, w, h, o, parallel, band, gain, Sample(f32_to_f16))?;
             (dw, dh, ch, RawPixelData::F16(px))
         }
         RgbEncoding::LinearF32 => {
-            let (dw, dh, px) = run_oriented(&k, w, h, o, parallel, band, None, Sample(|v: f32| v))?;
+            let (dw, dh, px) = run_oriented(&k, w, h, o, parallel, band, gain, Sample(|v: f32| v))?;
             (dw, dh, ch, RawPixelData::F32(px))
         }
     })

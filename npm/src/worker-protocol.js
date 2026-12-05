@@ -107,6 +107,8 @@ export function serve(api, port) {
           return raw.preview({ ...(a[0] ?? {}), zeroCopy: false });
         case 'thumbnail':
           return raw.thumbnail({ ...(a[0] ?? {}), zeroCopy: false });
+        case 'gainTableMap':
+          return raw.gainTableMap();
         case 'exifBytes':
           return raw.exifBytes();
         case 'xmpBytes':
@@ -253,6 +255,9 @@ export class RemoteFlashRaw {
   }
   thumbnail(options) {
     return this.#call('thumbnail', [], options);
+  }
+  gainTableMap(options) {
+    return this.#call('gainTableMap', [], options);
   }
   exifBytes(options) {
     return this.#call('exifBytes', [], options);

@@ -348,7 +348,7 @@ impl Lists {
         });
         drop(dev);
         let mut out = Developed { width: c.width, height: c.height, rgb };
-        if let Some(g) = lparams.gain.as_deref().filter(|_| enc.oriented()) {
+        if let Some(g) = lparams.gain.as_deref() {
             g.apply_image(&mut out, parallel);
         }
         Ok(process::encode_image(out, enc, &params.curve, params.tone.as_deref(), params.orientation, parallel))

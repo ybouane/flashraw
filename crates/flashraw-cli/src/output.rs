@@ -139,7 +139,7 @@ pub fn print_info(path: &Path, raw: &FlashRaw) {
     }
     println!("  Tone offset:   {:+.2} EV (standard tone)", raw.tone_exposure());
     if let Some([v, h, n, version]) = m.dng.as_ref().and_then(|d| d.gain_table_map_dims) {
-        println!("  Gain table:    {v}x{h} tables of {n} (version {version}, standard tone)");
+        println!("  Gain table:    {v}x{h} tables of {n} (version {version}; standard tone, or --gain-table-map)");
     }
     if let Some(cm) = i.color_matrices.preferred() {
         println!("  Color matrix:  {:?} illuminant {} ({:?})", cm.values, cm.illuminant.0, i.color_matrices.source);

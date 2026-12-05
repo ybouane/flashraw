@@ -197,7 +197,7 @@ flashraw benchmark photo.CR2 --iterations 10 --threads 8
 
 The output file format follows the extension (`.raw`, `.pgm`/`.ppm`, `.tif`/`.tiff`, `.jpg`) or `--format`.
 Other `decode` options: `--backend auto|cpu|simd|gpu`, `--threads N`, `--tile N`, `--no-opcodes`,
-`--exposure EV`, `--black-point`, `--white-point`, `--tone standard|linear`, `--strict`, `--preview-fallback`, `--output-profile FILE.icc`
+`--exposure EV`, `--black-point`, `--white-point`, `--tone standard|linear`, `--gain-table-map` (linear float outputs), `--strict`, `--preview-fallback`, `--output-profile FILE.icc`
 with `--intent` and `--bpc`, `--camera-profile FILE.dcp|embedded` (DNG camera profile, opt-in; CPU only),
 `--profile` (timings), `--json`. `cargo install flashraw-cli` has no `gpu` or
 `jpegxl` feature unless you add `--features gpu,jpegxl`.
@@ -234,7 +234,7 @@ except flashraw.FlashRawError as e:         # UnsupportedFormatError, Unsupporte
 
 Outputs: `raw-u16` (default), `raw-f32`, `normalized`, `linear-rgb`, `linear-rgb-f16`, `linear-rgb16`, `rgba8`,
 `rgb16`. Other keywords: `backend`, `threads`, `crop`, `apply_opcodes`, `corruption_policy`, `exposure`,
-`black_point`, `white_point`, `preview_fallback`, `output_profile`, `intent`, `luma_noise_reduction`, `chroma_noise_reduction`, `tone`. Decoding releases the GIL:
+`black_point`, `white_point`, `apply_gain_table_map`, `preview_fallback`, `output_profile`, `intent`, `luma_noise_reduction`, `chroma_noise_reduction`, `tone`. Decoding releases the GIL:
 decode files from a `ThreadPoolExecutor` with `threads=1` each. `Frame.to_pil()` needs `flashraw[pil]`.
 Reference: [docs/python.md](docs/python.md).
 

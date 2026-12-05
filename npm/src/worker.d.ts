@@ -85,6 +85,8 @@ export declare class RemoteFlashRaw {
   ): Promise<WorkerFrame<O, S>>;
   preview<T extends Omit<PreviewOptions, 'zeroCopy'> | undefined = undefined>(options?: T & CancelOption): Promise<PreviewFor<T> | null>;
   thumbnail<T extends Omit<PreviewOptions, 'zeroCopy'> | undefined = undefined>(options?: T & CancelOption): Promise<PreviewFor<T> | null>;
+  /** The gains of the DNG gain table map, or null (see `metadata.dng.gainTableMap`). */
+  gainTableMap(options?: CancelOption): Promise<Float32Array | null>;
   /** EXIF metadata as a standalone TIFF stream, or null. */
   exifBytes(options?: CancelOption): Promise<Uint8Array | null>;
   /** XMP packet (UTF-8 XML bytes), or null. */

@@ -386,7 +386,24 @@ fn gpu_gain_table_map_matches_cpu() {
         }
         let o = DecodeOptions { demosaic: Demosaic::Bilinear, backend: Backend::Gpu, ..Default::default() };
         let host = raw.decode(DecodeOptions { output: OutputFormat::Rgba8, ..o.clone() }).unwrap();
-        let resident = raw.decode(DecodeOptions { output: OutputFormat::GpuRgba8, ..o }).unwrap();
+        let resident = raw.decode(DecodeOptions { output: OutputFormat::GpuRgba8, ..o.clone() }).unwrap();
         assert_eq!(resident.download().unwrap().as_u8(), host.as_u8());
+        // The linear outputs apply the map on request.
+        let linear = DecodeOptions { output: OutputFormat::LinearRgbF32, apply_gain_table_map: true, ..o };
+        for o in [
+            linear.clone(),
+            DecodeOptions { demosaic: Demosaic::HalfSize, exposure: -0.7, ..linear.clone() },
+            DecodeOptions { region: Some(region), chroma_noise_reduction: 0.5, ..linear.clone() },
+        ] {
+            let cpu = raw.decode(DecodeOptions { backend: Backend::Cpu, ..o.clone() }).unwrap();
+            let gpu = raw.decode(o.clone()).unwrap();
+            let (a, b) = (cpu.as_f32().unwrap(), gpu.as_f32().unwrap());
+            let off = a.iter().zip(b).filter(|(x, y)| (*x - *y).abs() > 2e-3).count();
+            assert!(off * 500 <= a.len(), "curve {curve} orientation {orientation}: {off} linear samples far off");
+            let without = raw.decode(DecodeOptions { apply_gain_table_map: false, ..o.clone() }).unwrap();
+            assert!(without.as_f32().unwrap() != b);
+            let held = raw.decode(DecodeOptions { output: OutputFormat::GpuLinearRgbF32, ..o }).unwrap();
+            assert_eq!(held.download().unwrap().as_f32().map(<[f32]>::len), Some(b.len()));
+        }
     }
 }

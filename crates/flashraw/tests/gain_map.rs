@@ -174,3 +174,111 @@ fn noise_reduction_and_orientation_work_with_a_map() {
     };
     assert!(rows(0, 40) < rows(150, 190) * 0.7);
 }
+
+/// Linear float options with the map applied.
+fn linear(output: OutputFormat) -> DecodeOptions {
+    DecodeOptions { output, apply_gain_table_map: true, ..opts() }
+}
+
+fn floats(bytes: &[u8], o: DecodeOptions) -> Vec<f32> {
+    let frame = FlashRaw::open(bytes).unwrap().decode(o).unwrap();
+    match frame.output {
+        OutputFormat::LinearRgbF16 => frame.as_f16_bits().unwrap().iter().map(|&b| f16_value(b)).collect(),
+        _ => frame.as_f32().unwrap().to_vec(),
+    }
+}
+
+/// The value of a finite half float.
+fn f16_value(b: u16) -> f32 {
+    let (exp, frac) = (i32::from(b >> 10 & 31), f32::from(b & 1023));
+    let v = if exp == 0 { frac * 2f32.powi(-24) } else { (1.0 + frac / 1024.0) * 2f32.powi(exp - 15) };
+    if b >> 15 == 1 { -v } else { v }
+}
+
+fn off_by(a: &[f32], b: &[f32], scale: f32) -> f32 {
+    assert_eq!(a.len(), b.len());
+    a.iter().zip(b).map(|(x, y)| (x - y * scale).abs()).fold(0.0, f32::max)
+}
+
+#[test]
+fn linear_outputs_apply_the_map_on_request() {
+    let plain = dng(W, H, 2, &BAYER, 1.0);
+    let doubled = file(&[map(PGTM, &[&[2.0]])]);
+    for output in [OutputFormat::LinearRgbF32, OutputFormat::LinearRgbF16] {
+        let without = floats(&plain, linear(output));
+        // Off by default.
+        assert_eq!(floats(&doubled, DecodeOptions { output, ..opts() }), without);
+        // A file without a map is unchanged.
+        assert_eq!(floats(&plain, DecodeOptions { output, ..opts() }), without);
+        let with = floats(&doubled, linear(output));
+        assert!(off_by(&with, &without, 2.0) < 2e-3, "{output:?}: {}", off_by(&with, &without, 2.0));
+        // Exposure comes after the gain, and noise reduction (a separate float pass) keeps it.
+        let less = floats(&doubled, DecodeOptions { exposure: -1.0, ..linear(output) });
+        assert!(off_by(&less, &without, 1.0) < 2e-3);
+        let denoised = DecodeOptions { chroma_noise_reduction: 0.5, luma_noise_reduction: 0.5, ..linear(output) };
+        let off = off_by(&floats(&doubled, denoised.clone()), &floats(&plain, denoised), 2.0);
+        assert!(off < 2e-3, "{output:?} with noise reduction: {off}");
+    }
+    // Display and raw outputs do not change with the option.
+    for o in [opts(), DecodeOptions::default()] {
+        assert_eq!(decode(&doubled, DecodeOptions { apply_gain_table_map: true, ..o.clone() }), decode(&doubled, o));
+    }
+    // The integer linear output would clip.
+    let raw = FlashRaw::open(&doubled[..]).unwrap();
+    let e = raw.decode(linear(OutputFormat::LinearRgb16)).unwrap_err();
+    assert_eq!(e.kind(), "InvalidArgument", "{e}");
+}
+
+#[test]
+fn linear_gains_follow_position_and_region() {
+    let plain = dng(W, H, 2, &BAYER, 1.0);
+    let bytes = file(&[map(PGTM, &[&[0.5, 2.0]])]);
+    let o = linear(OutputFormat::LinearRgbF32);
+    let (a, b) = (floats(&plain, o.clone()), floats(&bytes, o.clone()));
+    let w = W as usize;
+    // The tables sit at a quarter and three quarters of the width, constant beyond them.
+    for (x, gain) in [(4, 0.5), (W as usize / 2, 1.25), (w - 5, 2.0)] {
+        let at = (40 * w + x) * 3;
+        assert!((b[at] - a[at] * gain).abs() < 0.02 * a[at] + 1e-4, "column {x}: {} vs {} x {gain}", b[at], a[at]);
+    }
+    assert_eq!(b, floats(&bytes, DecodeOptions { threads: Some(1), ..o.clone() }));
+    let r = Rect { x: 64, y: 32, width: 80, height: 48 };
+    let part = floats(&bytes, DecodeOptions { region: Some(r), ..o });
+    let at = ((r.y + 20) as usize * w + (r.x + 20) as usize) * 3;
+    let inside = (20 * r.width as usize + 20) * 3;
+    assert!((part[inside] - b[at]).abs() < 1e-4);
+}
+
+/// What the documentation tells an application to do: the linear output with the map, then the
+/// baseline exposure, then the tone curve, is the standard render. An identity curve leaves only
+/// the encoding.
+#[test]
+fn the_linear_output_with_the_map_reproduces_the_standard_render() {
+    let float4 = |v: &[f32]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
+    let baseline = (50730u16, 10u16, 1u32, [(-3i32).to_le_bytes(), 4i32.to_le_bytes()].concat());
+    let identity = (50940u16, 11u16, 4u32, float4(&[0.0, 0.0, 1.0, 1.0]));
+    let bytes = file(&[baseline, identity, map(PGTM, &[&[0.5, 1.8], &[1.4, 0.7]])]);
+    let raw = FlashRaw::open(&bytes[..]).unwrap();
+    let d = raw.metadata().dng.as_ref().unwrap();
+    assert_eq!(d.baseline_exposure, Some(-0.75));
+    assert_eq!(d.camera_profile.as_ref().unwrap().tone_curve.as_ref().unwrap().len(), 2);
+    let shown = decode(&bytes, opts());
+    let k = 2f32.powf(-0.75);
+    let srgb = |v: f32| {
+        let v = v.clamp(0.0, 1.0);
+        let s = if v <= 0.003_130_8 { 12.92 * v } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+        (s * 65535.0 + 0.5) as u16
+    };
+    let linear = floats(&bytes, linear(OutputFormat::LinearRgbF32));
+    // Away from white, where the standard tone treats the channels together.
+    let mut checked = 0;
+    for (p, q) in linear.chunks_exact(3).zip(shown.chunks_exact(3)) {
+        if p.iter().all(|&v| v * k < 0.95) {
+            for c in 0..3 {
+                assert!(srgb(p[c] * k).abs_diff(q[c]) <= 40, "{} {}", srgb(p[c] * k), q[c]);
+            }
+            checked += 1;
+        }
+    }
+    assert!(checked > linear.len() / 6, "{checked}");
+}

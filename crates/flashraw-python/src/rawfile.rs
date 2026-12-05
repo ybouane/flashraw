@@ -430,6 +430,7 @@ impl RawFile {
             chroma_noise_reduction: 0.0,
             chromatic_aberration: false,
             apply_opcodes,
+            apply_gain_table_map: false,
             limits,
             corruption_policy: policy,
             exposure: levels.0,
@@ -697,7 +698,7 @@ impl RawFile {
         intent="perceptual", black_point_compensation=false, highlights="clip", white_balance="as-shot",
         camera_profile=None, camera_profile_embedded=false, chromatic_aberration=false,
         noise_reduction="auto", white_balance_multipliers=None, luma_noise_reduction=0.0,
-        chroma_noise_reduction=0.0, tone="standard", cancel=None
+        chroma_noise_reduction=0.0, tone="standard", cancel=None, apply_gain_table_map=false
     ))]
     #[allow(clippy::too_many_arguments)]
     fn decode<'py>(
@@ -731,6 +732,7 @@ impl RawFile {
         chroma_noise_reduction: f32,
         tone: &str,
         cancel: Option<PyRef<'py, crate::cancel::PyCancelToken>>,
+        apply_gain_table_map: bool,
     ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
         if camera_profile.is_some() && camera_profile_embedded {
             return Err(invalid(py, "`camera_profile` is either a profile or \"embedded\", not both"));
@@ -766,12 +768,21 @@ impl RawFile {
         req.opts.chroma_noise_reduction = chroma_noise_reduction;
         req.opts.tone = flashraw::Tone::parse(tone)
             .ok_or_else(|| invalid(py, format!("unknown tone {tone:?} (expected linear or standard)")))?;
+        req.opts.apply_gain_table_map = apply_gain_table_map;
         req.embedded_profile = camera_profile_embedded;
         req.opts.cancel = cancel.map(|c| c.token.clone());
         if let Some(bytes) = camera_profile {
             req.opts.camera_profile = Some(flashraw::CameraProfile::from_dcp(bytes).map_err(|e| to_pyerr(py, e))?);
         }
         self.run_decode(py, req)
+    }
+
+    /// The gains of the DNG gain table map as native-endian float32 bytes, or `None`.
+    fn gain_table_map_gains<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyBytes>>> {
+        let gains = self.with(py, |raw| {
+            Ok(raw.metadata().dng.as_ref().and_then(|d| d.gain_table_map.as_ref()).map(|m| m.gains.clone()))
+        })?;
+        gains.map(|g| ne_bytes(py, g.iter().map(|x| x.to_ne_bytes()))).transpose()
     }
 
     /// The EXIF metadata as a standalone TIFF stream, or `None`.

@@ -249,6 +249,12 @@ mod bindings {
         pub fn exif_span(&self) -> JsValue {
             span(self.raw.exif_bytes())
         }
+        /// The gains of the DNG gain table map (`Float32Array`), or `null`.
+        #[wasm_bindgen(js_name = gainTableMapGains)]
+        pub fn gain_table_map_gains(&self) -> JsValue {
+            let map = self.raw.metadata().dng.as_ref().and_then(|d| d.gain_table_map.as_ref());
+            map.map_or(JsValue::NULL, |m| js_sys::Float32Array::from(&m.gains[..]).into())
+        }
         /// The sensor planes of an X3F file as stored (see `FlashRaw::foveon_sensor`).
         #[wasm_bindgen(js_name = foveonSensor)]
         pub fn foveon_sensor(&self) -> Result<JsValue, JsValue> {

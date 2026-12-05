@@ -421,14 +421,11 @@ async fn run(
         let crop = if opts.crop { translate(info.crop) } else { Rect::full(fw, fh) };
         if crop.is_empty() { Rect::full(fw, fh) } else { crop }
     };
-    let gain = standard.as_ref().and_then(|t| {
-        let map = t.gain?;
-        let half = opts.demosaic == crate::Demosaic::HalfSize;
-        let step = if half { 2.0 } else { 1.0 };
-        let first = ((origin.0 + rgb_crop.x) as f64 + step / 2.0, (origin.1 + rgb_crop.y) as f64 + step / 2.0);
-        let width = if half { rgb_crop.width / 2 } else { rgb_crop.width };
-        Some(crate::gain_map::GainPlacement::new(map, t.exposure, post_info.active_area, first, step, width))
-    });
+    let gain = opts
+        .output
+        .host_equivalent()
+        .rgb_encoding()
+        .and_then(|enc| raw.gain_placement(opts, enc, origin, rgb_crop, post_info.active_area));
     let op = match base {
         OutputFormat::RawU16 => GpuOp::Unpack,
         OutputFormat::NormalizedF32 => GpuOp::Normalize,
@@ -531,7 +528,7 @@ async fn run(
             orientation: d.orientation,
             tone: d.tone,
             curve: d.curve,
-            gain: gain.as_ref().map(|g| g.gpu()),
+            gain: gain.as_ref().zip(output.as_ref()).map(|(g, o)| g.gpu(&o.matrix_from_srgb())),
             levels: gain.as_ref().and(d.levels),
             ..crate::denoise::gpu_spec(
                 r.image.width(),

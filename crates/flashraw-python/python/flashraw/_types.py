@@ -25,6 +25,7 @@ __all__ = [
     "Gps",
     "DngProfile",
     "DngInfo",
+    "GainTableMapInfo",
     "Opcode",
     "Metadata",
     "FrameInfo",
@@ -334,6 +335,8 @@ class DngProfile:
     look_table_dims: Optional[Tuple[int, int, int]] = None
     tone_curve: bool = False
     baseline_exposure_offset: Optional[float] = None
+    #: The ``(input, output)`` points of ProfileToneCurve.
+    tone_curve_points: Optional[Tuple[Tuple[float, float], ...]] = None
 
     @classmethod
     def _from(cls, d: Dict[str, Any]) -> "DngProfile":
@@ -345,7 +348,35 @@ class DngProfile:
             _opt_tuple(d["look_table_dims"]),
             d["tone_curve"],
             d["baseline_exposure_offset"],
+            None if d["tone_curve_points"] is None else tuple((x, y) for x, y in d["tone_curve_points"]),
         )
+
+
+@dataclass(frozen=True)
+class GainTableMapInfo:
+    """The shape and placement of a DNG gain table map (``Metadata.dng.gain_table_map``); the
+    gains themselves are :meth:`RawFile.gain_table_map`. The fields follow the tag:
+    ``points_v`` x ``points_h`` tables of ``points_n`` entries, placed at ``origin + i * spacing``
+    (fractions of the active area), indexed by ``input_weights`` applied to ``(R, G, B,
+    min, max)`` in linear ProPhoto RGB after the baseline exposure, raised to ``gamma``.
+    """
+
+    points_v: int
+    points_h: int
+    points_n: int
+    spacing_v: float
+    spacing_h: float
+    origin_v: float
+    origin_h: float
+    input_weights: Tuple[float, ...]
+    gamma: float
+    version: int
+
+    @classmethod
+    def _from(cls, d: Optional[Dict[str, Any]]) -> Optional["GainTableMapInfo"]:
+        if d is None:
+            return None
+        return cls(**{**d, "input_weights": tuple(d["input_weights"])})
 
 
 @dataclass(frozen=True)
@@ -362,6 +393,7 @@ class DngInfo:
     default_scale: Optional[Tuple[float, float]] = None
     noise_profile: Optional[Tuple[float, ...]] = None
     profile: DngProfile = field(default_factory=DngProfile)
+    gain_table_map: Optional[GainTableMapInfo] = None
 
     @classmethod
     def _from(cls, d: Optional[Dict[str, Any]]) -> Optional["DngInfo"]:
@@ -378,6 +410,7 @@ class DngInfo:
             _opt_tuple(d["default_scale"]),
             _opt_tuple(d["noise_profile"]),
             DngProfile._from(d["profile"]),
+            GainTableMapInfo._from(d["gain_table_map"]),
         )
 
 

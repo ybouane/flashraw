@@ -322,6 +322,18 @@ fn dng(x: &DngExtras) -> Value {
         "default_user_crop": x.default_user_crop.map(|c| nums(&c)).unwrap_or(Value::Null),
         "default_scale": x.default_scale.map(|(a, b)| json!([num(a), num(b)])).unwrap_or(Value::Null),
         "noise_profile": x.noise_profile.as_deref().map(nums).unwrap_or(Value::Null),
+        "gain_table_map": x.gain_table_map.as_ref().map(|m| json!({
+            "points_v": m.points_v,
+            "points_h": m.points_h,
+            "points_n": m.points_n,
+            "spacing_v": num(m.spacing_v),
+            "spacing_h": num(m.spacing_h),
+            "origin_v": num(m.origin_v),
+            "origin_h": num(m.origin_h),
+            "input_weights": m.input_weights,
+            "gamma": m.gamma,
+            "version": m.version,
+        })),
         "profile": {
             "name": opt_str(&p.name),
             "embed_policy": p.embed_policy,
@@ -329,6 +341,7 @@ fn dng(x: &DngExtras) -> Value {
             "hue_sat_map_count": p.hue_sat_map_count,
             "look_table_dims": p.look_table_dims.map(|d| json!(d)).unwrap_or(Value::Null),
             "tone_curve": p.tone_curve,
+            "tone_curve_points": x.camera_profile.as_ref().and_then(|c| c.tone_curve.as_ref()),
             "baseline_exposure_offset": opt_num(p.baseline_exposure_offset),
         },
     })

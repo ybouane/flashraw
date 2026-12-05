@@ -287,6 +287,18 @@ fn dng(x: &flashraw::DngExtras) -> Value {
         "defaultUserCrop": x.default_user_crop.map(|c| nums(&c)).unwrap_or(Value::Null),
         "defaultScale": x.default_scale.map(|(a, b)| json!([num(a), num(b)])).unwrap_or(Value::Null),
         "noiseProfile": x.noise_profile.as_deref().map(nums).unwrap_or(Value::Null),
+        "gainTableMap": x.gain_table_map.as_ref().map(|m| json!({
+            "pointsV": m.points_v,
+            "pointsH": m.points_h,
+            "pointsN": m.points_n,
+            "spacingV": num(m.spacing_v),
+            "spacingH": num(m.spacing_h),
+            "originV": num(m.origin_v),
+            "originH": num(m.origin_h),
+            "inputWeights": m.input_weights,
+            "gamma": m.gamma,
+            "version": m.version,
+        })),
         "profile": {
             "name": opt_str(&p.name),
             "embedPolicy": p.embed_policy,
@@ -294,6 +306,7 @@ fn dng(x: &flashraw::DngExtras) -> Value {
             "hueSatMapCount": p.hue_sat_map_count,
             "lookTableDims": p.look_table_dims.map(|d| json!(d)).unwrap_or(Value::Null),
             "toneCurve": p.tone_curve,
+            "toneCurvePoints": x.camera_profile.as_ref().and_then(|c| c.tone_curve.as_ref()),
             "baselineExposureOffset": opt_num(p.baseline_exposure_offset),
         },
     })

@@ -60,8 +60,9 @@ grid of tables over the image; a pixel's brightness picks an entry of the tables
 result multiplies the pixel. Such files set a `BaselineExposure` meant for use with the map (-2.65 to +3
 stops in the samples).
 
-`Tone::Standard` applies the map of every file that has one (`Tone::Linear` and the linear and raw
-outputs never do), as the specification orders it:
+`Tone::Standard` applies the map of every file that has one (`Tone::Linear` and the raw outputs never
+do, the linear outputs only [on request](#gain-table-maps-in-your-own-pipeline)), as the specification
+orders it:
 
 1. Table input: `MapInputWeights` times `(R, G, B, min, max)` of the pixel in linear ProPhoto after the
    baseline exposure, clamped to `[0, 1]`, raised to the gamma.
@@ -95,6 +96,28 @@ only hold highlights down), so they stay dark. Cost on a 16-thread x86-64 machin
 41 ms, 50 MP 146 to 180 ms and 223 to 262 ms; no extra memory in the common case (the gain is part of the
 fused develop). The GPU backend applies the map in its encoding pass, within one code of the CPU on real
 files.
+
+### Gain table maps in your own pipeline
+
+An application that does its own tone mapping decodes to a linear float output with
+`apply_gain_table_map` (CLI `--gain-table-map`, JavaScript `applyGainTableMap`). The pixels are
+multiplied by their gains, looked up as above, and **keep the scale of a decode without the option**:
+the baseline exposure only serves the lookup. Then, to arrive at what `Tone::Standard` shows:
+
+1. Multiply by `2^(BaselineExposure + BaselineExposureOffset)` (the offset only when the file has a
+   `ProfileToneCurve`). Your own exposure adjustment can follow here.
+2. Apply `ProfileToneCurve` (the points are in the metadata; without one, use your own curve). It maps
+   linear values to linear values; FlashRaw interpolates it with a monotone cubic, and applies it in
+   linear ProPhoto RGB to the largest and the smallest channel of each pixel, placing the middle one
+   between them as before, which keeps the hue.
+3. Encode for the display (sRGB).
+
+The option takes the three float outputs (`linear-rgb`, `linear-rgb-f16`, the GPU-resident one);
+`linear-rgb16` is rejected because the integer range would clip. Values may exceed 1. Applications that
+would rather apply the map themselves (for example in a shader, on a decode without the option) find its
+shape and placement in the metadata and its gains in `DngExtras::gain_table_map`, `raw.gain_table_map()`
+(Python) or `await raw.gainTableMap()` (JavaScript): the table input and the interpolation are steps 1 and
+2 of the list above.
 
 ## Implementation and cost
 

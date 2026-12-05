@@ -72,6 +72,10 @@ struct DecodeArgs {
     /// Do not apply DNG opcode lists (bad pixels, lens shading, ...).
     #[arg(long)]
     no_opcodes: bool,
+    /// Linear float outputs: apply the file's DNG gain table map (the display outputs apply it
+    /// anyway). The baseline exposure and tone curve are left to you.
+    #[arg(long)]
+    gain_table_map: bool,
     /// RGB outputs: exposure in EV, applied to linear values before encoding.
     #[arg(long, default_value_t = 0.0, allow_negative_numbers = true)]
     exposure: f32,
@@ -286,6 +290,7 @@ fn decode_options(a: &DecodeArgs, raw: Option<&FlashRaw<'_>>) -> Result<DecodeOp
         chroma_noise_reduction: a.chroma_noise_reduction,
         chromatic_aberration: a.chromatic_aberration,
         apply_opcodes: !a.no_opcodes,
+        apply_gain_table_map: a.gain_table_map,
         corruption_policy: policy(a.strict),
         exposure: a.exposure,
         black_point: a.black_point,

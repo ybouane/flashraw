@@ -100,8 +100,7 @@ pub struct DenoiseSpec<'a> {
     pub orientation: Orientation,
     pub tone: Option<GpuTone<'a>>,
     pub curve: Option<GpuCurve>,
-    /// A gain table map applied to the display outputs before `levels` and the tone (needs
-    /// `tone`, whose ProPhoto matrix reads the map's input).
+    /// A gain table map applied before `levels` and the tone.
     pub gain: Option<GpuGainMap<'a>>,
     /// Exposure / black / white points applied after the gain: `v * scale - offset`.
     pub levels: Option<[f32; 2]>,
@@ -117,6 +116,8 @@ pub struct GpuGainMap<'a> {
     pub points: [u32; 3],
     pub input_weights: [f32; 5],
     pub gamma: f32,
+    /// Linear output RGB to linear ProPhoto, where the table input is read.
+    pub to_prophoto: [[f32; 3]; 3],
     /// `2^BaselineExposure`.
     pub exposure: f32,
     /// Position of developed pixel (0, 0), horizontal and vertical, in table units.
@@ -1157,7 +1158,12 @@ impl GpuContext {
         }
         etab.push(0.0);
         let mut eq_gain = EncParams::default();
-        if let Some(g) = spec.gain.filter(|_| p.tone != 0) {
+        if let Some(g) = spec.gain {
+            // The tone, when there is one, reads the same matrix.
+            let m = g.to_prophoto;
+            p.tm0 = [m[0][0], m[0][1], m[0][2], 0.0];
+            p.tm1 = [m[1][0], m[1][1], m[1][2], 0.0];
+            p.tm2 = [m[2][0], m[2][1], m[2][2], 0.0];
             let [nv, nh, nn] = g.points;
             let count = nv as u64 * nh as u64 * nn as u64;
             if count == 0 || count != g.gains.len() as u64 {

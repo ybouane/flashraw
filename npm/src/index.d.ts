@@ -352,6 +352,8 @@ export interface DngProfileInfo {
   lookTableDims: [number, number, number] | null;
   /** ProfileToneCurve present. */
   toneCurve: boolean;
+  /** The `[input, output]` points of ProfileToneCurve. */
+  toneCurvePoints: [number, number][] | null;
   /** BaselineExposureOffset (stops). */
   baselineExposureOffset: number | null;
 }
@@ -375,6 +377,28 @@ export interface DngExtras {
   /** NoiseProfile: (scale, offset) pairs per plane. */
   noiseProfile: number[] | null;
   profile: DngProfileInfo;
+  /** The DNG gain table map; its gains are `FlashRaw.gainTableMap()`. */
+  gainTableMap: GainTableMapInfo | null;
+}
+
+/**
+ * Shape and placement of a DNG gain table map (`ProfileGainTableMap`, `ProfileGainTableMap2`):
+ * `pointsV * pointsH` tables of `pointsN` entries, placed at `origin + i * spacing` (fractions of
+ * the active area), indexed by `inputWeights` applied to `(R, G, B, min, max)` in linear
+ * ProPhoto RGB after the baseline exposure, raised to `gamma`.
+ */
+export interface GainTableMapInfo {
+  pointsV: number;
+  pointsH: number;
+  pointsN: number;
+  spacingV: number;
+  spacingH: number;
+  originV: number;
+  originH: number;
+  inputWeights: [number, number, number, number, number];
+  gamma: number;
+  /** 1 (`ProfileGainTableMap`) or 2. */
+  version: 1 | 2;
 }
 
 /** One DNG opcode (OpcodeList1/2/3). */
@@ -662,6 +686,16 @@ export interface DecodeOptions {
    * specified stages. Geometric opcodes are never applied. Default true.
    */
   applyOpcodes?: boolean;
+  /**
+   * `linear-rgb` outputs: multiply each pixel by the gain of the file's DNG gain table map (the
+   * local tone mapping of ProRAW and other phone DNGs), for doing your own tone mapping. The
+   * baseline exposure is used to look the gain up but not applied: apply it
+   * (`metadata.dng.baselineExposure + metadata.dng.profile.baselineExposureOffset`) and the file's
+   * tone curve (`metadata.dng.profile.toneCurvePoints`) afterwards. Files without a map are
+   * unchanged and the display outputs apply it anyway (`tone: 'standard'`); `linear-rgb16` is
+   * rejected. Default false.
+   */
+  applyGainTableMap?: boolean;
   /**
    * Truncated or corrupt sensor data. `'recover'` (default): decode every complete sample,
    * zero-fill the rest and report it in `frame.warnings` (`frame.incomplete` is then true).
@@ -998,6 +1032,12 @@ export declare class FlashRaw {
   foveonSensor(): Promise<FoveonSensor>;
   /** The complete CAMF block of an X3F file, or `null`. */
   camf(): Promise<CamfDocument | null>;
+  /**
+   * The gains of the DNG gain table map (`pointsV * pointsH * pointsN` entries, a copy), or
+   * `null` when the file has none. Its placement and input are `metadata.dng.gainTableMap`; to
+   * have it applied instead, see the `applyGainTableMap` decode option.
+   */
+  gainTableMap(): Promise<Float32Array | null>;
   /** XMP packet (UTF-8 XML bytes, a copy), or null when the file has none. */
   xmpBytes(): Promise<Uint8Array | null>;
 

@@ -359,6 +359,11 @@ pub fn parse_decode_request(s: &str) -> ApiResult<(DecodeOptions, String, ApiExt
         }
         Some(_) => return Err(ApiError::invalid("option `whiteBalanceMultipliers` must be [red, green, blue]")),
     }
+    match v.get("applyGainTableMap") {
+        None | Some(Value::Null) => {}
+        Some(Value::Bool(b)) => o.apply_gain_table_map = *b,
+        Some(_) => return Err(ApiError::invalid("option `applyGainTableMap` must be a boolean")),
+    }
     match v.get("applyOpcodes") {
         None | Some(Value::Null) => {}
         Some(Value::Bool(b)) => o.apply_opcodes = *b,

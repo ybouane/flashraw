@@ -379,6 +379,8 @@ struct decode_options {
     bool crop = true;
     /// Apply DNG opcode lists.
     bool apply_opcodes = true;
+    /// Linear float outputs: apply the DNG gain table map (see `flashraw_decode_options`).
+    bool apply_gain_table_map = false;
     /// Decode only this region (sensor-buffer coordinates).
     std::optional<flashraw::rect> region;
     /// Limits (0 = the file's open limits).
@@ -425,6 +427,7 @@ struct decode_options {
         o.threads = threads;
         o.crop = crop ? 1 : 0;
         o.apply_opcodes = apply_opcodes ? 1 : 0;
+        o.apply_gain_table_map = apply_gain_table_map ? 1 : 0;
         if (region) {
             o.use_region = 1;
             o.region = *region;

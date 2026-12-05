@@ -1159,6 +1159,22 @@ typedef struct flashraw_decode_options {
      * built against a header without this field.
      */
     int32_t tone;
+    /**
+     * Reserved, zero. (It was the padding at the end of the previous layout on 64-bit targets,
+     * so it is never read: its bytes are not initialised by callers built against that header.)
+     */
+    uint32_t reserved2;
+    /**
+     * Non-zero: apply the DNG gain table map to the linear float outputs (`linear-rgb`,
+     * `linear-rgb-f16`), for callers doing their own tone mapping: the baseline exposure is used
+     * to look the gain up but not applied. The display outputs apply the map anyway;
+     * `linear-rgb16` fails with `FLASHRAW_ERROR_INVALID_ARGUMENT`. Default 0.
+     */
+    int32_t apply_gain_table_map;
+    /**
+     * Reserved, zero.
+     */
+    uint32_t reserved3;
 } flashraw_decode_options;
 
 /**
