@@ -48,8 +48,9 @@ Two real files are regression tests (`crates/flashraw/tests/highlights.rs`): a l
 Square, where the white lettering comes back and the sign is orange rather than yellow, and a tower lit
 in saturated blue, which must stay blue without turning the lamps around it pink.
 
-Cost on a Ryzen 7 9700X, 12 MP, CLI wall time: 139 to 152 ms against 58 to 91 ms with `clip`; peak
-memory up to 60 MB more.
+Cost on a Ryzen 7 9700X (16 threads, CLI writing 16-bit PPM): on two 12 MP files 141 and 151 ms
+against 68 and 90 ms with `clip`, and up to 55 MB more at peak; on a 33 MP file 411 against 173 ms
+and 100 MB more. Building the field of ratios is not yet parallel.
 
 ## Limits
 

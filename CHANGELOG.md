@@ -34,7 +34,7 @@ Also:
   mode did almost nothing under the default demosaic, which had already clipped the balanced mosaic.
   Rebuilt values also survive lens correction and DNG vignetting opcodes. On simulated clipping over
   57 to 60 real frames the mean error is lower than that of the old model and of plain clipping
-  (`docs/design/highlight-reconstruction.md`). About 60 to 80 ms more than `clip` on 12 MP. CPU only;
+  (`docs/design/highlight-reconstruction.md`). On a Ryzen 7 9700X about 60 to 75 ms more than `clip` on 12 MP and 240 ms on 33 MP. CPU only;
   `clip` is still the default.
 - **Lens correction from the calibration cameras embed** (`DecodeOptions::lens_correction`,
   `flashraw::lens`; CLI `--lens-correction`, Python `lens_correction=`, JavaScript `lensCorrection`, C
@@ -55,8 +55,9 @@ Also:
   - Runs on the CPU, and on the GPU and WebGPU for single-pass corrections (every maker's, and DNG
     warps), with `flashraw::gpu::lens_correct_linear` for images already on the device. On an Apple
     M1 Ultra a corrected 33 MP develop takes about 110 ms on the GPU against 250 ms on the CPU.
-  - It streams: only the camera rows each band of output samples are demosaiced, so peak memory is that
-    of a plain develop (33 MP: 499 MB; 290 ms against 91 ms uncorrected on a Ryzen 7 9700X).
+  - It streams: only the camera rows each band of output samples are demosaiced, with no full-size
+    intermediate image (33 MP on a Ryzen 7 9700X: 244 ms and 470 MB at peak, against 87 ms and 291 MB
+    uncorrected).
 - **GPU safety.** Software adapters (llvmpipe, SwiftShader, WARP, browser fallback adapters) are refused
   by a forced GPU (`Backend::Gpu`, GPU-resident outputs) unless `allow_software_gpu` is set; `Backend::Auto`
   never picks one. A lost or hung device is a new error, `GpuDeviceLost` (C

@@ -213,8 +213,9 @@ than a quarter, four positions are averaged.
 **Streaming.** A correction that is one warp with gains around it (every maker's, and DNG warps
 with vignetting) runs in bands of output rows: each band demosaics only the camera rows it
 samples (rows it shares with the previous band are kept), resamples them from planar rows, and
-encodes straight into the output. No full-resolution camera or linear image exists, so peak
-memory is that of the plain develop. Distortion and aberration are one resampling; without
+encodes straight into the output. No full-resolution camera or linear image exists; what a
+correction adds to the plain develop's memory is the bands (about 60 MB on one thread of a 33 MP
+file, 180 MB on 16, whose bands are taller). Distortion and aberration are one resampling; without
 aberration the three channels share positions and weights. DNGs with pixel opcodes between the
 lens operations, or with a list 2 that needs the whole frame, use the whole-image form. The two
 give the same pixels to floating-point rounding (tested).
@@ -235,18 +236,19 @@ develops corrected in about 110 ms on the GPU and 250 ms on its CPU (31 and 77 m
 measured while the machine was otherwise busy.
 
 It still costs several times a plain develop, nearly all of it in the per-pixel resampling.
-Measured on a Ryzen 7 9700X (8 cores, 16 threads), `rgba8`, default options (distortion and
-aberration, bicubic), median of 5:
+Measured on a Ryzen 7 9700X (8 cores, 16 threads), `flashraw benchmark` (decode only), `rgba8`,
+default options (distortion and aberration, bicubic), median of 7:
 
 | file | threads | plain | corrected | peak memory, plain / corrected |
 |---|---|---|---|---|
-| 33 MP Sony ARW | 16 | 91 ms | 290 ms | 498 / 499 MB |
-| 33 MP Sony ARW | 1 | 0.51 s | 1.6 s | 438 / 438 MB |
-| 47 MP Panasonic RW2 | 16 | 124 ms | 420 ms | 710 / 710 MB |
-| 47 MP Panasonic RW2 | 1 | 0.72 s | 2.2 s | 642 / 643 MB |
+| 33 MP Sony ARW | 16 | 87 ms | 244 ms | 291 / 470 MB |
+| 33 MP Sony ARW | 1 | 0.50 s | 1.31 s | 233 / 286 MB |
+| 47 MP Panasonic RW2 | 16 | 120 ms | 340 ms | 411 / 629 MB |
+| 47 MP Panasonic RW2 | 1 | 0.69 s | 1.82 s | 347 / 409 MB |
 
-(The first implementation held two full-resolution float images: 350 ms and 963 MB on the
-33 MP file, 2.2 s on one thread.)
+A program that then writes the whole image (the CLI writing PPM or TIFF) holds the output again
+and peaks higher, there with or without correction alike: 475 MB on the 33 MP file. (Measured
+that way, the first implementation, with two full-resolution float images, took 963 MB.)
 
 `FlashRaw::lens_sampling_grid` returns the grid for use in a shader, and
 `flashraw::lens::correct_image` applies the correction to a linear image you developed yourself.
