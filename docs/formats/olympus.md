@@ -40,10 +40,38 @@ every body uses the same values, which FlashRaw folds into a specialised decoder
 bit-at-a-time scalar reference). 14-bit OM System files use the same coder.
 
 Performance: the bit stream parse never depends on reconstructed values, so the
-entropy decoding of a band of rows (position-addressed 64-bit window, one load per
-sample, branch-free width computation) overlaps on a second thread with the
-branch-free prediction of the previous band (two rows at a time = four
-independent dependency chains). About 3 ns per sample.
+entropy decoding of a band of rows (a left-aligned 64-bit reservoir refilled 32 bits
+at a time, branch-free width computation, escapes on a cold path) overlaps on a second
+thread with the branch-free prediction of the previous band (two rows at a time =
+four independent dependency chains). The smoothing term of a residual resets at the
+first two columns of every row and is added by the prediction stage, which keeps it
+out of the serial parse.
+
+### Parsing in several places at once
+
+With four or more threads, large compressed files are also parsed from several
+positions at once (`olympus/fast/speculative.rs`). The code is adaptive, so a symbol
+boundary in the middle of the stream is not known; a parser started at any bit,
+though, falls into step with the true boundaries after some tens of symbols, and its
+adaptation state converges with them. So blocks of 32 KiB are parsed independently,
+each recording its position and state every 96 symbols, and a serial stitcher takes
+their residuals wherever its own position and state equal such a checkpoint. It parses
+the rest itself: the first two columns of every row, which a block cannot know, and
+the stretch until a block is in step again. The rows are reconstructed as four
+independent chains (row parity x column parity).
+
+The three stages run on the Rayon pool as a fork-join pipeline, joined once per group
+of blocks. Streams that rarely fall into step (some E-M1 II, E-M5 III and
+high-resolution scenes) are recognised on the first few blocks and handed to the
+two-stage pipeline above. One decode splits at a time: splitting spends about twice
+the processor time to finish sooner, which would cost throughput when many files are
+decoded at once. The samples are those of the serial decoder, bit for bit, whatever
+the thread count; the tests compare the two on synthetic, truncated and damaged
+streams.
+
+The approach of parsing at several positions and matching checkpoints was contributed
+by Anton Kudris ([#8](https://github.com/ybouane/flashraw/pull/8)), as was the faster
+serial parse.
 
 ## Metadata (makernote)
 

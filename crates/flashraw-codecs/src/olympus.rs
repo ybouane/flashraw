@@ -5,6 +5,9 @@
 //! adaptation state. Parsing the bits never depends on pixel values, so decoding is split in two stages: the entropy
 //! stage turns a band of rows into residuals, the prediction stage turns residuals into samples. The stages run one
 //! after the other, or as a two-thread pipeline when the caller allows it.
+//!
+//! With enough threads the default coder also parses large streams from several positions at once
+//! (`olympus/fast/speculative.rs`).
 
 use flashraw_core::{Error, Result};
 
@@ -438,41 +441,37 @@ mod fast {
             self.at as u64 * 8 - u64::from(self.nbits)
         }
 
-        /// Append the next 32 bits, bringing the reservoir to at least 32 valid bits.
+        /// Parse the next sample of channel `c` and return its raw code.
         #[inline(always)]
-        fn refill(&mut self, d: &[u8]) {
-            let word = load(d, self.at);
-            self.buf |= u64::from((word >> 32) as u32) << (32 - self.nbits);
-            self.nbits += 32;
-            self.at += 4;
+        fn sample<const EDGE: bool>(&mut self, d: &[u8], c: &mut Chan) -> i32 {
+            // A sample takes at most 31 bits.
+            if self.nbits < 31 {
+                let word = load(d, self.at);
+                self.buf |= u64::from((word >> 32) as u32) << (32 - self.nbits);
+                self.nbits += 32;
+                self.at += 4;
+            }
+            let (raw, used) = parse_word::<EDGE>(self.buf, c);
+            self.buf <<= used;
+            self.nbits -= used;
+            raw
         }
     }
 
     /// Parse one row of residuals.
     #[inline(always)]
     fn parse_row(d: &[u8], bits: &mut Bits, row: &mut [i32], w: usize, c0: &mut Chan, c1: &mut Chan) {
-        macro_rules! sample {
-            ($edge:literal, $c:expr) => {{
-                if bits.nbits < 31 {
-                    bits.refill(d);
-                }
-                let (r, used) = parse_word::<$edge>(bits.buf, $c);
-                bits.buf <<= used;
-                bits.nbits -= used;
-                r
-            }};
-        }
-        row[0] = sample!(true, c0);
+        row[0] = bits.sample::<true>(d, c0);
         if w > 1 {
-            row[1] = sample!(true, c1);
+            row[1] = bits.sample::<true>(d, c1);
         }
         let mut pairs = row[2.min(w)..].chunks_exact_mut(2);
         for pair in &mut pairs {
-            pair[0] = sample!(false, c0);
-            pair[1] = sample!(false, c1);
+            pair[0] = bits.sample::<false>(d, c0);
+            pair[1] = bits.sample::<false>(d, c1);
         }
         if let [last] = pairs.into_remainder() {
-            *last = sample!(false, c0);
+            *last = bits.sample::<false>(d, c0);
         }
     }
 
@@ -584,18 +583,15 @@ mod fast {
         }
     }
 
-    /// Turn the residuals of `rows` rows starting at (even) row `r0` into samples.
+    /// Turn the residuals of `rows` rows starting at row `r0` into samples.
     fn predict_band(out: &mut [u16], zero: &[u16], w: usize, r0: usize, rows: usize, codes: &[i32]) {
         let mut r = 0;
         while r < rows {
             let row = r0 + r;
             let (before, rest) = out.split_at_mut(row * w);
-            let (n0, n1) = if row >= 2 {
-                let b = &before[(row - 2) * w..];
-                (&b[..w], &b[w..2 * w])
-            } else {
-                (zero, zero)
-            };
+            // The rows two above this one and the next; zeros above the image.
+            let n0 = if row >= 2 { &before[(row - 2) * w..][..w] } else { zero };
+            let n1 = if row >= 1 { &before[(row - 1) * w..][..w] } else { zero };
             if r + 1 < rows {
                 let (o0, o1) = rest[..2 * w].split_at_mut(w);
                 rows_pair([&codes[r * w..(r + 1) * w], &codes[(r + 1) * w..(r + 2) * w]], [n0, n1], [o0, o1]);
@@ -607,12 +603,14 @@ mod fast {
     }
 
     pub(super) fn decode(body: &[u8], out: &mut [u16], w: usize, h: usize, parallel: bool) -> Result<()> {
-        let mut ent = Entropy { body, pos: 0, limit: bit_limit(body), ch: [Chan::default(); 2] };
+        let ent = Entropy { body, pos: 0, limit: bit_limit(body), ch: [Chan::default(); 2] };
         #[cfg(all(feature = "rayon", not(target_arch = "wasm32")))]
         if parallel && h > 2 * BAND_ROWS {
-            return pipelined(&mut ent, out, w, h);
+            let claim = speculative::claim(w, h, body.len());
+            return parallel_decode(ent, out, w, h, claim.as_ref().map(|(layout, _turn)| *layout));
         }
         let _ = parallel;
+        let mut ent = ent;
         let zero = vec![0u16; w];
         let mut codes = vec![0i32; BAND_ROWS * w];
         let mut r0 = 0;
@@ -626,9 +624,31 @@ mod fast {
         Ok(())
     }
 
-    /// Entropy stage on the calling thread, prediction stage on a second one.
+    /// Decode on several threads: the stream parsed in parts when `split` says how, else the
+    /// pipeline of two stages.
     #[cfg(all(feature = "rayon", not(target_arch = "wasm32")))]
-    fn pipelined(ent: &mut Entropy<'_>, out: &mut [u16], w: usize, h: usize) -> Result<()> {
+    fn parallel_decode(
+        mut ent: Entropy<'_>,
+        out: &mut [u16],
+        w: usize,
+        h: usize,
+        split: Option<speculative::Layout>,
+    ) -> Result<()> {
+        let mut start = 0;
+        if let Some(layout) = split {
+            match speculative::decode(ent.body, out, w, h, layout)? {
+                speculative::Outcome::Complete { .. } => return Ok(()),
+                // The stream does not fall into step often enough: carry on from where it stopped.
+                speculative::Outcome::Resume { row, entropy } => (ent, start) = (entropy, row),
+            }
+        }
+        pipelined(&mut ent, out, w, h, start)
+    }
+
+    /// Entropy stage on the calling thread, prediction stage on a second one, from `start_row` on
+    /// (the rows above it must hold their samples already).
+    #[cfg(all(feature = "rayon", not(target_arch = "wasm32")))]
+    fn pipelined(ent: &mut Entropy<'_>, out: &mut [u16], w: usize, h: usize, start_row: usize) -> Result<()> {
         use std::sync::mpsc;
         let (full_tx, full_rx) = mpsc::sync_channel::<(Vec<i32>, usize, usize)>(PIPELINE_BANDS);
         let (free_tx, free_rx) = mpsc::channel::<Vec<i32>>();
@@ -643,7 +663,7 @@ mod fast {
                     let _ = free_tx.send(codes);
                 }
             });
-            let mut r0 = 0;
+            let mut r0 = start_row;
             let mut result = Ok(());
             while r0 < h {
                 let rows = BAND_ROWS.min(h - r0);
@@ -666,6 +686,9 @@ mod fast {
             result
         })
     }
+
+    #[cfg(all(feature = "rayon", not(target_arch = "wasm32")))]
+    mod speculative;
 }
 
 #[cfg(test)]

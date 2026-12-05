@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Olympus / OM System ORF decodes much faster**, contributed by Anton Kudris
+  ([#8](https://github.com/ybouane/flashraw/pull/8)). The serial parse is about 15 % faster on x86-64 and
+  30 % on Apple Silicon. With four or more threads, large compressed files are also parsed from several
+  positions at once: an 81 MP high-resolution file goes from 205 to 84 ms and a 12 MP one from 32 to 18 ms
+  on a Ryzen 7 9700X; on an Apple M1 Ultra 20 MP goes from 105 to 23 ms and 80 MP from 414 to 87 ms. One
+  decode splits at a time, so a batch of files decoded at once runs as before. The samples are unchanged.
+  A split decode uses about twice the processor time and somewhat more memory (12 MB more for one
+  decode on Linux, up to about 70 MB after many in a row)
+  ([details](docs/formats/olympus.md#parsing-in-several-places-at-once)).
+
 - **DNG gain table maps for your own tone mapping.** `DecodeOptions::apply_gain_table_map` (CLI
   `--gain-table-map`, Python `apply_gain_table_map`, JavaScript `applyGainTableMap`, C
   `apply_gain_table_map`) applies the map to the linear float outputs, on the CPU and the GPU; the baseline

@@ -57,25 +57,32 @@ fn corpus_regression() {
                         missing.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         continue;
                     }
-                    let got = flashraw::FlashRaw::open_path(&p)
-                        .and_then(|r| {
-                            r.decode(flashraw::DecodeOptions {
-                                threads: Some(2),
-                                apply_opcodes: false,
-                                ..Default::default()
+                    // Two threads; Olympus files also with all cores, which parse the stream
+                    // in several places at once.
+                    let ext = p.extension().map(|e| e.to_ascii_lowercase());
+                    let all_cores = ext.is_some_and(|e| e == "orf" || e == "ori");
+                    for threads in [Some(2), None].into_iter().take(1 + usize::from(all_cores)) {
+                        let got = flashraw::FlashRaw::open_path(&p)
+                            .and_then(|r| {
+                                r.decode(flashraw::DecodeOptions {
+                                    threads,
+                                    apply_opcodes: false,
+                                    ..Default::default()
+                                })
                             })
-                        })
-                        .map(|f| {
-                            // Complete files decode without recovery warnings.
-                            let warn = f.warnings().iter().map(|w| format!(" [warning: {w}]")).collect::<String>();
-                            f.hash_u16(flashraw::Rect::full(f.width, f.height))
-                                .map(|h| format!("{h:016x}{warn}"))
-                                .unwrap_or_default()
-                        });
-                    match got {
-                        Ok(h) if &h == expected => {}
-                        Ok(h) => failures.lock().unwrap().push(format!("{rel}: hash {h} != expected {expected}")),
-                        Err(e) => failures.lock().unwrap().push(format!("{rel}: {e}")),
+                            .map(|f| {
+                                // Complete files decode without recovery warnings.
+                                let warn = f.warnings().iter().map(|w| format!(" [warning: {w}]")).collect::<String>();
+                                f.hash_u16(flashraw::Rect::full(f.width, f.height))
+                                    .map(|h| format!("{h:016x}{warn}"))
+                                    .unwrap_or_default()
+                            });
+                        let fail = |why: String| failures.lock().unwrap().push(format!("{rel} ({threads:?}): {why}"));
+                        match got {
+                            Ok(h) if &h == expected => {}
+                            Ok(h) => fail(format!("hash {h} != expected {expected}")),
+                            Err(e) => fail(e.to_string()),
+                        }
                     }
                 }
             });
