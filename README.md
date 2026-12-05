@@ -338,13 +338,13 @@ There is no default output: you say what you want.
 |---|---|---|---|
 | `demosaic` | `auto` | AHD on Bayer sensors, edge-aware on X-Trans, bilinear otherwise | `bilinear` (fastest), `half-size`, `edge-aware`, `ahd`, `ppg`, `rcd` |
 | `white_balance` | `as-shot` | the camera's balance | `daylight`, `auto`, your own multipliers |
-| `lens_correction` | off | nothing is moved or brightened | distortion, chromatic aberration and vignetting, each with a strength; keep the size, crop or expand |
+| `lens_correction` | off | nothing is moved or brightened | distortion, chromatic aberration and vignetting, each with a strength; policy `on` (default) or `camera`; keep the size, crop or expand |
 | `highlights` | `auto` (today `clip`) | each channel is clipped at white | `neutral`, `blend`, `reconstruct` |
 | `color_space` | sRGB | | Display P3, Adobe RGB, ProPhoto, Rec. 2020, ICC profile |
 | `tone` | `standard` on finished photos | brightness offset and a gentle S-curve | `linear` (none) |
 | noise reduction | off | | luma and chroma strengths from 0 to 1 |
 | `crop` | on | the camera's picture area | off |
-| `limits` | 320 million samples, 65,535 pixels per side | a 200 MP mosaic, or 100 MP stored as three colours | raise them for larger files |
+| `limits` | 320 million samples, 65,535 pixels per side | a 200 MP mosaic, or 100 MP stored as three colours (sensor data; the developed image is not counted) | raise them for larger files; `max_output_pixels`, `max_memory` |
 | backend and threads | automatic, all cores | | CPU, SIMD, GPU; any thread count |
 
 A setting that does not apply to the output you asked for (a tone curve on sensor data, say) is an
@@ -371,14 +371,18 @@ let frame = raw.decode(DecodeOptions {
 CLI: `flashraw decode photo.rw2 out.jpg --output rgba8 --lens-correction`. Python:
 `raw.decode("rgba8", lens_correction=True)`. JavaScript: `raw.decode({ output: 'rgba8', lensCorrection: true })`.
 
+Asking for it corrects whatever the file has calibration for, also where the camera's own correction
+was off. The `camera` policy (`--lens-policy camera`) follows the camera's settings instead;
+`lens_corrections()` reports both.
+
 | Files | Distortion | Chromatic aberration | Vignetting |
 |---|---|---|---|
 | DNG with lens opcodes | ✅ | ✅ | ✅ |
 | Sony ARW | ✅ | ✅ | 🧪 |
 | Panasonic RW2, Leica RWL | ✅ | ✅ | — |
-| Olympus / OM System ORF | ✅ | ✅ | — |
+| Olympus / OM System ORF (checked on E and OM bodies) | ✅ | ✅ | — |
 | Fujifilm RAF | ✅ | ✅ | ✅ |
-| Nikon Z NEF | ✅ | ✅ | 🧪 |
+| Nikon Z NEF (and the D780) | ✅ | ✅ | 🧪 |
 | Canon CR3 (R5 Mark II, R6 Mark III, R50 V) | ✅ | — | 🧪 |
 | Canon CR2 and other formats | — | — | — |
 

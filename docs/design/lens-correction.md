@@ -46,9 +46,9 @@ the decode without lens options (and with `Off`).
 | DNG (any maker): opcode list 3 | validated | validated | validated |
 | Sony ARW | validated | validated | experimental |
 | Panasonic RW2, Leica RWL | validated | validated | not recorded |
-| Olympus / OM System ORF | validated | validated | not read |
+| Olympus / OM System ORF (E-series and OM-1, OM-1 II, OM-3, OM-5, OM-5 II, TG-7) | validated | validated | not read |
 | Fujifilm RAF | validated | validated | validated |
-| Nikon Z NEF | validated | validated | experimental |
+| Nikon Z NEF (14 bodies checked, and the D780) | validated | validated | experimental |
 | Canon CR3 (R5 Mark II, R6 Mark III, R50 V) | validated | not identified | experimental |
 | Canon CR2 / CRW, other formats | none read | none read | none read |
 
@@ -198,8 +198,9 @@ the optical centre, on every body; the file's pixel pitch comes from EXIF
 
 * Distortion: the value over 16384 at a **captured** radius is `r_s / r_d` there:
   `r_d = r_s / c(r_s)`. No further scale: the camera keeps this one, and shrinks a pincushion
-  correction only as far as needed to stay inside the frame (`auto` does the same). Applied when
-  value 7 of maker note tag 0x4016, the camera's distortion correction setting, is 1.
+  correction only as far as needed to stay inside the frame (`auto` does the same). Value 7
+  of maker note tag 0x4016 is the camera's distortion correction setting (0 off); the curve is
+  recorded either way.
 * Illumination (experimental): gain `8191 / v`. The camera JPEGs show 45 to 90 % of it.
 * Aberration: none identified. The two colour curves, read as magnifications, would be tens of
   pixels; the aberration measured in the raws is under one pixel.
@@ -209,8 +210,9 @@ and 24-70 at 70 mm), 7 of them not used to derive the model. Against the camera 
 2000 position units (11 mm from the centre) the radius ratio agrees within 0.0002 to 0.001.
 Farther out, on the 20 mm lens the camera corrects up to 0.7 % more than the curve, about 25
 pixels at the extreme corners (uncorrected they are about 90 pixels off); the other lenses stay
-within 0.1 %, with a few pixels at the corners. Files with the camera's setting off are not
-corrected, so their curves are not checked. No record of this kind was found in CR2 files or
+within 0.1 %, with a few pixels at the corners. With the camera's setting off the curve
+is recorded all the same and applied under the `on` policy; the camera's JPEG is then uncorrected,
+so those curves are not checked against a picture. No record of this kind was found in CR2 files or
 older CR3 files, and the PowerShot V1 writes it empty.
 
 ## Output area

@@ -55,8 +55,8 @@ Also:
   - Sony ARW, Panasonic RW2 and Leica RWL, Olympus / OM System ORF, Fujifilm RAF and Nikon Z NEF from the
     makers' own records. Sony and Nikon vignetting are experimental (`allow_experimental`).
   - Canon CR3 from the R5 Mark II, R6 Mark III and R50 V generation: distortion from the record the
-    camera writes next to the picture, when the camera's own distortion correction was on; vignetting
-    experimental; chromatic aberration not identified.
+    camera writes next to the picture (also with the camera's correction off); vignetting
+    experimental; chromatic aberration not identified. Nikon's record also corrects the D780.
   - `FlashRaw::lens_corrections()` says what a file offers, `RawFrame::lens_correction` what was applied;
     `lens_sampling_grid()` and `lens::correct_image()` serve pipelines of your own.
   - Checked against the cameras' JPEGs and Adobe's DNG conversions; see

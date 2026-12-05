@@ -330,7 +330,8 @@ none was identified as aberration data.
   0.001 in radius ratio. Farther out, on the RF20mm it corrects up to 0.7 % more (about 25
   pixels at the extreme corners, mostly left and right; uncorrected about 90). The cause is
   not known.
-* Files whose camera setting was off are not corrected: their JPEGs cannot check the curve.
+* With the camera setting off the curve is applied (policy `on`) but cannot be checked: the JPEG is
+  uncorrected.
 * Not covered: records of older bodies (CR2, CR3 without type 14); the PowerShot V1 writes the
   record empty.
 * No comparison with Canon's own software was made (Digital Photo Professional was not
