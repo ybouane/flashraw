@@ -51,6 +51,7 @@ fn develop() -> GpuOp<'static> {
         output: DevelopOutput::Rgba8,
         levels: None,
         edge: None,
+        recon: None,
     })
 }
 

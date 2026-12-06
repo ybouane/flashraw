@@ -709,7 +709,7 @@ export interface DecodeOptions {
    * `clip`. `clip` clamps each channel, leaving a colour
    * cast on partly clipped pixels; `neutral` fades pixels at or near sensor saturation to white;
    * `blend` also scales pixels that exceed the white level after white balance down together,
-   * which keeps their colour; `reconstruct` also rebuilds clipped channels from a model fitted on the frame (CPU only: the WebGPU build falls back to the CPU for them).
+   * which keeps their colour; `reconstruct` also rebuilds clipped channels from the colours around them (`blend` is CPU only, and `reconstruct` with a lens correction: the WebGPU build falls back to the CPU for them).
    */
   highlights?: 'auto' | 'clip' | 'neutral' | 'blend' | 'reconstruct';
   /**

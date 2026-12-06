@@ -389,6 +389,38 @@ impl ClipField {
         Some(ClipField { cell, block, cells_wide: cw, cells_high: ch, clipped, level, wb, ratios })
     }
 
+    /// Whether [`ClipField::new`] gives a field for data of this kind and size.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn covers(info: &FrameInfo, width: u32, height: u32) -> bool {
+        let cell = match info.cfa {
+            _ if info.white_balance_applied || info.layout == SensorLayout::Foveon => return false,
+            Some(c) if info.cpp == 1 && c.four_colour_order().is_none() => match (c.width(), c.height()) {
+                (2, 2) => 2,
+                (6, 6) => 3,
+                _ => return false,
+            },
+            None if info.cpp == 3 => 1,
+            _ => return false,
+        };
+        width / cell >= 2 && height / cell >= 2
+    }
+
+    /// The field for the GPU kernels.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn gpu(&self) -> flashraw_gpu::ReconSpec<'_> {
+        let grid = self.ratios.iter().flatten().next().map_or([0, 0], |g| [g.width as u32, g.height as u32]);
+        flashraw_gpu::ReconSpec {
+            cell: self.cell as u32,
+            block: self.block as u32,
+            cells: [self.cells_wide as u32, self.cells_high as u32],
+            clipped: &self.clipped,
+            level: self.level,
+            wb: self.wb,
+            grid,
+            ratios: std::array::from_fn(|i| self.ratios[i].as_ref().map(|g| g.values.as_slice())),
+        }
+    }
+
     /// Rebuild the clipped channels of the demosaiced camera values `cam` (not white
     /// balanced) of the pixel at `(x, y)` of the frame.
     #[inline]

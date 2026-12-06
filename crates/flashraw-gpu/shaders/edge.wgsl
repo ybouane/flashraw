@@ -33,7 +33,7 @@ struct EdgeParams {
     halo: u32,      // pixels from the frame border that are bilinear
     smooth_on: u32, // 1: gated smoothing of the output
     beta: f32,
-    pad0: f32,
+    clip: f32,      // level the balanced mosaic is clipped at
     pad1: f32,
     pad2: f32,
     wb: vec4<f32>,  // balance of the mosaic per colour
@@ -84,8 +84,9 @@ fn edge_mosaic(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let c = e_colour(i32(gid.y), i32(gid.x));
     let v = sample_norm(E.ex0 + gid.x, E.ey0 + gid.y, 0u);
-    // Clipped samples end up at the white level in every channel.
-    S[gid.y * E.ew + gid.x] = min(v * E.wb[c], 1.0);
+    // Clipped samples end up at the white level in every channel (with highlight
+    // reconstruction nothing is clipped here).
+    S[gid.y * E.ew + gid.x] = min(v * E.wb[c], E.clip);
 }
 
 // ---- 2. sqrt(G0) ---------------------------------------------------------------------------

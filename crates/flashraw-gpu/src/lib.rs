@@ -53,7 +53,9 @@ pub use denoise::{DenoiseSpec, GpuGainMap, ModelsFn, NoiseModel, NoiseModels, Pl
 pub use image::{GpuImage, GpuPixelFormat, GpuTile, HostPixels};
 pub use kernels::{reference, srgb16_table, wgsl_sources};
 pub use lens::{LensGain, LensSpec};
-pub use run::{DevelopOutput, DevelopSpec, EdgeSpec, GpuCurve, GpuFrame, GpuInput, GpuOp, GpuRun, GpuTimings, GpuTone};
+pub use run::{
+    DevelopOutput, DevelopSpec, EdgeSpec, GpuCurve, GpuFrame, GpuInput, GpuOp, GpuRun, GpuTimings, GpuTone, ReconSpec,
+};
 /// Re-export of the wgpu version used, for interop.
 pub use wgpu;
 

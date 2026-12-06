@@ -346,6 +346,7 @@ impl Plan {
             cy: self.cy as u32,
             beta: self.beta,
             halo: HALO as u32,
+            clip: if self.clip.is_finite() { self.clip } else { 1e30 },
             canon: &t.canon,
             g0: &t.g0,
             dir: &t.dir,

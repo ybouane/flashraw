@@ -430,6 +430,7 @@ impl GpuContext {
             output: DevelopOutput::Rgba8,
             levels: None,
             edge: None,
+            recon: None,
         });
         // A small probe first: a device that is slow here is not worth the larger runs (on a
         // software adapter they take seconds), and `decide` only needs to know that it is slow.

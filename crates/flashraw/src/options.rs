@@ -297,9 +297,9 @@ pub enum Highlights {
     /// white. Rebuilt pixels keep their colour above white as in `Blend`, moving slightly
     /// towards white the further above they are. It cannot recover a colour or a detail that
     /// no unclipped sample records. Four-colour and camera-balanced data are not rebuilt: there
-    /// only pixels at or near saturation in every channel fade to white. CPU only (the GPU
-    /// backend decodes on the CPU for it); not the default. Method and measurements:
-    /// `docs/design/highlight-reconstruction.md`.
+    /// only pixels at or near saturation in every channel fade to white. On the GPU the field is
+    /// built on the CPU and applied by the kernels (with a lens correction the decode uses the
+    /// CPU). Not the default. Method and measurements: `docs/design/highlight-reconstruction.md`.
     Reconstruct,
 }
 

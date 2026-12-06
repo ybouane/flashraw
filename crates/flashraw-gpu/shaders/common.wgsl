@@ -56,7 +56,19 @@ struct Params {
     off_tone: u32,    // tone table in `tab`: `tone_n` pairs [value, step]
     tone: u32,        // 1: the standard tone before the display encoding (OUT_MODE 0 and 2)
     tone_n: u32,
-    highlights: u32,  // develop: 0 clip, 1 neutral, 2 camera values for the lens correction
+    highlights: u32,  // develop: 0 clip, 1 neutral, 2 camera values for the lens correction, 3 reconstruct
+    rc_cell: u32,     // highlight reconstruction field (recon.wgsl); rc_w 0: nothing clips
+    rc_block: u32,
+    rc_w: u32,
+    rc_h: u32,
+    rc_off_clip: u32,
+    rc_off_ratio: u32,
+    rc_rw: u32,
+    rc_rh: u32,
+    rc_pairs: u32,
+    rc_step: u32,     // frame pixels per developed pixel
+    rc_pad0: u32,
+    rc_pad1: u32,
     wb: vec4<f32>,
     m0: vec4<f32>,    // camera -> linear sRGB matrix rows
     m1: vec4<f32>,
@@ -67,6 +79,8 @@ struct Params {
     tm2: vec4<f32>,
     tw: vec4<f32>,    // tone: ProPhoto white in the output space
     tk: vec4<f32>,    // tone: x = input at which the curve reaches 1, y = table scale
+    rc_level: vec4<f32>,
+    rc_wb: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> P: Params;

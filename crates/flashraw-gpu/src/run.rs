@@ -136,6 +136,73 @@ pub struct DevelopSpec<'a> {
     /// Edge-aware demosaic (Bayer and X-Trans mosaics) instead of the bilinear one; ignored
     /// with `half_size` and for frames that are not a single-component mosaic.
     pub edge: Option<EdgeSpec>,
+    /// Rebuild clipped channels (`Highlights::Reconstruct`); replaces `neutral_highlights`.
+    /// The demosaic then must not clip ([`EdgeSpec::clip`]).
+    pub recon: Option<ReconSpec<'a>>,
+}
+
+/// The highlight reconstruction field of one frame (the CPU side builds it from the sensor
+/// data); the kernels apply it to each developed pixel. See `shaders/recon.wgsl`.
+#[derive(Debug, Clone, Copy)]
+pub struct ReconSpec<'a> {
+    /// Sensor pixels per cell side, and cells per ratio block side.
+    pub cell: u32,
+    pub block: u32,
+    /// Cells across and down.
+    pub cells: [u32; 2],
+    /// One byte of flags per cell; empty when nothing in the frame clips.
+    pub clipped: &'a [u8],
+    /// Level each channel counts as clipped from, and the white balance of the field.
+    pub level: [f32; 3],
+    pub wb: [f32; 3],
+    /// Size of the ratio grids, and the grids of the pairs (R,G), (B,G), (R,B).
+    pub grid: [u32; 2],
+    pub ratios: [Option<&'a [f32]>; 3],
+}
+
+impl ReconSpec<'_> {
+    /// Whether the slices hold what the sizes say.
+    fn consistent(&self) -> bool {
+        let cells = self.cells[0] as usize * self.cells[1] as usize;
+        let grid = self.grid[0] as usize * self.grid[1] as usize;
+        self.cell > 0
+            && self.block > 0
+            && (self.clipped.is_empty() || (self.clipped.len() == cells && cells > 0))
+            && self.ratios.iter().flatten().all(|g| g.len() == grid && grid > 0)
+    }
+
+    /// Append the field to the kernels' tables and point `p` at it.
+    fn tables(&self, p: &mut Params, tab: &mut Vec<f32>, lut: &mut Vec<u32>) {
+        p.highlights = 3;
+        p.rc_level = [self.level[0], self.level[1], self.level[2], 0.0];
+        p.rc_wb = [self.wb[0], self.wb[1], self.wb[2], 0.0];
+        if self.clipped.is_empty() {
+            return;
+        }
+        p.rc_cell = self.cell;
+        p.rc_block = self.block;
+        p.rc_w = self.cells[0];
+        p.rc_h = self.cells[1];
+        p.rc_off_clip = lut.len() as u32;
+        lut.extend(self.clipped.chunks(4).map(|c| {
+            let mut word = [0u8; 4];
+            word[..c.len()].copy_from_slice(c);
+            u32::from_le_bytes(word)
+        }));
+        p.rc_rw = self.grid[0];
+        p.rc_rh = self.grid[1];
+        p.rc_off_ratio = tab.len() as u32;
+        let grid = self.grid[0] as usize * self.grid[1] as usize;
+        for (i, ratio) in self.ratios.iter().enumerate() {
+            match ratio {
+                Some(g) => {
+                    p.rc_pairs |= 1 << i;
+                    tab.extend_from_slice(g);
+                }
+                None => tab.resize(tab.len() + grid, 0.0),
+            }
+        }
+    }
 }
 
 /// The edge-aware demosaic of one frame (the GPU side of `flashraw`'s `Demosaic::EdgeAware`):
@@ -143,6 +210,9 @@ pub struct DevelopSpec<'a> {
 /// from the CPU plan; the mosaic is balanced by [`DevelopSpec::wb`].
 #[derive(Debug, Clone, Copy)]
 pub struct EdgeSpec {
+    /// Level the balanced mosaic is clipped at: 1, or a huge value to keep it (highlight
+    /// reconstruction).
+    pub clip: f32,
     /// Repeat of the pattern: 2 (Bayer) or 6 (X-Trans).
     pub period: u32,
     /// Canonical pattern column and row of frame column and row 0.
@@ -556,6 +626,7 @@ impl GpuContext {
         }
         let mut curve: Option<GpuCurve> = None;
         let mut tone: Option<GpuTone> = None;
+        let mut recon: Option<ReconSpec<'_>> = None;
         let mut edge: Option<EdgeSpec> = None;
         let mut p = Params {
             srgb_n: 4096,
@@ -659,6 +730,13 @@ impl GpuContext {
                 p.dev_h = dh;
                 p.wb = d.wb;
                 p.highlights = if camera { 2 } else { u32::from(d.neutral_highlights) };
+                p.rc_step = if d.half_size { 2 } else { 1 };
+                if let Some(r) = d.recon {
+                    if camera || !r.consistent() {
+                        return Err(Error::InvalidArgument("inconsistent highlight reconstruction field".into()));
+                    }
+                    recon = Some(r);
+                }
                 curve = d.curve;
                 tone = d.tone;
                 let m = d.cam_to_rgb;
@@ -778,6 +856,9 @@ impl GpuContext {
             p.lut_len = l.len() as u32;
         }
         output_tables(self, &mut p, &mut calib.tab, &mut lut, curve, tone, key.out_mode);
+        if let Some(r) = recon {
+            r.tables(&mut p, &mut calib.tab, &mut lut);
+        }
         p.off_cfa = lut.len() as u32;
         lut.extend_from_slice(&sites);
 
@@ -967,7 +1048,8 @@ impl GpuContext {
                         halo: hl,
                         smooth_on: (e.beta > 0.0) as u32,
                         beta: e.beta,
-                        pad: [0.0; 3],
+                        clip: e.clip,
+                        pad: [0.0; 2],
                         wb: op.develop().map_or([1.0; 4], |d| d.wb),
                     });
                     info_b.push((n, (ew.div_ceil(16), eh.div_ceil(16)), round4(n as u64 * e.planes() * 4).max(16)));

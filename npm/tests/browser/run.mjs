@@ -225,6 +225,8 @@ for (engine of ENGINES) {
       assert.equal(g.rgba.fallbackReason, null);
       // GPU develop matches the CPU reference up to float rounding (see docs/gpu.md).
       assert.ok(g.rgba.diff.max <= 2 && g.rgba.diff.fraction < 0.01, JSON.stringify(g.rgba.diff));
+      assert.equal(g.recon.kind, 'gpu');
+      assert.ok(g.recon.diff.max <= 2 && g.recon.diff.fraction < 0.01, JSON.stringify(g.recon.diff));
       assert.equal(g.resident.gpu, true);
       assert.equal(g.resident.output, 'gpu-rgba8');
       assert.equal(g.resident.format, 'rgba8');

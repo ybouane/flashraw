@@ -12,12 +12,19 @@ pub(crate) const UNPACK_WGSL: &str =
     concat!(include_str!("../shaders/common.wgsl"), "\n", include_str!("../shaders/unpack.wgsl"));
 pub(crate) const NORMALIZE_WGSL: &str =
     concat!(include_str!("../shaders/common.wgsl"), "\n", include_str!("../shaders/normalize.wgsl"));
-pub(crate) const DEVELOP_WGSL: &str =
-    concat!(include_str!("../shaders/common.wgsl"), "\n", include_str!("../shaders/develop.wgsl"));
+pub(crate) const DEVELOP_WGSL: &str = concat!(
+    include_str!("../shaders/common.wgsl"),
+    "\n",
+    include_str!("../shaders/recon.wgsl"),
+    "\n",
+    include_str!("../shaders/develop.wgsl")
+);
 /// The edge-aware demosaic: `common.wgsl` + `develop.wgsl` (the encoder and the bilinear border
 /// share it) + `edge.wgsl`. Its entry points use the bind group 1 of [`EdgeParams`].
 pub(crate) const EDGE_WGSL: &str = concat!(
     include_str!("../shaders/common.wgsl"),
+    "\n",
+    include_str!("../shaders/recon.wgsl"),
     "\n",
     include_str!("../shaders/develop.wgsl"),
     "\n",
@@ -27,6 +34,8 @@ pub(crate) const EDGE_WGSL: &str = concat!(
 /// 1 of [`LensParams`]).
 pub(crate) const LENS_WGSL: &str = concat!(
     include_str!("../shaders/common.wgsl"),
+    "\n",
+    include_str!("../shaders/recon.wgsl"),
     "\n",
     include_str!("../shaders/develop.wgsl"),
     "\n",
@@ -39,6 +48,8 @@ pub(crate) const DENOISE_WGSL: &str = include_str!("../shaders/denoise.wgsl");
 /// `denoise_encode.wgsl` (bind group 1: the planes).
 pub(crate) const DENOISE_ENCODE_WGSL: &str = concat!(
     include_str!("../shaders/common.wgsl"),
+    "\n",
+    include_str!("../shaders/recon.wgsl"),
     "\n",
     include_str!("../shaders/develop.wgsl"),
     "\n",
@@ -143,8 +154,22 @@ pub(crate) struct Params {
     pub tone: u32,
     pub tone_n: u32,
     /// 0: clip; 1: neutral (`flashraw::Highlights::Neutral`); 2: camera values for the lens
-    /// correction ([`crate::GpuOp::CameraRgb`]).
+    /// correction ([`crate::GpuOp::CameraRgb`]); 3: reconstruct.
     pub highlights: u32,
+    /// The highlight reconstruction field (see `shaders/recon.wgsl`); `rc_w` 0: nothing
+    /// clips. `rc_step`: frame pixels per developed pixel.
+    pub rc_cell: u32,
+    pub rc_block: u32,
+    pub rc_w: u32,
+    pub rc_h: u32,
+    pub rc_off_clip: u32,
+    pub rc_off_ratio: u32,
+    pub rc_rw: u32,
+    pub rc_rh: u32,
+    pub rc_pairs: u32,
+    pub rc_step: u32,
+    pub rc_pad0: u32,
+    pub rc_pad1: u32,
     pub wb: [f32; 4],
     pub m0: [f32; 4],
     pub m1: [f32; 4],
@@ -156,6 +181,9 @@ pub(crate) struct Params {
     pub tm2: [f32; 4],
     pub tw: [f32; 4],
     pub tk: [f32; 4],
+    /// Highlight reconstruction: clipping levels and the balance of the field.
+    pub rc_level: [f32; 4],
+    pub rc_wb: [f32; 4],
 }
 
 /// Mirrors `struct EdgeParams` in `shaders/edge.wgsl` (12 u32, 4 f32, one vec4: 80 bytes).
@@ -175,7 +203,9 @@ pub(crate) struct EdgeParams {
     pub halo: u32,
     pub smooth_on: u32,
     pub beta: f32,
-    pub pad: [f32; 3],
+    /// Level the balanced mosaic is clipped at.
+    pub clip: f32,
+    pub pad: [f32; 2],
     pub wb: [f32; 4],
 }
 
@@ -432,9 +462,9 @@ mod tests {
 
     #[test]
     fn params_layout_matches_wgsl() {
-        // 44 scalars + 10 vec4<f32>: 336 bytes, 16-byte multiple (uniform buffer rules).
-        assert_eq!(std::mem::size_of::<Params>(), 336);
-        assert_eq!(std::mem::offset_of!(Params, wb), 176);
+        // 56 scalars + 12 vec4<f32>: 416 bytes, 16-byte multiple (uniform buffer rules).
+        assert_eq!(std::mem::size_of::<Params>(), 416);
+        assert_eq!(std::mem::offset_of!(Params, wb), 224);
         // Every WGSL field name appears in the host struct in the same order.
         let src = include_str!("../shaders/common.wgsl");
         let start = src.find("struct Params {").unwrap();
@@ -490,6 +520,18 @@ mod tests {
             "tone",
             "tone_n",
             "highlights",
+            "rc_cell",
+            "rc_block",
+            "rc_w",
+            "rc_h",
+            "rc_off_clip",
+            "rc_off_ratio",
+            "rc_rw",
+            "rc_rh",
+            "rc_pairs",
+            "rc_step",
+            "rc_pad0",
+            "rc_pad1",
             "wb",
             "m0",
             "m1",
@@ -500,6 +542,8 @@ mod tests {
             "tm2",
             "tw",
             "tk",
+            "rc_level",
+            "rc_wb",
         ];
         assert_eq!(names, expected);
     }
@@ -605,7 +649,7 @@ mod tests {
             "halo",
             "smooth_on",
             "beta",
-            "pad0",
+            "clip",
             "pad1",
             "pad2",
             "wb",

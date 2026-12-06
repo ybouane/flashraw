@@ -200,7 +200,7 @@ struct Bind {
 enum Op {
     Dn { entry: &'static str, q: DnParams, binds: [Option<Bind>; 7], groups: (u32, u32) },
     Copy { src: wgpu::Buffer, src_off: u64, dst: wgpu::Buffer, dst_off: u64, size: u64 },
-    Enc { p: Params, eq: EncParams, dst: Bind, planes: [Bind; 3], groups: (u32, u32), out_mode: u32 },
+    Enc { p: Box<Params>, eq: EncParams, dst: Bind, planes: [Bind; 3], groups: (u32, u32), out_mode: u32 },
 }
 
 /// Block rows of a DCT pass's buffers for a plane `w` wide: per block row, 8 rows of weighted
@@ -700,7 +700,7 @@ impl<'c> Run<'c> {
                 Op::Enc { p, eq, .. } => {
                     let o = pbytes.len();
                     pbytes.resize(o + sp as usize, 0);
-                    pbytes[o..o + size_of::<Params>()].copy_from_slice(bytemuck::bytes_of(p));
+                    pbytes[o..o + size_of::<Params>()].copy_from_slice(bytemuck::bytes_of(&**p));
                     let o = ebytes.len();
                     ebytes.resize(o + se as usize, 0);
                     ebytes[o..o + size_of::<EncParams>()].copy_from_slice(bytemuck::bytes_of(eq));
@@ -1258,7 +1258,7 @@ impl GpuContext {
             };
             let eq = EncParams { y_first: y2r.first(k), u_first: u2r.first(k), v_first: v2r.first(k), w, ..eq_gain };
             run.ops.push(Op::Enc {
-                p: q,
+                p: Box::new(q),
                 eq,
                 dst,
                 planes: [y2r.bind(k), u2r.bind(k), v2r.bind(k)],

@@ -100,6 +100,7 @@ fn main() {
                 output: DevelopOutput::Rgba8,
                 levels: None,
                 edge,
+                recon: None,
             });
             let compiled = ctx.compile_ms();
             let t = Instant::now();

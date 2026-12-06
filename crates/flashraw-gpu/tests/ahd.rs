@@ -114,6 +114,7 @@ fn compare(
         output,
         levels: None,
         edge: Some(ahd),
+        recon: None,
     };
     let run = ctx.run_blocking(&frame, &info, &GpuOp::Develop(spec(DevelopOutput::LinearRgbF32))).unwrap();
     let bands = run.timings.bands;

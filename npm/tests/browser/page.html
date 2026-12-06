@@ -56,6 +56,11 @@
     const cpu = await raw.decode({ output: 'rgba8', demosaic, applyOpcodes: false });
     const g = await raw.decode({ ...allow, backend: 'gpu', output: 'rgba8', demosaic, applyOpcodes: false });
     out.rgba = { kind: g.backend.kind, adapter: g.backend.gpuAdapter, fallbackReason: g.backend.fallbackReason, size: [g.width, g.height], diff: diff(cpu.data, g.data) };
+    // Highlight reconstruction runs in the develop kernel.
+    const rebuilt = { output: 'rgba8', demosaic, applyOpcodes: false, highlights: 'reconstruct' };
+    const want = await raw.decode(rebuilt);
+    const got = await raw.decode({ ...allow, backend: 'gpu', ...rebuilt });
+    out.recon = { kind: got.backend.kind, diff: diff(want.data, got.data) };
     const r = await raw.decode({ ...allow, output: 'gpu-rgba8', demosaic });
     if (r instanceof fr.GpuFrame) {
       const tex = r.createTexture();

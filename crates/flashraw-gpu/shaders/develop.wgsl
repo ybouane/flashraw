@@ -86,12 +86,38 @@ fn tone_px(p: vec3<f32>) -> vec3<f32> {
 
 // White balance, clip at sensor saturation, convert to linear sRGB, levels, store.
 fn finish(rgb_in: vec3<f32>, dx: u32, dy: u32) {
+    if (P.highlights == 3u) {
+        finish_rebuilt(rgb_in, dx, dy);
+        return;
+    }
     finish_balanced(rgb_in * P.wb.xyz, dx, dy);
+}
+
+// Highlight reconstruction of the camera values of developed pixel (dx, dy), then the CPU
+// `finish_pixel` of `Highlights::Reconstruct`: scale pixels above white down together and
+// move rebuilt highlights towards white, no clipping.
+fn finish_rebuilt(cam_in: vec3<f32>, dx: u32, dy: u32) {
+    // The CPU's camera image holds sensor values: a demosaic that overshoots them is cut.
+    let seen = clamp(cam_in, vec3<f32>(0.0), vec3<f32>(1.0));
+    let cam = reconstruct(seen, P.crop_x + dx * P.rc_step, P.crop_y + dy * P.rc_step);
+    let u = max(cam * P.wb.xyz, vec3<f32>(0.0));
+    let top = max(max(max(u.x, u.y), u.z), 1.0);
+    let k = 1.0 / top;
+    var rgb = u * k;
+    if (top > 1.0) {
+        let t = 0.25 * (1.0 - k);
+        rgb = rgb + (vec3<f32>(1.0) - rgb) * t;
+    }
+    finish_matrix(rgb, dx, dy);
 }
 
 // `finish` for a pixel that is already white balanced (the edge-aware demosaic balances the
 // mosaic before interpolating).
 fn finish_balanced(rgb_bal: vec3<f32>, dx: u32, dy: u32) {
+    if (P.highlights == 3u) {
+        finish_rebuilt(rgb_bal / P.wb.xyz, dx, dy);
+        return;
+    }
     if (P.highlights == 2u) {
         // The camera image the lens correction samples: balanced, clipped at sensor
         // saturation (the balance, in these units), nothing else.
@@ -118,6 +144,11 @@ fn finish_measured(rgb_bal: vec3<f32>, measured_bal: vec3<f32>, dx: u32, dy: u32
             rgb = rgb + (vec3<f32>(mx) - rgb) * t;
         }
     }
+    finish_matrix(rgb, dx, dy);
+}
+
+// The colour matrix and levels of a pixel whose highlights are dealt with, and store.
+fn finish_matrix(rgb: vec3<f32>, dx: u32, dy: u32) {
     var r = P.m0.x * rgb.x + P.m0.y * rgb.y + P.m0.z * rgb.z;
     var g = P.m1.x * rgb.x + P.m1.y * rgb.y + P.m1.z * rgb.z;
     var b = P.m2.x * rgb.x + P.m2.y * rgb.y + P.m2.z * rgb.z;

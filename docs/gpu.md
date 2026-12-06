@@ -78,7 +78,8 @@ no adapter exists.
 | develop → sRGB RGBA8 with all 8 EXIF orientations | `process::develop_rgba8` | ±1 on < 0.1 % of samples (synthetic: 0; real files ≤ 0.0002 %) |
 | develop → 16-bit sRGB (`Rgb16`, oriented), linear 16-bit, linear half floats, with and without exposure/black/white points | `process::develop_encoded` | one code / one half-float ULP on < 1 % of samples (Metal: ≤ 0.21 % synthetic, ≤ 0.07 % on real files; software Vulkan: 0) |
 | half-size 2x2 superpixel | `process::develop` (HalfSize) | same as above |
-| blend and reconstruct highlight modes (`Highlights::Blend`, `Highlights::Reconstruct`) | not implemented on the GPU (`neutral` is) | same: CPU fallback, `NotAvailable` for GPU-resident outputs |
+| highlight reconstruction (`Highlights::Reconstruct`; the field is built on the CPU from the sensor data, which then also unpacks it, and applied per pixel on the GPU) | `ClipField::apply` and `process::finish_pixel` | linear f32 within 2·10⁻³, more only on < 0.1 % of samples (synthetic) |
+| blend highlight mode (`Highlights::Blend`), reconstruction with a lens correction or of four-colour and camera-balanced data | not implemented on the GPU (`neutral` is) | same: CPU fallback, `NotAvailable` for GPU-resident outputs |
 | edge-aware demosaic, Bayer and X-Trans ([edge-aware-demosaic](design/edge-aware-demosaic.md), [section below](#edge-aware-demosaic)) | `process::develop` with `Demosaic::EdgeAware` | max 1.3e-6, mean 5e-8 (linear f32, synthetic, bound 5e-4 / 1e-6); real files: 1 code of 65535 on < 0.1 % of the samples |
 | DNG camera profiles (`camera_profile`: forward matrices, hue/sat map, look table, tone curve) | not implemented on the GPU (CPU only, see [colour management](color-management.md)) | same: CPU fallback, `NotAvailable` for GPU-resident outputs |
 | standard tone (`tone: Tone::Standard`, the default; [design note](design/tone.md)) | `process::ToneMap` (the same table and arithmetic in the develop kernel) | RGBA8 within 3 codes, more than 1 on at most 0.1 % of samples; 16-bit within 64 codes (the curve is steep in the shadows) |
@@ -150,7 +151,7 @@ strengths on a 24 MP frame, against 0.35 s for the CPU path on the same machine)
 `Demosaic::EdgeAware` (Bayer and X-Trans; other patterns, several components per pixel and four-colour
 sensors develop bilinearly, as on the CPU) runs on the GPU for every RGB output, including the `Gpu*` resident
 ones. Method: [edge-aware-demosaic](design/edge-aware-demosaic.md); CPU reference:
-`crates/flashraw/src/edgeaware/mod.rs`. `Demosaic::Ahd`, `Demosaic::Ppg`, `Demosaic::Rcd`, `Highlights::Blend`/`Reconstruct` and `WhiteBalanceMode::Auto` still run on the
+`crates/flashraw/src/edgeaware/mod.rs`. `Demosaic::Ppg`, `Demosaic::Rcd`, `Highlights::Blend` and `WhiteBalanceMode::Auto` still run on the
 CPU.
 
 It is several dispatches per band instead of one fused kernel, because every stage needs the stage before it in a
@@ -623,8 +624,8 @@ Reading the numbers:
 
 ## Limitations
 
-* **Rendering scope:** the blend and reconstruct highlight modes, the PPG and RCD demosaics, the white
-  balance modes, the chromatic aberration correction and DNG camera profiles run on the
+* **Rendering scope:** the blend highlight mode, highlight reconstruction with a lens correction,
+  the PPG and RCD demosaics, the white balance modes, the chromatic aberration correction and DNG camera profiles run on the
   CPU only. Lens correction runs on the GPU for single-pass plans
   ([design](design/lens-correction.md#resampling-and-performance)); of a region, with noise reduction
   or a gain table map, or with DNG pixel opcodes between the lens operations it uses the CPU.

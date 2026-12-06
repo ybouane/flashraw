@@ -1,7 +1,8 @@
 # Highlight reconstruction
 
-`Highlights::Reconstruct` (`--highlights reconstruct`). Opt-in and CPU only. The default is still
-plain clipping. Code: `crates/flashraw/src/highlights.rs`; the rolloff is in `process.rs`.
+`Highlights::Reconstruct` (`--highlights reconstruct`). Opt-in, on the CPU and the GPU. The default is
+still plain clipping. Code: `crates/flashraw/src/highlights.rs`; the rolloff is in `process.rs`; the
+GPU apply step is `crates/flashraw-gpu/shaders/recon.wgsl`.
 
 ## Method
 
@@ -63,10 +64,17 @@ pixel without SIMD: 27 ms on 24 MP).
 - Four-colour, camera-balanced and Foveon data are not rebuilt.
 - `Neutral` and `Reconstruct` are not the default.
 
-## GPU parity
+## GPU
 
-Not implemented: the GPU backend decodes on the CPU for this mode. It is feasible. The field is small
-next to the image (a byte per cell and three ratios per block, under 4 MB at 12 MP) and could be built on
-the CPU and uploaded. The per-pixel step is a lookup and a few logarithms. It also needs the demosaic
-kernels not to clip the balanced mosaic in this mode, the same rolloff in the finishing code, and parity
-tests. Building the field on the CPU would remain a cost on both backends.
+The field is built on the CPU, from the sensor data it holds (the GPU backend then unpacks packed
+files on the CPU too), and uploaded: a byte per cell and three ratio grids, under 4 MB at 12 MP. The
+develop kernels apply it per pixel (`shaders/recon.wgsl`, a statement-by-statement port of the CPU
+step), their demosaics keep values above white, and, as the CPU does, camera values a demosaic pushes
+past the sensor's range are cut first. Results can stay on the GPU. With a lens correction, and for
+four-colour and camera-balanced data, the decode uses the CPU.
+
+On real clipped photos, CPU and GPU 16-bit outputs differ by more than 64 codes on at most 0.0002 %
+of samples (phone DNG, Fujifilm RAF, 60 MP Sony ARW), as the plain demosaics do. On an M1 Ultra
+(`rgba8`) reconstruction takes 70, 120 and 229 ms on the CPU and 51, 78 and 154 ms on the GPU, the
+field remaining a CPU step.
+

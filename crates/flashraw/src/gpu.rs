@@ -8,6 +8,7 @@
 //! sequential) and the u16/f32 samples are uploaded once. Post-processing runs on the
 //! GPU and the result is downloaded or left on the device. See `docs/gpu.md`.
 
+use crate::highlights::ClipField;
 use crate::options::{Backend, DecodeOptions, OutputFormat};
 use crate::{FlashRaw, RawFrame, RawPixelData, process};
 use flashraw_core::{
@@ -182,7 +183,9 @@ fn workload(raw: &FlashRaw<'_>, opts: &DecodeOptions) -> Option<Workload> {
     let full = Rect::full(info.width, info.height);
     let win = opts.region.and_then(|r| r.intersect(&full)).unwrap_or(full);
     let samples = win.width as u64 * win.height as u64 * info.cpp as u64;
-    let packed = gpu_packed(raw);
+    // Highlight reconstruction builds its field from the sensor data on the CPU, which then
+    // also unpacks it.
+    let packed = gpu_packed(raw).filter(|_| !rebuilds(opts));
     let half_size = opts.demosaic == crate::Demosaic::HalfSize;
     let output = match opts.output.host_equivalent() {
         OutputFormat::RawU16 => WorkOutput::RawU16,
@@ -214,6 +217,23 @@ fn workload(raw: &FlashRaw<'_>, opts: &DecodeOptions) -> Option<Workload> {
         lens: active_lens(raw, opts).is_some(),
         observed_gpu_px_per_ms: None,
     })
+}
+
+/// Highlight reconstruction applies to this decode.
+fn rebuilds(opts: &DecodeOptions) -> bool {
+    opts.highlights == crate::Highlights::Reconstruct && opts.output.host_equivalent().is_rgb()
+}
+
+/// Highlight reconstruction the GPU does not do: data without a field (four colours,
+/// camera-balanced, tiny regions), or together with a lens correction.
+fn rebuild_needs_cpu(raw: &FlashRaw<'_>, opts: &DecodeOptions) -> bool {
+    if !rebuilds(opts) {
+        return false;
+    }
+    let info = raw.frame_info();
+    let full = Rect::full(info.width, info.height);
+    let win = opts.region.and_then(|r| r.intersect(&full)).unwrap_or(full);
+    !ClipField::covers(info, win.width, win.height) || active_lens(raw, opts).is_some()
 }
 
 /// Luma or chroma noise reduction is set (it applies to the RGB outputs).
@@ -288,10 +308,11 @@ fn needs_cpu(raw: &FlashRaw<'_>, opts: &DecodeOptions) -> Result<bool> {
     let lists = raw.corrections(opts)?.lists;
     let resident = opts.output.is_gpu_resident();
     let base = opts.output.host_equivalent();
-    // The PPG and RCD demosaics, the `blend` and `reconstruct` highlight modes, the white balance
+    // The PPG and RCD demosaics, the `blend` highlight mode, the white balance
     // modes, the edge-aware demosaic's smoothing levels, the chromatic aberration correction,
     // camera profiles and some lens corrections run on the CPU only.
-    if (matches!(opts.highlights, crate::Highlights::Blend | crate::Highlights::Reconstruct)
+    if (opts.highlights == crate::Highlights::Blend
+        || rebuild_needs_cpu(raw, opts)
         || matches!(opts.demosaic, crate::Demosaic::Ppg | crate::Demosaic::Rcd)
         || opts.white_balance != crate::WhiteBalanceMode::AsShot
         || opts.white_balance_multipliers.is_some()
@@ -303,7 +324,7 @@ fn needs_cpu(raw: &FlashRaw<'_>, opts: &DecodeOptions) -> Result<bool> {
     {
         if resident {
             return Err(Error::NotAvailable(
-                "GPU-resident RGB output with the PPG or RCD demosaic, the blend or reconstruct highlight modes, white balance modes, a noise level, chromatic aberration correction, a lens correction of several passes, of a region or with noise reduction, or a camera profile".into(),
+                "GPU-resident RGB output with the PPG or RCD demosaic, the blend highlight mode, highlight reconstruction with a lens correction or of four-colour data, white balance modes, a noise level, chromatic aberration correction, a lens correction of several passes, of a region or with noise reduction, or a camera profile".into(),
             ));
         }
         return Ok(true);
@@ -533,7 +554,7 @@ async fn run(
         None => None,
     };
     let mut black = info.black_level.clone();
-    let packed = gpu_packed(raw);
+    let packed = gpu_packed(raw).filter(|_| !rebuilds(opts));
     let img: Option<RawImage>;
     let dctx = crate::decode_context(opts, profiler, threads > 1, cfg!(feature = "simd"));
     let (frame, decode_backend) = match &packed {
@@ -592,6 +613,16 @@ async fn run(
         .host_equivalent()
         .rgb_encoding()
         .and_then(|enc| raw.gain_placement(opts, enc, origin, rgb_crop, post_info.active_area));
+    // The highlight reconstruction field, from the sensor data.
+    let field = match (&img, rebuilds(opts)) {
+        (Some(img), true) => {
+            let wb = process::DevelopParams::new(&post_info, opts.demosaic, rgb_crop).wb;
+            let field = profiler.time(Stage::Postprocess, || ClipField::new(img, &post_info, origin, wb));
+            Some(field.ok_or_else(|| Error::GpuUnavailable("highlight reconstruction of this data".into()))?)
+        }
+        _ => None,
+    };
+    live(opts)?;
     let op = match base {
         OutputFormat::RawU16 => GpuOp::Unpack,
         OutputFormat::NormalizedF32 => GpuOp::Normalize,
@@ -651,7 +682,11 @@ async fn run(
                 OutputFormat::LinearRgbF16 => DevelopOutput::LinearRgbF16,
                 _ => DevelopOutput::LinearRgbF32,
             };
+            let recon = field.as_ref().map(|f| f.gpu());
+            // Rebuilt channels keep what is above white.
+            let edge = edge.map(|e| flashraw_gpu::EdgeSpec { clip: if recon.is_some() { 1e30 } else { e.clip }, ..e });
             GpuOp::Develop(DevelopSpec {
+                recon,
                 edge,
                 crop,
                 half_size: opts.demosaic == crate::Demosaic::HalfSize,

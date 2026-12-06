@@ -66,7 +66,8 @@ Also:
   mode did almost nothing under the default demosaic, which had already clipped the balanced mosaic.
   Rebuilt values also survive lens correction and DNG vignetting opcodes. On simulated clipping over
   57 to 60 real frames the mean error is lower than that of the old model and of plain clipping
-  (`docs/design/highlight-reconstruction.md`). On a Ryzen 7 9700X about 40 ms more than `clip` on 12 MP and 95 ms on 33 MP. CPU only;
+  (`docs/design/highlight-reconstruction.md`). On a Ryzen 7 9700X about 40 ms more than `clip` on 12 MP and 95 ms on 33 MP. CPU and
+  GPU (the field is built on the CPU, applied per pixel on the GPU; with a lens correction, CPU only);
   `clip` is still the default.
 - **Lens correction from the calibration cameras embed** (`DecodeOptions::lens_correction`,
   `flashraw::lens`; CLI `--lens-correction`, Python `lens_correction=`, JavaScript `lensCorrection`, C
