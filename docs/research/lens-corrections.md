@@ -329,7 +329,11 @@ none was identified as aberration data.
 * Up to about 2000 units (11 mm from the centre) the camera follows the curve within 0.0002 to
   0.001 in radius ratio. Farther out, on the RF20mm it corrects up to 0.7 % more (about 25
   pixels at the extreme corners, mostly left and right; uncorrected about 90). The cause is
-  not known.
+  not known. Not the interpolation: the knots are 348 units apart and linear segments differ
+  from a smooth curve through them by at most 0.003 %. Not extrapolation: they reach 4530 units,
+  past the corner (3777). Dividing the curve by either colour curve narrows the corner residual
+  (16-19 to 5-7 pixels beyond 2800 units on three files) but worsens the rest of the field
+  (median 0.7-2.0 to 1.4-2.6 pixels) and an RF28mm file (0.19 to 1.0-1.3), so it is not done.
 * With the camera setting off the curve is applied (policy `on`) but cannot be checked: the JPEG is
   uncorrected.
 * Not covered: records of older bodies (CR2, CR3 without type 14); the PowerShot V1 writes the
