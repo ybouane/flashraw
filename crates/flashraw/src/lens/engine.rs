@@ -170,6 +170,39 @@ impl SamplingGrid {
     }
 }
 
+/// The six normalised Lanczos-3 weights for a sample at fraction `f` (0 to 1).
+///
+/// Their arguments are whole samples apart, so their sines follow from a few of them by the
+/// angle identities. The two taps next to the position are divided by a small distance and
+/// take their own arguments, which are exact there.
+#[inline(always)]
+fn lanczos3(f: f32, out: &mut [f32; 6]) {
+    use std::f32::consts::PI;
+    const THIRD: f32 = PI / 3.0;
+    const HALF_ROOT_3: f32 = 0.866_025_4;
+    // sin(pi f), from the nearer end.
+    let s = (PI * f.min(1.0 - f)).sin();
+    let (third_sin, third_cos) = (THIRD * f).sin_cos();
+    // sin(pi x / 3) at x = f + 2, f + 1, f, f - 1, f - 2, f - 3.
+    let thirds = [
+        -0.5 * third_sin + HALF_ROOT_3 * third_cos,
+        0.5 * third_sin + HALF_ROOT_3 * third_cos,
+        third_sin,
+        -(THIRD * (1.0 - f)).sin(),
+        -0.5 * third_sin - HALF_ROOT_3 * third_cos,
+        -third_sin,
+    ];
+    let mut sum = 0.0;
+    for (i, (w, third)) in out.iter_mut().zip(thirds).enumerate() {
+        let x = f - (i as f32 - 2.0);
+        // sin(pi x) = sin(pi f), negated for an odd number of samples between them.
+        let sine = if i % 2 == 0 { s } else { -s };
+        *w = if x.abs() < 1e-4 { 1.0 } else { 3.0 * sine * third / (PI * x * (PI * x)) };
+        sum += *w;
+    }
+    out.iter_mut().for_each(|w| *w /= sum);
+}
+
 /// Filter weights for a sample at fraction `f` past the base sample, and the offset of the
 /// first weight from the base.
 #[inline(always)]
@@ -189,20 +222,7 @@ pub(super) fn weights(kind: Resampling, f: f32, out: &mut [f32; 6]) -> (isize, u
             (-1, 4)
         }
         Resampling::Lanczos3 => {
-            let lanczos = |x: f32| {
-                if x.abs() < 1e-4 {
-                    1.0
-                } else {
-                    let p = std::f32::consts::PI * x;
-                    3.0 * p.sin() * (p / 3.0).sin() / (p * p)
-                }
-            };
-            let mut sum = 0.0;
-            for (i, w) in out.iter_mut().enumerate() {
-                *w = lanczos(f - (i as f32 - 2.0));
-                sum += *w;
-            }
-            out.iter_mut().for_each(|w| *w /= sum);
+            lanczos3(f, out);
             (-2, 6)
         }
     }
@@ -321,15 +341,36 @@ impl GainTable {
         (self.center, self.aspect, self.scale, &self.values, self.clamp)
     }
 
+    /// The gain at active-area position `at`; [`GainTable::scaled`] applies it.
     #[inline(always)]
-    pub(super) fn apply(&self, v: f32, at: [f32; 2]) -> f32 {
+    pub(super) fn factor(&self, at: [f32; 2]) -> f32 {
         let dx = at[0] - self.center[0];
         let dy = (at[1] - self.center[1]) * self.aspect;
         let u = ((dx * dx + dy * dy) * self.scale).min(self.last);
         let i = u as usize;
         let (a, b) = (self.values[i], self.values[i + 1]);
-        let v = v * (a + (b - a) * (u - i as f32));
+        a + (b - a) * (u - i as f32)
+    }
+
+    /// `v` with a gain of [`GainTable::factor`].
+    #[inline(always)]
+    pub(super) fn scaled(&self, v: f32, factor: f32) -> f32 {
+        let v = v * factor;
         if self.clamp { v.min(1.0) } else { v }
+    }
+
+    #[inline(always)]
+    pub(super) fn apply(&self, v: f32, at: [f32; 2]) -> f32 {
+        self.scaled(v, self.factor(at))
+    }
+
+    /// All three channels of one pixel at one position.
+    #[inline(always)]
+    pub(super) fn apply_pixel(&self, pixel: &mut [f32], at: [f32; 2]) {
+        let factor = self.factor(at);
+        for v in pixel {
+            *v = self.scaled(*v, factor);
+        }
     }
 }
 
@@ -436,13 +477,18 @@ where
                     Some(_) => std::array::from_fn(|c| sample::<N, 1>(&src, c, local[c][0], local[c][1], kind)[0]),
                 };
                 let mut corrected = measured;
-                for (c, v) in corrected.iter_mut().enumerate() {
-                    for g in &source_gains {
-                        *v = g.apply(*v, source[c]);
+                // Channels at one position share its gain.
+                for g in &source_gains {
+                    if shared {
+                        g.apply_pixel(&mut corrected, source[1]);
+                    } else {
+                        for (v, &at) in corrected.iter_mut().zip(&source) {
+                            *v = g.apply(*v, at);
+                        }
                     }
-                    for g in &destination_gains {
-                        *v = g.apply(*v, destination);
-                    }
+                }
+                for g in &destination_gains {
+                    g.apply_pixel(&mut corrected, destination);
                 }
                 if !covered {
                     missed += 1;
@@ -798,10 +844,7 @@ impl<'a> Post<'a> {
                 }
                 PostItem::Gain(g) => {
                     for (i, px) in row.chunks_exact_mut(3).enumerate() {
-                        let at = self.area.position(i as f64, j as f64).map(|v| v as f32);
-                        for v in px {
-                            *v = g.apply(*v, at);
-                        }
+                        g.apply_pixel(px, self.area.position(i as f64, j as f64).map(|v| v as f32));
                     }
                 }
             }
@@ -965,6 +1008,34 @@ mod tests {
             pixel_aspect: 1.0,
             channels: std::array::from_fn(|_| ChannelWarp::radial(RadialFn::Polynomial(c.clone()))),
         }
+    }
+
+    /// The weights against the definition in double precision, over the whole fraction.
+    #[test]
+    fn lanczos_weights_follow_the_definition() {
+        let exact = |f: f64| {
+            let one = |x: f64| {
+                let p = std::f64::consts::PI * x;
+                if x == 0.0 { 1.0 } else { 3.0 * p.sin() * (p / 3.0).sin() / (p * p) }
+            };
+            let w: [f64; 6] = std::array::from_fn(|i| one(f - (i as f64 - 2.0)));
+            let sum: f64 = w.iter().sum();
+            w.map(|v| v / sum)
+        };
+        let near_ends = (0..2000).flat_map(|i| {
+            let d = i as f32 * 1e-6;
+            [d, 1.0 - d]
+        });
+        let mut worst = 0.0f64;
+        for f in (0..=100_000).map(|i| i as f32 / 100_000.0).chain(near_ends) {
+            let mut got = [0.0; 6];
+            lanczos3(f, &mut got);
+            for (g, w) in got.iter().zip(exact(f64::from(f))) {
+                worst = worst.max((f64::from(*g) - w).abs());
+            }
+        }
+        // Within the weight taken as 1 below a ten-thousandth of a sample.
+        assert!(worst < 5e-7, "{worst:e}");
     }
 
     /// A smooth image whose value says where it was sampled.

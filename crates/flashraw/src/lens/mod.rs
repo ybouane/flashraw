@@ -28,6 +28,7 @@
 
 mod dng;
 pub(crate) mod engine;
+mod kernel;
 mod makers;
 mod model;
 pub(crate) mod pipeline;

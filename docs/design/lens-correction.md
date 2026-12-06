@@ -257,18 +257,20 @@ tables over the squared radius, sized the same way (relative error below 2¬∑10‚Å
 taken bilinearly, with Catmull-Rom (default) or with Lanczos-3. Where the mapping shrinks by more
 than a quarter, four positions are averaged.
 
-**Streaming.** A correction that is one warp with gains around it (every maker's, and DNG warps
-with vignetting) runs in bands of output rows: each band demosaics only the camera rows it
+**Streaming.** A correction that is one warp with gains around it, and row-wise DNG opcodes after
+it (every maker's, and DNG warps with vignetting and gain maps), runs in bands of output rows: each band demosaics only the camera rows it
 samples (rows it shares with the previous band are kept), resamples them from planar rows, and
 encodes straight into the output. No full-resolution camera or linear image exists; what a
 correction adds to the plain develop's memory is the bands (about 60 MB on one thread of a 33 MP
 file, 180 MB on 16, whose bands are taller). Distortion and aberration are one resampling; without
-aberration the three channels share positions and weights. DNGs with pixel opcodes between the
-lens operations, or with a list 2 that needs the whole frame, use the whole-image form. The two
-give the same pixels to floating-point rounding (tested).
+aberration the three channels share positions and weights. DNGs with pixel opcodes before the
+warp, or with a list 2 that needs the whole frame, use the whole-image form. The two give the
+same pixels to floating-point rounding (tested).
 
-The filters are written as fixed-size lanes that the compiler turns into SSE2, NEON or
-WebAssembly SIMD, and the row loop is also compiled for AVX2 on x86-64 (about 10 % faster).
+The sums of the bicubic filter are NEON, SSE2 or WebAssembly SIMD code with a scalar form that
+gives the same bits (same order of operations, no fused multiply-add; tested). The other filters
+and the weights are fixed-size lanes the compiler vectorises, and the row loop is also compiled
+for AVX2 on x86-64 (about 10 % faster).
 
 **GPU.** `Backend::Gpu` and `Auto` (when it picks the GPU) correct single-pass plans with a
 compute kernel (`shaders/lens.wgsl`, native and WebGPU): the demosaic writes the camera image on
@@ -282,7 +284,10 @@ corrects an application's own linear image on its device. On an Apple M1 Ultra t
 develops corrected in about 110 ms on the GPU and 250 ms on its CPU (31 and 77 ms uncorrected),
 measured while the machine was otherwise busy.
 
-It still costs several times a plain develop, nearly all of it in the per-pixel resampling.
+A corrected decode takes about twice a plain develop or more: demosaicing to camera RGB,
+resampling and encoding run as separate passes over each band, where a plain develop fuses them.
+On an M1 Ultra (20 threads, 33 MP, distortion and aberration, `rgb16`) the passes take about 80,
+80 and 23 ms against 90 ms for the whole plain decode.
 Measured on a Ryzen 7 9700X (8 cores, 16 threads), `flashraw benchmark` (decode only), `rgba8`,
 default options (distortion and aberration, bicubic), median of 7:
 

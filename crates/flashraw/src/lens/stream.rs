@@ -8,6 +8,7 @@
 
 use super::Resampling;
 use super::engine::{Area, Gain, GainTable, MINIFICATION, Post, SamplingGrid, weights};
+use super::kernel;
 use crate::Result;
 use flashraw_core::par;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -81,6 +82,15 @@ impl Window {
         let (w, h) = (self.width as isize, self.height as isize);
         let (data, stride) = (&self.data[..], 3 * self.width);
         if t.x0 >= 0 && t.y0 >= 0 && t.x0 + N as isize <= w && t.y0 + N as isize <= h {
+            if N == 4 {
+                let start = (t.y0 as usize - self.first) * stride + c * self.width + t.x0 as usize;
+                // The rows held cover the image rows the taps reach.
+                assert!(start + 3 * stride + 4 <= self.rows * stride);
+                let wx: &[f32; 4] = t.wx[..].try_into().expect("N is 4");
+                let wy: &[f32; 4] = t.wy[..].try_into().expect("N is 4");
+                // SAFETY: bounded by the assertion above.
+                return unsafe { kernel::sum_4x4(data, start, stride, wx, wy) };
+            }
             // Inside the image: rows of contiguous taps, summed down the columns first, which
             // is one vector operation per row.
             let mut at = (t.y0 as usize - self.first) * stride + c * self.width + t.x0 as usize;
@@ -463,13 +473,18 @@ impl<'a> Stream<'a> {
                 };
                 let mut corrected = measured;
                 if gains {
-                    for (c, v) in corrected.iter_mut().enumerate() {
-                        for g in &self.source_gains {
-                            *v = g.apply(*v, source[c][k]);
+                    // Channels at one position share its gain.
+                    for g in &self.source_gains {
+                        if self.shared {
+                            g.apply_pixel(&mut corrected, source[0][k]);
+                        } else {
+                            for (v, at) in corrected.iter_mut().zip(&source) {
+                                *v = g.apply(*v, at[k]);
+                            }
                         }
-                        for g in &self.destination_gains {
-                            *v = g.apply(*v, destination[k]);
-                        }
+                    }
+                    for g in &self.destination_gains {
+                        g.apply_pixel(&mut corrected, destination[k]);
                     }
                 }
                 if !covered {
