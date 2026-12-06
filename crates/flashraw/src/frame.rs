@@ -127,8 +127,9 @@ pub struct BackendReport {
     pub threads: usize,
     /// GPU adapter description when the GPU backend ran; `None` otherwise.
     pub gpu_adapter: Option<String>,
-    /// Why a decode that `Backend::Auto` gave to the GPU was done again on the CPU (the device
-    /// was lost, hung or failed); `None` otherwise.
+    /// Why a decode that was given to the GPU ran on the CPU: the device was lost, hung or failed
+    /// (`Backend::Auto` does it again on the CPU), or, for `Backend::Gpu`, the settings or the
+    /// output are ones that only the CPU develops. `None` otherwise.
     pub gpu_fallback: Option<String>,
 }
 

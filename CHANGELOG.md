@@ -96,7 +96,7 @@ Also:
   by a forced GPU (`Backend::Gpu`, GPU-resident outputs) unless `allow_software_gpu` is set; `Backend::Auto`
   never picks one. A lost or hung device is a new error, `GpuDeviceLost` (C
   `FLASHRAW_ERROR_GPU_DEVICE_LOST`, Python and JavaScript `GpuDeviceLostError`), waits are bounded, and
-  `Backend::Auto` retries on the CPU with the same settings (`BackendReport::gpu_fallback` says why).
+  `Backend::Auto` retries on the CPU with the same settings (`BackendReport::gpu_fallback` says why; it also says why a forced `Backend::Gpu` decode ran on the CPU, for settings only the CPU develops).
   Work is split into queue submissions of about 150 ms. JavaScript gives each GPU decode a watchdog
   (`gpuTimeoutMs`). In WebKit a device lost during a decode left the promise pending for ever; it now
   falls back like in other browsers. Details: [docs/gpu.md](docs/gpu.md).

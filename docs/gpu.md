@@ -363,8 +363,9 @@ the device away at any time.
   the context, downloads of resident images included, fails with it.
 * **`Backend::Auto` retries on the CPU** with the same settings after a lost, hung, failing or
   out-of-memory GPU, when the output is host memory. The input is the opened file, which the GPU
-  path never modifies. `frame.stats.backend.gpu_fallback` says why. Nothing is retried on the
-  GPU within a decode.
+  path never modifies. `frame.stats.backend.gpu_fallback` says why (it also says why a forced
+  `Backend::Gpu` ran on the CPU for settings only the CPU develops, see
+  [What runs where](#what-runs-where)). Nothing is retried on the GPU within a decode.
 * **A forced GPU** (`Backend::Gpu`, GPU-resident outputs) returns the error: a resident result
   has no CPU equivalent.
 * **Afterwards** the lost context and everything cached in it (pipelines, buffers, tables,
@@ -621,6 +622,42 @@ Reading the numbers:
   staging path: a mapped staging buffer plus a device copy. Overlapping the PCIe upload
   of band N+1 with the kernel of band N should matter more there than on unified
   memory, but this is unmeasured.
+
+## What runs where
+
+One table for every setting. "CPU fallback" runs the same settings on the CPU, so nothing is dropped
+or downgraded to stay on the GPU; for a GPU-resident output (`Gpu*`), which has no CPU equivalent, the
+decode fails instead. The code is `needs_cpu` in `crates/flashraw/src/gpu.rs`, which names the first
+column's settings in the error and in `frame.stats.backend.gpu_fallback`.
+
+| Setting | GPU | `Backend::Auto` / `Backend::Gpu`, host output | Resident output |
+|---|---|---|---|
+| Raw outputs (`raw-u16`, `raw-f32`, `normalized`) | only for packed payloads, and only when forced (transfer-bound; the CPU unpacks 47 MP in 2.3 ms) | `Auto`: CPU; `Backend::Gpu`: GPU for packed `raw-u16`, CPU otherwise | `GpuRawU16`, `GpuNormalizedF32`: the GPU unpacks |
+| Bilinear, half-size, AHD, edge-aware demosaic (default smoothing) | yes | GPU | GPU |
+| PPG, RCD demosaic | no | CPU | `NotAvailable` |
+| Edge-aware smoothing level other than `auto` | no | CPU | `NotAvailable` |
+| `Highlights::Clip`, `Neutral` | yes | GPU | GPU |
+| `Highlights::Reconstruct` | yes (field built on the CPU) | GPU | GPU |
+| `Highlights::Blend` | no | CPU | `NotAvailable` |
+| `Reconstruct` with a lens correction, or of four-colour, camera-balanced data or tiny regions | no | CPU | `NotAvailable` |
+| White balance modes other than as shot, user multipliers | no | CPU | `NotAvailable` |
+| Luma and chroma noise reduction | yes | GPU | GPU |
+| Chromatic aberration estimate | no | CPU | `NotAvailable` |
+| Lens correction of one pass | yes | GPU | GPU |
+| Lens correction of several passes, of a region, with noise reduction or a gain table map | no | CPU | `NotAvailable` |
+| DNG camera profile | no | CPU | `NotAvailable` |
+| Output ICC profile | no (built-in colour spaces only) | CPU | `InvalidArgument` |
+| DNG pixel opcodes (gain maps, bad pixels, ...) | no | CPU | required ones `NotAvailable`, optional ones skipped and reported pending |
+| Required single warp or vignette in list 3 | yes (in the lens kernel) | GPU | GPU |
+| Four-colour and staggered sensors | no | CPU | `NotAvailable` |
+| Frames under 2 MP | (overheads dominate) | `Auto`: CPU | GPU |
+| Software adapters | refused unless `allow_software_gpu` | `Auto` never uses one | `GpuUnavailable` unless allowed |
+
+`Backend::Auto` choosing the CPU is not a fallback and records no reason. A forced `Backend::Gpu`
+that the table sends to the CPU decodes there and says so: `frame.stats.backend.decode` starts with
+`CPU`, `gpu_adapter` is empty and `gpu_fallback` names the settings that only the CPU develops (CLI
+`--profile`, JavaScript `stats.backend.gpuFallback`, Python `stats.backend.gpu_fallback`). A lost or
+hung device is recorded the same way.
 
 ## Limitations
 

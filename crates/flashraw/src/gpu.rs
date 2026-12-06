@@ -300,6 +300,33 @@ fn lens_needs_cpu(raw: &FlashRaw<'_>, opts: &DecodeOptions) -> bool {
     opts.region.is_some() || denoises(opts) || gain || !crate::lens::is_one_pass(&plan)
 }
 
+/// The settings that only the CPU pipeline develops (PPG and RCD demosaics, the `blend`
+/// highlight mode, the white balance modes, the edge-aware demosaic's smoothing levels, the
+/// chromatic aberration correction, camera profiles and some lens corrections), by name.
+fn cpu_settings(raw: &FlashRaw<'_>, opts: &DecodeOptions) -> Vec<&'static str> {
+    let mut named = Vec::new();
+    let mut add = |on: bool, name: &'static str| {
+        if on {
+            named.push(name);
+        }
+    };
+    add(opts.highlights == crate::Highlights::Blend, "the blend highlight mode");
+    add(rebuild_needs_cpu(raw, opts), "highlight reconstruction with a lens correction or of data without a field");
+    add(matches!(opts.demosaic, crate::Demosaic::Ppg | crate::Demosaic::Rcd), "the PPG or RCD demosaic");
+    add(
+        opts.white_balance != crate::WhiteBalanceMode::AsShot || opts.white_balance_multipliers.is_some(),
+        "a white balance mode",
+    );
+    add(opts.noise_reduction != crate::NoiseReduction::Auto, "a demosaic smoothing level");
+    add(opts.chromatic_aberration, "chromatic aberration correction");
+    add(opts.camera_profile.is_some(), "a camera profile");
+    add(
+        lens_needs_cpu(raw, opts),
+        "a lens correction of several passes, of a region or with noise reduction or a gain table map",
+    );
+    named
+}
+
 /// Whether the settings can only be developed on the CPU. A GPU-resident output cannot move
 /// there, so that is an error. Every way into the GPU path asks this: the settings of a decode
 /// are never dropped to keep it on the GPU.
@@ -308,20 +335,7 @@ fn needs_cpu(raw: &FlashRaw<'_>, opts: &DecodeOptions) -> Result<bool> {
     let lists = raw.corrections(opts)?.lists;
     let resident = opts.output.is_gpu_resident();
     let base = opts.output.host_equivalent();
-    // The PPG and RCD demosaics, the `blend` highlight mode, the white balance
-    // modes, the edge-aware demosaic's smoothing levels, the chromatic aberration correction,
-    // camera profiles and some lens corrections run on the CPU only.
-    if (opts.highlights == crate::Highlights::Blend
-        || rebuild_needs_cpu(raw, opts)
-        || matches!(opts.demosaic, crate::Demosaic::Ppg | crate::Demosaic::Rcd)
-        || opts.white_balance != crate::WhiteBalanceMode::AsShot
-        || opts.white_balance_multipliers.is_some()
-        || opts.noise_reduction != crate::NoiseReduction::Auto
-        || opts.chromatic_aberration
-        || opts.camera_profile.is_some()
-        || lens_needs_cpu(raw, opts))
-        && !matches!(base, OutputFormat::RawU16 | OutputFormat::NormalizedF32)
-    {
+    if !cpu_settings(raw, opts).is_empty() && !matches!(base, OutputFormat::RawU16 | OutputFormat::NormalizedF32) {
         if resident {
             return Err(Error::NotAvailable(
                 "GPU-resident RGB output with the PPG or RCD demosaic, the blend highlight mode, highlight reconstruction with a lens correction or of four-colour data, white balance modes, a noise level, chromatic aberration correction, a lens correction of several passes, of a region or with noise reduction, or a camera profile".into(),
@@ -356,6 +370,26 @@ fn needs_cpu(raw: &FlashRaw<'_>, opts: &DecodeOptions) -> Result<bool> {
         return Ok(true);
     }
     Ok(false)
+}
+
+/// Why a decode that asked for [`Backend::Gpu`] runs on the CPU: the settings only the CPU
+/// develops, or an output whose CPU decode is the result.
+fn cpu_reason(raw: &FlashRaw<'_>, opts: &DecodeOptions) -> String {
+    let mut named = cpu_settings(raw, opts);
+    if opts.output_profile.is_some() {
+        named.push("an output ICC profile");
+    }
+    let info = raw.frame_info();
+    if info.cfa.and_then(|p| p.four_colour_order()).is_some() || crate::stagger::of(raw.metadata(), info).is_some() {
+        named.push("a four-colour or staggered sensor");
+    }
+    if named.is_empty() && raw.corrections(opts).ok().and_then(|c| c.lists).is_some_and(|l| l.any_pixel_ops()) {
+        named.push("DNG pixel opcodes");
+    }
+    match named.is_empty() {
+        true => "the CPU decode is the result of this output".to_string(),
+        false => format!("developed on the CPU, which alone does {}", named.join(", ")),
+    }
 }
 
 /// Decide whether this decode runs on the GPU. `Ok(None)` = CPU path.
@@ -450,7 +484,11 @@ pub(crate) enum Ran {
 
 /// Hook called by `FlashRaw::decode_inner`: runs the decode on the GPU when selected.
 pub(crate) fn decode(raw: &FlashRaw<'_>, opts: &DecodeOptions, t0: f64, profiler: &Profiler) -> Result<Ran> {
-    let Some((ctx, why)) = select(raw, opts)? else { return Ok(Ran::Cpu { fallback: None }) };
+    let Some((ctx, why)) = select(raw, opts)? else {
+        // Asking for the GPU and getting the CPU is not silent: the frame says why.
+        let fallback = (opts.backend == Backend::Gpu).then(|| cpu_reason(raw, opts));
+        return Ok(Ran::Cpu { fallback });
+    };
     #[cfg(not(target_arch = "wasm32"))]
     {
         // The GPU path blocks this thread, so the token can be the thread's: the kernels check
@@ -485,7 +523,10 @@ impl FlashRaw<'_> {
         let mut opts = opts.resolved()?;
         opts.demosaic = opts.demosaic.resolve_for(self.frame_info().cfa.as_ref(), opts.noise_reduction);
         if needs_cpu(self, &opts)? {
-            return self.decode(DecodeOptions { backend: Backend::Auto, allow_software_gpu: false, ..opts });
+            let why = cpu_reason(self, &opts);
+            let mut frame = self.decode(DecodeOptions { backend: Backend::Auto, allow_software_gpu: false, ..opts })?;
+            frame.stats.backend.gpu_fallback.get_or_insert(why);
+            return Ok(frame);
         }
         live(&opts)?;
         let t0 = flashraw_core::profile::now_ms();

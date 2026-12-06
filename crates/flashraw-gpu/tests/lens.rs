@@ -285,3 +285,29 @@ fn gpu_required_opcodes() {
     let a = raw.decode(DecodeOptions { backend: Backend::Cpu, ..o.clone() }).unwrap();
     assert!(raw.decode(o).unwrap().data == a.data);
 }
+
+#[test]
+fn a_forced_gpu_that_runs_on_the_cpu_says_why() {
+    let Some(_gpu) = available() else { return };
+    let bytes = file(&[], 1);
+    let raw = FlashRaw::open(bytes.as_slice()).unwrap();
+    let forced = |highlights| DecodeOptions {
+        backend: Backend::Gpu,
+        allow_software_gpu: true,
+        highlights,
+        ..DecodeOptions::new(OutputFormat::Rgba8)
+    };
+    // Blend is developed on the CPU only: the frame is a CPU frame and gives the reason.
+    let f = raw.decode(forced(Highlights::Blend)).unwrap();
+    let stats = &f.stats.backend;
+    assert!(stats.gpu_adapter.is_none(), "ran on the GPU");
+    assert!(stats.decode.starts_with("CPU"), "backend {}", stats.decode);
+    let why = stats.gpu_fallback.as_deref().expect("no reason recorded");
+    assert!(why.contains("blend highlight mode"), "{why}");
+    // A setting the GPU does: it runs there, with nothing to explain.
+    let f = raw.decode(forced(Highlights::Clip)).unwrap();
+    assert!(f.stats.backend.gpu_adapter.is_some() && f.stats.backend.gpu_fallback.is_none());
+    // Auto choosing the CPU is not a fallback.
+    let auto = DecodeOptions { backend: Backend::Auto, allow_software_gpu: false, ..forced(Highlights::Blend) };
+    assert!(raw.decode(auto).unwrap().stats.backend.gpu_fallback.is_none());
+}
