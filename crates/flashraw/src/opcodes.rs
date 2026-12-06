@@ -71,6 +71,9 @@ pub(crate) struct Request<'a> {
     /// The lens correction runs list 3 (so it decides about its gains).
     pub lens_runs: bool,
     pub lens_requested: bool,
+    /// Only describe: a required opcode that cannot be applied is listed as pending instead
+    /// of failing.
+    pub describe: bool,
 }
 
 impl Request<'_> {
@@ -140,7 +143,11 @@ impl Lists {
                 self.notes.push(format!("OpcodeList{}: not applied ({why})", i + 1));
             }
             for (k, e) in self.entries[i].iter().enumerate() {
-                let (state, reason) = self.fate(i, k, e, request).map_err(|why| {
+                let fate = match self.fate(i, k, e, request) {
+                    Err(why) if request.describe => Ok((OpcodeState::Pending, why)),
+                    fate => fate,
+                };
+                let (state, reason) = fate.map_err(|why| {
                     let message = format!(
                         "DNG OpcodeList{} requires {}, which {why}; `apply_opcodes = false` develops without \
                          the opcode lists",

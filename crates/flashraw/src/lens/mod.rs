@@ -563,8 +563,9 @@ fn maker_plan(
 }
 
 impl FlashRaw<'_> {
-    /// What the file records about its lens, and the operations `options` would apply
-    /// (no pixels are decoded).
+    /// What the file records about its lens, and the operations a decode with `options`
+    /// would apply (no pixels are decoded). A warp a DNG requires is among them whatever the
+    /// options say.
     pub fn lens_corrections(&self, options: &LensCorrectionOptions) -> LensCorrections {
         plan(self, options).found
     }

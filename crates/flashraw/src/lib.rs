@@ -640,6 +640,10 @@ impl<'a> FlashRaw<'a> {
 
     /// What a decode with `opts` does with the file's DNG opcodes and lens calibration.
     pub(crate) fn corrections(&self, opts: &DecodeOptions) -> Result<Corrections> {
+        self.corrections_or_describe(opts, false)
+    }
+
+    fn corrections_or_describe(&self, opts: &DecodeOptions, describe: bool) -> Result<Corrections> {
         let info = self.decoder.frame_info();
         let output = opts.output.host_equivalent();
         let plan = lens::decode_plan(self, opts);
@@ -668,6 +672,7 @@ impl<'a> FlashRaw<'a> {
                 lens: used,
                 lens_runs: run,
                 lens_requested: opts.lens_correction.is_some(),
+                describe,
             })?;
         }
         let aberration = |p: &lens::Plan| p.found.source == Some(lens::LensSource::DngOpcodes) && p.aberration > 0.0;
@@ -682,11 +687,13 @@ impl<'a> FlashRaw<'a> {
     }
 
     /// The DNG opcodes of the file with what a developed decode with default settings does
-    /// with each; empty for files without opcode lists. No pixels are decoded.
+    /// with each; empty for files without opcode lists. No pixels are decoded. A required
+    /// opcode that makes such a decode fail is listed as [`OpcodeState::Pending`] with the
+    /// reason.
     pub fn opcodes(&self) -> Vec<OpcodeStatus> {
         let mut opts = DecodeOptions::new(OutputFormat::Rgba8);
         opts.demosaic = opts.demosaic.resolve_for(self.frame_info().cfa.as_ref(), opts.noise_reduction);
-        match self.corrections(&opts) {
+        match self.corrections_or_describe(&opts, true) {
             Ok(c) => c.lists.map(|l| l.into_status()).unwrap_or_default(),
             Err(_) => Vec::new(),
         }

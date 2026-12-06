@@ -587,6 +587,10 @@ fn unsupported_opcodes() {
     let raw = FlashRaw::open(required.as_slice()).unwrap();
     let e = raw.decode(options(None)).unwrap_err();
     assert!(matches!(&e, Error::NotAvailable(m) if m.contains("Opcode999")), "{e}");
+    // The file can still be described.
+    let listed = raw.opcodes();
+    assert_eq!((listed.len(), listed[0].id, listed[0].state), (1, 999, OpcodeState::Pending));
+    assert!(!listed[0].reason.is_empty());
     raw.decode(DecodeOptions { apply_opcodes: false, ..options(None) }).unwrap();
     raw.decode(DecodeOptions::new(OutputFormat::RawU16)).unwrap();
     let skipped = decode(&unknown(OPTIONAL), options(None));
