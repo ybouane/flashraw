@@ -178,7 +178,7 @@ pub struct ToneHint {
 
 /// What a decode did with one DNG opcode ([`RawFrame::opcodes`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize), serde(rename_all = "lowercase"))]
 #[non_exhaustive]
 pub enum OpcodeState {
     /// Applied to the samples of this frame.

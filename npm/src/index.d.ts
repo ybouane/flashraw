@@ -405,6 +405,25 @@ export interface GainTableMapInfo {
   version: 1 | 2;
 }
 
+/** What one decode did with one DNG opcode (`frame.opcodeStatus`). */
+export interface OpcodeStatus {
+  list: 1 | 2 | 3;
+  /** Position in the list. */
+  index: number;
+  id: number;
+  name: string;
+  optional: boolean;
+  previewSkippable: boolean;
+  /**
+   * `'pending'`: still to be applied by whoever continues from the frame (the output stops before
+   * the opcode's stage, or `applyOpcodes: false`). `'skipped'`: optional, and not asked for or not
+   * possible.
+   */
+  state: 'applied' | 'pending' | 'skipped';
+  /** Why it was not applied; empty when it was. */
+  reason: string;
+}
+
 /** One DNG opcode (OpcodeList1/2/3). */
 export interface OpcodeInfo {
   list: 1 | 2 | 3;
@@ -415,8 +434,10 @@ export interface OpcodeInfo {
   optional: boolean;
   previewOnly: boolean;
   /**
-   * Whether FlashRaw applies it during decode (geometric ones never are). List 1 applies to
-   * every output, list 2 to `normalized` and RGB outputs, list 3 to RGB outputs only.
+   * Whether a developed decode with default settings applies it: opcodes the file requires and
+   * optional pixel opcodes are, optional warps only with `lensCorrection`. Lists 1 and 2 apply to
+   * `normalized` and RGB outputs, list 3 to RGB outputs; `frame.opcodeStatus` says what one
+   * decode did.
    */
   applied: boolean;
   /** Decoded parameters for the opcodes an editor implements itself, else null. */
@@ -764,8 +785,11 @@ export interface DecodeOptions {
    */
   whitePoint?: number;
   /**
-   * Apply DNG opcode lists (bad pixels, lens-shading gain maps, vignetting) in their
-   * specified stages. Geometric opcodes are applied only through `lensCorrection`. Default true.
+   * Apply the DNG opcode lists (bad pixels, lens-shading gain maps, vignetting, required warps)
+   * in their specified stages; a required opcode that cannot be applied fails the decode.
+   * `false` leaves every opcode to the caller (`frame.opcodeStatus` lists them as pending).
+   * Optional warps are applied only through `lensCorrection`. Sensor outputs hold the samples
+   * as stored either way. Default true.
    */
   applyOpcodes?: boolean;
   /**
@@ -927,6 +951,8 @@ export interface FrameFields<O extends OutputFormat = OutputFormat> {
   outputBytes: number;
   /** DNG opcode lists: what was applied and what was not (empty without lists). */
   opcodes: string[];
+  /** The file's DNG opcodes and what this decode did with each. */
+  opcodeStatus: OpcodeStatus[];
   /** True when some samples hold no decoded data (recovered from truncated or corrupt input). */
   incomplete: boolean;
   /** Repairs made under `corruptionPolicy: 'recover'`; empty for a complete decode. */
@@ -939,7 +965,7 @@ export interface FrameFields<O extends OutputFormat = OutputFormat> {
    * outputs, preview frames and camera profiles with their own tone curve.
    */
   toneHint: { exposure: number; curve: [number, number][] } | null;
-  /** What the lens correction did; `null` when none was asked for. */
+  /** What the lens correction did; `null` when none was asked for and the file requires no warp. */
   lensCorrection: LensReport | null;
   /** Colour space of the RGB samples (`'custom'` after `outputProfile`; `'srgb'` for raw outputs). */
   colorSpace: ColorSpace | 'custom';
@@ -975,6 +1001,8 @@ export declare class DecodedFrame<O extends OutputFormat = OutputFormat, S exten
   readonly outputBytes: number;
   /** DNG opcode lists: what was applied and what was not (empty without lists). */
   readonly opcodes: string[];
+  /** The file's DNG opcodes and what this decode did with each. */
+  readonly opcodeStatus: OpcodeStatus[];
   /** True when some samples hold no decoded data (recovered from truncated or corrupt input). */
   readonly incomplete: boolean;
   /** Repairs made under `corruptionPolicy: 'recover'` (the default); empty for a complete decode. */
@@ -1033,6 +1061,8 @@ export declare class GpuFrame<O extends GpuOutputFormat = GpuOutputFormat> {
   readonly outputBytes: number;
   /** DNG opcode lists: what was applied and what was not (empty without lists). */
   readonly opcodes: string[];
+  /** The file's DNG opcodes and what this decode did with each. */
+  readonly opcodeStatus: OpcodeStatus[];
   /** True when some samples hold no decoded data (recovered from truncated or corrupt input). */
   readonly incomplete: boolean;
   /** Repairs made under `corruptionPolicy: 'recover'` (the default); empty for a complete decode. */

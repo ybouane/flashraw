@@ -36,8 +36,9 @@ file does not say). `LensCorrectionOptions::policy` decides what counts:
 | Panasonic, Leica | `DistortionInfo` flags | low four bits 0 | **not recorded** (all zero): unavailable |
 | Olympus, Fujifilm, DNG | not read | | |
 
-DNG warp opcodes are applied only with lens correction, as before; `FixVignetteRadial` stays part of
-the decode without lens options (and with `Off`).
+For a DNG, the options and the policy govern the opcodes the file marks as optional: an optional
+warp needs `lens_correction`, an optional `FixVignetteRadial` is part of the decode unless the
+options switch vignetting off. What the file requires is applied whatever they say (below).
 
 ## Coverage
 
@@ -114,10 +115,31 @@ matches); none is worse than uncorrected. Layouts, per-camera results and the me
 As in the DNG specification 1.6, chapter 7: `WarpRectilinear` (radial terms to r^6 and two
 tangential terms, per plane), `WarpFisheye`, `WarpRectilinear2` (powers 0 to 14, direct or
 reciprocal, valid radius range), including the rule that an optional `WarpRectilinear2`
-replaces a directly following older warp, and `FixVignetteRadial`. The reference radius is the
-distance from the optical centre to the farthest corner. List 3 pixel opcodes keep their place
-between the warps. Without `lens_correction`, warps are not applied and `FixVignetteRadial` is
-part of the decode as before; with it, both follow the lens options.
+replaces a directly following older warp (and takes over its being required), and
+`FixVignetteRadial`. The reference radius is the distance from the optical centre to the farthest
+corner. List 3 pixel opcodes keep their place between the warps: those listed after a warp work on
+the corrected image.
+
+An opcode without the "optional" flag is part of the developed image:
+
+* **Required warps** are applied to every RGB output, at full strength, whatever the lens options
+  and policy say, on a canvas of the sensor's size (the default crop is chosen to fit it).
+  `frame.lens_correction` reports them. A required opcode that cannot be applied (unknown, damaged,
+  or not possible for the sensor layout) fails the decode.
+* **Optional warps** are applied only with `lens_correction`; optional pixel opcodes of every list
+  are applied by default.
+* Opcodes marked "skippable for previews" are left out of half-size decodes.
+* `apply_opcodes = false` applies no opcode; the lens options then govern the lens operations
+  as they do optional ones. Applications that develop themselves can read the lists
+  (`FrameInfo::opcodes`, `metadata.opcodes`), take the warps from `lens_corrections().model` and
+  see what each decode did (`frame.opcodes`).
+* Sensor outputs hold the samples as stored; `normalized` applies lists 1 and 2.
+
+Checked against the cameras' own JPEG previews (residual of matched points after an affine fit,
+90th percentile, preview pixels): DJI Phantom 4 Pro 3.54 uncorrected, 0.34 with its required warp;
+Hasselblad L1D-20c 4.25 and 0.44. The Leica SL2 and Sigma fp L files require identity warps. One
+DJI file with a mild required warp (FC4382) matches its preview slightly better uncorrected (0.19
+against 0.44): the specification asks for the warp, so it is applied.
 
 ### Sony
 
@@ -282,5 +304,8 @@ that way, the first implementation, with two full-resolution float images, took 
 
 * The vignetting of DNG `GainMap` opcodes is part of `apply_opcodes`, not of the lens options:
   a gain map can describe sensor shading or other things.
-* Not available with `Demosaic::HalfSize` for DNG pixel opcodes listed in list 3.
+* Half-size decodes leave out optional bad-pixel repairs and pitched areas of list 3, and fail
+  for required ones.
+* Where list-3 pixel opcodes follow a warp, an expanded canvas has them only inside the sensor's
+  area. The GPU kernel takes no opcodes after a warp; such decodes use the CPU.
 * No perspective correction.

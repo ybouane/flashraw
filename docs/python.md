@@ -174,7 +174,7 @@ frame = raw.decode(
     chromatic_aberration=False,  # True: correct the lateral chromatic aberration of Bayer frames (RGB outputs, CPU only)
     white_balance="as-shot",     # or "daylight" (D65 from the colour matrix), or "auto": refine the camera's balance over the near-neutral areas (RGB outputs, CPU only)
     highlights="auto",           # RGB outputs: "clip" (what auto does today), "neutral" (fade clipped pixels to white), "blend" (CPU) or "reconstruct" (CPU)
-    apply_opcodes=True,          # DNG opcode lists (bad pixels, gain maps, ...)
+    apply_opcodes=True,          # DNG opcode lists, required warps included; frame.opcode_status says what ran
     apply_gain_table_map=False,  # linear float outputs: the DNG gain table map (docs/design/tone.md)
     corruption_policy="recover", # or "strict"
     exposure=0.0,                # RGB outputs: EV applied to linear values before encoding
@@ -449,4 +449,4 @@ data under both policies, thousands of truncated and corrupted inputs (no crash,
 `FlashRawError`s), and closing. `tests/test_corpus.py` decodes a sample of the corpus across
 every file extension (`FLASHRAW_CORPUS_SAMPLE` files per extension, default 2) and requires the
 FNV-1a hash of each `raw-u16` array to equal the `hash_full` of the native
-`flashraw verify --apply-opcodes` (`FLASHRAW_CLI` or `target/release/flashraw`).
+`flashraw verify` (`FLASHRAW_CLI` or `target/release/flashraw`).

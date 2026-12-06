@@ -143,6 +143,7 @@ pub fn frame(f: &RawFrame) -> Value {
         "color_matrices": f.color_matrices,
         "orientation": f.orientation.exif(),
         "stats": f.stats,
+        "opcodes": f.opcodes,
         "source": f.source.name(),
         "incomplete": f.is_incomplete(),
         "warnings": f.warnings.iter().map(warning).collect::<Vec<_>>(),

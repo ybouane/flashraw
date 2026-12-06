@@ -421,9 +421,11 @@ class DngInfo:
 
 @dataclass(frozen=True)
 class Opcode:
-    """A DNG opcode (``list`` is 1, 2 or 3). ``applied`` tells whether decoding applies it
-    (pixel opcodes) or leaves it to the caller (geometric ones, whose parameters are in
-    ``params`` for ``WarpRectilinear`` and ``FixVignetteRadial``)."""
+    """A DNG opcode of the file (``list`` is 1, 2 or 3). ``applied`` tells whether a developed
+    decode with default settings applies it: opcodes the file requires and optional pixel
+    opcodes are, optional warps only with ``lens_correction``. ``params`` holds the parameters
+    of the warps and of ``FixVignetteRadial``. What one decode did with each is in
+    :attr:`Frame.opcode_status`."""
 
     list: int
     id: int
@@ -436,6 +438,29 @@ class Opcode:
     @classmethod
     def _from(cls, d: Dict[str, Any]) -> "Opcode":
         return cls(d["list"], d["id"], d["name"], d["optional"], d["preview_only"], d["applied"], d["params"])
+
+
+@dataclass(frozen=True)
+class OpcodeStatus:
+    """What one decode did with one DNG opcode. ``state`` is ``"applied"``, ``"pending"``
+    (still to be applied by whoever continues from the frame: the output stops before its
+    stage, or ``apply_opcodes=False``) or ``"skipped"`` (optional and not asked for or not
+    possible); ``reason`` says why it was not applied."""
+
+    list: int
+    index: int
+    id: int
+    name: str
+    optional: bool
+    preview_skippable: bool
+    state: str
+    reason: str
+
+    @classmethod
+    def _from(cls, d: Dict[str, Any]) -> "OpcodeStatus":
+        return cls(
+            d["list"], d["index"], d["id"], d["name"], d["optional"], d["preview_skippable"], d["state"], d["reason"]
+        )
 
 
 @dataclass(frozen=True)

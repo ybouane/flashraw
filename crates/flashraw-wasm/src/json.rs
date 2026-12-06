@@ -6,8 +6,8 @@
 
 use flashraw::{
     BlackLevel, CfaPattern, ColorMatrices, ColorMatrix, ColorSource, CorruptReason, DecodeUnit, DecodeWarning,
-    FlashRaw, FrameInfo, OrientationMetadata, PreviewEncoding, PreviewInfo, PreviewKind, RandomAccess, RawFrame,
-    RawMetadata, Rect, SampleFormat, SensorLayout, Stage, WhiteBalance, WhiteLevel,
+    FlashRaw, FrameInfo, OpcodeState, OrientationMetadata, PreviewEncoding, PreviewInfo, PreviewKind, RandomAccess,
+    RawFrame, RawMetadata, Rect, SampleFormat, SensorLayout, Stage, WhiteBalance, WhiteLevel,
 };
 use serde_json::{Map, Value, json};
 
@@ -262,7 +262,7 @@ pub fn metadata(raw: &FlashRaw<'_>) -> Value {
         "previews": previews(m),
         "extra": extra,
         "dng": m.dng.as_ref().map(dng).unwrap_or(Value::Null),
-        "opcodes": opcodes(f),
+        "opcodes": opcodes(raw),
     })
 }
 
@@ -314,16 +314,21 @@ fn dng(x: &flashraw::DngExtras) -> Value {
 
 /// The DNG opcode lists with parameters of the opcodes an editor applies itself
 /// (`metadata.opcodes`). Unparsable lists are left out (decoding reports them).
-pub fn opcodes(f: &FrameInfo) -> Value {
+pub fn opcodes(raw: &FlashRaw<'_>) -> Value {
     use flashraw::low_level::codecs::dng_opcodes::{Opcode, parse_entries};
-    let Some(lists) = &f.opcodes else { return json!([]) };
+    let Some(lists) = &raw.frame_info().opcodes else { return json!([]) };
+    // What a developed decode with default settings does with each.
+    let defaults = raw.opcodes();
     let mut out = Vec::new();
     for (i, bytes) in lists.lists.iter().enumerate() {
         if bytes.len() <= 4 {
             continue;
         }
         let Ok(entries) = parse_entries(bytes) else { continue };
-        for e in entries {
+        for (index, e) in entries.into_iter().enumerate() {
+            let applied = defaults
+                .iter()
+                .any(|s| usize::from(s.list) == i + 1 && s.index as usize == index && s.state == OpcodeState::Applied);
             let params = match &e.op {
                 Opcode::WarpRectilinear { planes, cx, cy } if !planes.is_empty() => json!({
                     "kind": "WarpRectilinear",
@@ -358,7 +363,7 @@ pub fn opcodes(f: &FrameInfo) -> Value {
                 "name": match &e.op { Opcode::Other { .. } => format!("Opcode{}", e.id), op => op.name().to_string() },
                 "optional": e.optional,
                 "previewOnly": e.preview_only,
-                "applied": e.op.is_pixel_opcode(),
+                "applied": applied,
                 "params": params,
             }));
         }
@@ -502,6 +507,16 @@ pub fn frame(f: &RawFrame, requested_backend: &str) -> Value {
         "inputBytes": s.input_bytes,
         "outputBytes": s.output_bytes,
         "opcodes": s.opcodes,
+        "opcodeStatus": f.opcodes.iter().map(|o| json!({
+            "list": o.list,
+            "index": o.index,
+            "id": o.id,
+            "name": o.name,
+            "optional": o.optional,
+            "previewSkippable": o.preview_skippable,
+            "state": o.state.name(),
+            "reason": o.reason,
+        })).collect::<Vec<_>>(),
         "source": f.source.name(),
         "incomplete": f.is_incomplete(),
         "warnings": f.warnings().iter().map(warning).collect::<Vec<_>>(),

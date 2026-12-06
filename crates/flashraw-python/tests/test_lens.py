@@ -8,7 +8,7 @@ import pytest
 import flashraw
 
 
-def _dng(warp_k0=None, width=96, height=64):
+def _dng(warp_k0=None, width=96, height=64, required=False):
     """A tiny CFA DNG with a horizontal ramp, optionally with a WarpRectilinear opcode."""
     data = np.tile((np.arange(width) * 300 + 4000).astype("<u2"), (height, 1)).tobytes()
     entries = [
@@ -31,7 +31,8 @@ def _dng(warp_k0=None, width=96, height=64):
     ]
     if warp_k0 is not None:
         body = struct.pack(">I", 1) + struct.pack(">6d2d", warp_k0, 0, 0, 0, 0, 0, 0.5, 0.5)
-        ops = struct.pack(">I", 1) + struct.pack(">4I", 1, 0x01030000, 0, len(body)) + body
+        flags = 0 if required else 1
+        ops = struct.pack(">I", 1) + struct.pack(">4I", 1, 0x01030000, flags, len(body)) + body
         entries.append((0xC74E, 7, len(ops), ops))
     entries.sort()
     end = 8 + 2 + len(entries) * 12 + 4
@@ -76,6 +77,19 @@ def test_decode_with_lens_correction():
         np.testing.assert_allclose(off.array, flat.array, atol=1e-6)
         wide = raw.decode("rgb16", lens_correction=flashraw.LensCorrection(crop="expand", resampling="lanczos3"))
         assert wide.array.shape[1] > 96
+
+
+def test_a_required_warp_needs_no_lens_options():
+    with flashraw.open(_dng(0.9)) as raw:
+        asked = raw.decode("linear-rgb", lens_correction=True).array
+    with flashraw.open(_dng(0.9, required=True)) as raw:
+        out = raw.decode("linear-rgb")
+        assert out.lens_correction.distortion
+        assert [o.state for o in out.opcode_status] == ["applied"]
+        np.testing.assert_allclose(out.array, asked, atol=2e-4)
+        bypass = raw.decode("linear-rgb", apply_opcodes=False)
+        assert bypass.lens_correction is None
+        assert [o.state for o in bypass.opcode_status] == ["pending"]
 
 
 def test_lens_settings_are_checked():

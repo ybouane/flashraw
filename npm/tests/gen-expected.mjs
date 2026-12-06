@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Regenerate tests/fixtures/expected.json from the native CLI (`flashraw verify --json
-// --apply-opcodes`: hashes of the default decode, DNG opcode lists applied).
+// Regenerate tests/fixtures/expected.json from the native CLI (`flashraw verify --json`:
+// hashes of the default `raw-u16` decode, the samples as stored).
 // The Node tests compare against the live CLI when it is available and fall back to this file.
 import { writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';

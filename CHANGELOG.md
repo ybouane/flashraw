@@ -24,6 +24,23 @@
   shim keeps the old limit.
 - **`highlights` and `tone` default to `auto`**: standard tone on finished photos and none on linear
   outputs, as before; highlights clip, as before. (`auto` highlights may change in a later minor version.)
+- **DNG opcodes a file requires are applied by default**, and opcodes now follow the specification's
+  stages. What can change:
+  * **Developed images of DNGs with a required lens warp are now geometrically corrected** (DJI
+    drones, Hasselblad L1D-20c and others), without asking for lens correction. Lens options,
+    including `policy: off`, govern optional corrections only. Optional warps still need
+    `lens_correction`.
+  * **`raw-u16` and `raw-f32` hold the samples as the file stores them.** OpcodeList1 (bad-pixel
+    repairs and tables) is no longer applied to them; `normalized` and RGB outputs apply it as before.
+  * **A required opcode that cannot be applied fails the decode** (`NotAvailable`) instead of being
+    left out with a note. GPU-resident outputs, which run no pixel opcodes, fail for required ones.
+  * Half-size decodes now apply the gain opcodes of list 3, and skip opcodes marked as skippable for
+    previews. Opcodes listed after a warp now work on the corrected image.
+  * `apply_opcodes = false` (`--no-opcodes`, `applyOpcodes: false`) leaves every opcode to you, as
+    before; each frame now reports what happened to each one (`RawFrame::opcodes`, `opcodeStatus`,
+    `opcode_status`, the `opcodes` of the C frame JSON and the CLI JSON), and `FlashRaw::opcodes()`
+    says what a default decode does.
+  * CLI: `verify --apply-opcodes` is gone; `verify` hashes the stored samples.
 
 Fixed:
 

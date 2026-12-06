@@ -496,7 +496,8 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                         "color_space": frame.color_space.name(), "icc_profile_bytes": frame.icc_profile().map(<[u8]>::len),
                         "white_balance": frame.white_balance, "white_balance_applied": frame.white_balance_applied,
                         "source": frame.source.name(), "incomplete": frame.is_incomplete(), "warnings": output::warnings_json(frame.warnings()),
-                        "lens_correction": frame.lens_correction.as_ref().map(output::lens_report_json)})
+                        "lens_correction": frame.lens_correction.as_ref().map(output::lens_report_json),
+                        "opcodes": frame.opcodes})
                 );
             } else {
                 eprintln!("wrote {} ({}x{}x{})", out.display(), frame.width, frame.height, frame.cpp);

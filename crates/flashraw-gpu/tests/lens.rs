@@ -18,10 +18,15 @@ fn doubles(v: &[f64]) -> Vec<u8> {
     v.iter().flat_map(|x| x.to_bits().to_be_bytes()).collect()
 }
 
+/// Optional opcodes: what the lens options govern.
 fn opcode_list(ops: &[(u32, Vec<u8>)]) -> (u16, u16, u32, Vec<u8>) {
+    list_with_flags(ops, 1)
+}
+
+fn list_with_flags(ops: &[(u32, Vec<u8>)], flags: u32) -> (u16, u16, u32, Vec<u8>) {
     let mut list = (ops.len() as u32).to_be_bytes().to_vec();
     for (id, body) in ops {
-        for v in [*id, 0x0103_0000, 0, body.len() as u32] {
+        for v in [*id, 0x0103_0000, flags, body.len() as u32] {
             list.extend(v.to_be_bytes());
         }
         list.extend(body);
@@ -238,4 +243,45 @@ fn gpu_lens_tiles_do_not_change_the_image() {
         ctx.set_submission_target_ms(flashraw_gpu::DEFAULT_SUBMISSION_TARGET_MS);
         assert!(tiled.unwrap().data == whole.data, "orientation {orientation}");
     }
+}
+
+/// What a file requires runs on the GPU too (a warp, and gains around it), or the decode says
+/// that it cannot: a pixel opcode has no kernel, so a GPU-resident result fails.
+#[test]
+fn gpu_required_opcodes() {
+    let Some(_gpu) = available() else { return };
+    let required = |ops: &[(u32, Vec<u8>)]| dng_with(W, H, 2, &[0, 1, 1, 2], 3.0, &[list_with_flags(ops, 0)]);
+    let resident = DecodeOptions {
+        output: OutputFormat::GpuRgba8,
+        backend: Backend::Gpu,
+        allow_software_gpu: true,
+        ..DecodeOptions::new(OutputFormat::GpuRgba8)
+    };
+    for ops in [vec![warp(DISTORTION)], vec![vignette(0.4)], vec![vignette(0.4), warp(DISTORTION)]] {
+        let bytes = required(&ops);
+        let raw = FlashRaw::open(bytes.as_slice()).unwrap();
+        let o = DecodeOptions { demosaic: Demosaic::Bilinear, ..DecodeOptions::new(OutputFormat::Rgba8) };
+        let host = decode(&raw, &o, Backend::Cpu);
+        let gpu = raw.decode(DecodeOptions { demosaic: Demosaic::Bilinear, ..resident.clone() }).unwrap();
+        assert!(gpu.opcodes.iter().all(|s| s.state == flashraw::OpcodeState::Applied), "{:?}", gpu.opcodes);
+        let got = gpu.download().unwrap();
+        let (a, b) = (host.as_u8().unwrap(), got.as_u8().unwrap());
+        assert_eq!(a.len(), b.len());
+        assert!(a.iter().zip(b).filter(|(a, b)| a.abs_diff(**b) > 1).count() * 1000 <= a.len(), "{} ops", ops.len());
+    }
+    // ScalePerRow over the whole image: no GPU kernel.
+    let mut body: Vec<u8> = [0, 0, H, W, 0, 3, 1, 1].iter().flat_map(|v: &u32| v.to_be_bytes()).collect();
+    body.extend(H.to_be_bytes());
+    body.extend((0..H).flat_map(|_| 0.5f32.to_bits().to_be_bytes()));
+    let bytes = required(&[(12, body)]);
+    let raw = FlashRaw::open(bytes.as_slice()).unwrap();
+    let e = raw.decode(resident.clone()).unwrap_err();
+    assert!(matches!(&e, flashraw::Error::NotAvailable(m) if m.contains("ScalePerRow")), "{e}");
+    // The caller's own pipeline: everything pending.
+    let f = raw.decode(DecodeOptions { apply_opcodes: false, ..resident }).unwrap();
+    assert!(f.opcodes.iter().all(|s| s.state == flashraw::OpcodeState::Pending), "{:?}", f.opcodes);
+    // A host result moves to the CPU instead.
+    let o = DecodeOptions::new(OutputFormat::Rgba8);
+    let a = raw.decode(DecodeOptions { backend: Backend::Cpu, ..o.clone() }).unwrap();
+    assert!(raw.decode(o).unwrap().data == a.data);
 }

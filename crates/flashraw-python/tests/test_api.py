@@ -69,6 +69,11 @@ def test_exposure_lens_and_dng_extras() -> None:
     assert isinstance(m.dng, flashraw.DngInfo)
     assert isinstance(m.dng.profile, flashraw.DngProfile)
     assert all(isinstance(o, flashraw.Opcode) for o in m.opcodes)
+    with flashraw.open(fixture_path("canon-5d3-lossy.dng")) as raw:
+        developed = raw.decode("rgba8", demosaic="half-size").opcode_status
+        assert len(developed) == len(m.opcodes) > 0
+        assert all(isinstance(o, flashraw.OpcodeStatus) and o.state == "applied" for o in developed)
+        assert {o.state for o in raw.decode("raw-u16").opcode_status} == {"pending"}
 
 
 @pytest.mark.parametrize(

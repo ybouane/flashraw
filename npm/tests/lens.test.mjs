@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { FlashRaw } from 'flashraw';
 
 /** A CFA DNG holding a horizontal ramp, optionally with a WarpRectilinear of one plane. */
-function dng(k0, width = 96, height = 64) {
+function dng(k0, { required = false, width = 96, height = 64 } = {}) {
   const bytes = (n, f) => {
     const b = new DataView(new ArrayBuffer(n));
     f(b);
@@ -33,7 +33,7 @@ function dng(k0, width = 96, height = 64) {
   if (k0 !== undefined) {
     // One opcode: id 1, one plane [k0, 0, 0, 0, 0, 0], centre (0.5, 0.5), big-endian.
     const ops = bytes(4 + 16 + 4 + 64, (b) => {
-      [1, 1, 0x01030000, 0, 68, 1].forEach((v, i) => b.setUint32(i * 4, v));
+      [1, 1, 0x01030000, required ? 0 : 1, 68, 1].forEach((v, i) => b.setUint32(i * 4, v));
       [k0, 0, 0, 0, 0, 0, 0.5, 0.5].forEach((v, i) => b.setFloat64(24 + i * 8, v));
     });
     entries.push([0xc74e, 7, ops.length, ops]);
@@ -83,6 +83,24 @@ test('lens corrections are described and applied', async () => {
   assert.ok(green(out, 8) > green(flat, 8) && green(out, 88) < green(flat, 88));
   const wide = await raw.decode({ output: 'rgba8', lensCorrection: { crop: 'expand', resampling: 'lanczos3' } });
   assert.ok(wide.width > 96);
+  raw.close();
+});
+
+test('a required warp needs no lens options', async () => {
+  const options = { output: 'linear-rgb', demosaic: 'bilinear' };
+  const optional = await FlashRaw.open(dng(0.9));
+  const asked = await optional.decode({ ...options, lensCorrection: true });
+  optional.close();
+  const raw = await FlashRaw.open(dng(0.9, { required: true }));
+  const out = await raw.decode(options);
+  assert.equal(out.lensCorrection.distortion, true);
+  assert.deepEqual(out.opcodeStatus.map((o) => o.state), ['applied']);
+  // The same pixels as asking for it.
+  assert.equal(out.data.length, asked.data.length);
+  assert.ok(out.data.every((v, i) => Math.abs(v - asked.data[i]) < 2e-4));
+  const bypass = await raw.decode({ ...options, applyOpcodes: false });
+  assert.equal(bypass.lensCorrection, null);
+  assert.deepEqual(bypass.opcodeStatus.map((o) => o.state), ['pending']);
   raw.close();
 });
 

@@ -68,6 +68,7 @@ from ._types import (
     Lens,
     Metadata,
     Opcode,
+    OpcodeStatus,
     OrientationInfo,
     PreviewInfo,
     RandomAccess,
@@ -123,6 +124,7 @@ __all__ = [
     "DngInfo",
     "GainTableMapInfo",
     "Opcode",
+    "OpcodeStatus",
     "Metadata",
     "FrameInfo",
     "ToneHint",
@@ -243,6 +245,7 @@ class Frame:
         "source",
         "tone_hint",
         "lens_correction",
+        "opcode_status",
         "color_space",
         "icc_profile",
         "metadata",
@@ -284,8 +287,11 @@ class Frame:
     #: Linear RGB outputs: how the finished photo would continue (:class:`ToneHint`);
     #: ``None`` otherwise.
     tone_hint: Optional[ToneHint]
-    #: What the lens correction did (:class:`LensReport`); ``None`` when none was asked for.
+    #: What the lens correction did (:class:`LensReport`); ``None`` when none was asked for
+    #: and the file requires no warp.
     lens_correction: Optional[LensReport]
+    #: The file's DNG opcodes and what this decode did with each (:class:`OpcodeStatus`).
+    opcode_status: Tuple[OpcodeStatus, ...]
 
     def __init__(self, array: "npt.NDArray[Any]", info: Dict[str, Any], metadata: Metadata, wall_ms: float = 0.0) -> None:
         self.array = array
@@ -312,6 +318,7 @@ class Frame:
         self.source = info.get("source", "sensor")
         self.tone_hint = ToneHint._from(info.get("tone_hint"))
         self.lens_correction = LensReport._from(info.get("lens_correction"))
+        self.opcode_status = tuple(OpcodeStatus._from(o) for o in info.get("opcode_status", ()))
         self.color_space = info.get("color_space", "srgb")
         self.icc_profile = info.get("icc_profile")
         self.metadata = metadata
@@ -734,7 +741,9 @@ class RawFile:
                 ``"ahd"`` (Bayer, homogeneity-directed), ``"ppg"`` (Bayer, patterned pixel
                 grouping; CPU only) or ``"rcd"`` (Bayer, ratio-corrected, experimental; CPU only)
                 for RGB outputs.
-            apply_opcodes: apply DNG opcode lists (bad pixels, gain maps...).
+            apply_opcodes: apply the DNG opcode lists (bad pixels, gain maps, required warps)
+                as the file asks, the default. ``False`` leaves them all to the caller; see
+                :attr:`Frame.opcode_status`.
             corruption_policy: ``"recover"`` (default; zero-fill what is missing and report it
                 in :attr:`Frame.warnings`) or ``"strict"`` (raise :class:`CorruptFileError`).
             exposure: RGB outputs: exposure in EV, applied to linear values after the colour

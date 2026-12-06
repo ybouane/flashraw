@@ -2,7 +2,7 @@
 
 For a sample of corpus files across formats (FLASHRAW_CORPUS, skipped when absent), the
 FNV-1a hash of the ``raw-u16`` NumPy array must equal the ``hash_full`` printed by the native
-``flashraw verify --apply-opcodes`` (FLASHRAW_CLI or target/release/flashraw), and the
+``flashraw verify`` (FLASHRAW_CLI or target/release/flashraw), and the
 geometry and metadata must agree. FLASHRAW_CORPUS_SAMPLE sets the number of files per
 extension (default 2).
 """

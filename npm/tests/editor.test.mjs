@@ -44,6 +44,16 @@ describe('DNG metadata for editors', () => {
     assert.deepEqual(structuredClone(m.dng), m.dng);
   });
 
+  test('frames say what happened to each opcode', async () => {
+    const raw = await FlashRaw.open(fixture('canon-5d3-lossy.dng'));
+    const states = async (options) => (await raw.decode(options)).opcodeStatus.map((o) => o.state);
+    const count = raw.metadata.opcodes.length;
+    assert.deepEqual(await states({ output: 'rgba8', demosaic: 'half-size' }), Array(count).fill('applied'));
+    assert.deepEqual(await states({ output: 'raw-u16' }), Array(count).fill('pending'));
+    assert.deepEqual(await states({ output: 'normalized', applyOpcodes: false }), Array(count).fill('pending'));
+    raw.close();
+  });
+
   const pixel = corpusFile('Google/Pixel 8 Pro/PXL_20240415_103400204.RAW-02.ORIGINAL.dng');
   test('Pixel 8 Pro: AsShotWhiteXY + WarpRectilinear parameters', { skip: !pixel && 'corpus not available' }, async () => {
     const m = await readMetadata(pixel);

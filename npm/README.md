@@ -259,6 +259,8 @@ m.dng;                     // DNG only (else null): { baselineExposure, baseline
                            //   defaultScale, noiseProfile, profile: { name, embedPolicy, hueSatMapDims,
                            //   hueSatMapCount, lookTableDims, toneCurve, baselineExposureOffset } }
 m.opcodes;                 // DNG opcodes: [{ list, id, name, optional, previewOnly, applied, params }]
+                           //   applied: by a default developed decode (required ones are; optional warps
+                           //   need lensCorrection). frame.opcodeStatus says what one decode did
                            //   params for WarpRectilinear ({ planes: [{ kr, kt }], center }) and
                            //   FixVignetteRadial ({ k, center }), so editors can apply them themselves
 ```

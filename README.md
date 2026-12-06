@@ -326,7 +326,7 @@ There is no default output: you say what you want.
 | Crop to the picture area | — | — | ✅ | ✅ |
 | Rotate upright | — | — | — | ✅ |
 
-¹ DNG opcode lists; `apply_opcodes: false` turns them off. Geometric opcodes (warps) apply only with lens correction.
+¹ DNG opcode lists, including the warps a file requires; optional warps apply with lens correction. `apply_opcodes: false` turns them all off.
 ² Clipping each channel by default; see the table of settings.
 ³ Float outputs (`linear-rgb`, `linear-rgb-f16`) only.
 ⁴ Linear frames report what would happen here (`tone_hint`), so you can continue yourself.
@@ -359,7 +359,8 @@ as far as possible with a warning ([below](#truncated-and-corrupt-sensor-data)).
 
 Many cameras record how their lens bends, fringes and darkens the picture, and apply it to their
 JPEGs. FlashRaw can apply the same calibration to a raw decode. It is off unless you ask, and it
-uses no lens database: only what is in the file.
+uses no lens database: only what is in the file. (A DNG can also mark a warp as required: that
+one is part of every developed image, as the specification asks.)
 
 ```rust
 let frame = raw.decode(DecodeOptions {

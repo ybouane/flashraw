@@ -59,10 +59,10 @@ def cli_binary() -> Optional[str]:
 
 
 def native_verify(path: Path) -> Optional[Dict[str, Any]]:
-    """`flashraw verify --json --apply-opcodes` (hashes of a default decode), or None."""
+    """`flashraw verify --json` (hashes of a default `raw-u16` decode), or None."""
     cli = cli_binary()
     if cli is None:
         return None
-    r = subprocess.run([cli, "verify", "--json", "--apply-opcodes", str(path)], capture_output=True, text=True)
+    r = subprocess.run([cli, "verify", "--json", str(path)], capture_output=True, text=True)
     out = r.stdout.strip()
     return json.loads(out) if out else None
