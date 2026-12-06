@@ -178,46 +178,52 @@ impl<const N: usize> Run<N> {
     #[inline(always)]
     fn fill(&mut self, win: &Window, u: &[f32; RUN], v: &[f32; RUN], kind: Resampling) {
         let (right, bottom) = (win.width as f32 + 4.0, win.height as f32 + 4.0);
+        if kind == Resampling::Lanczos3 {
+            for (k, t) in self.taps.iter_mut().enumerate() {
+                let x = u[k].clamp(-4.0, right);
+                let y = v[k].clamp(-4.0, bottom);
+                let (bx, by) = (floor(x), floor(y));
+                let (mut wx, mut wy) = ([0f32; 6], [0f32; 6]);
+                weights(kind, x - bx as f32, &mut wx);
+                weights(kind, y - by as f32, &mut wy);
+                (t.wx, t.wy) = (std::array::from_fn(|i| wx[i]), std::array::from_fn(|i| wy[i]));
+                (t.x0, t.y0) = (bx as isize - 2, by as isize - 2);
+            }
+            return;
+        }
+        // Positions and fractions of the whole run, in loops over the pixels (vectorised), then
+        // the weights, one tap at a time over the pixels, and last the packing per pixel.
+        let (mut bx, mut by) = ([0i32; RUN], [0i32; RUN]);
+        let (mut fx, mut fy) = ([0f32; RUN], [0f32; RUN]);
+        for k in 0..RUN {
+            let (x, y) = (u[k].clamp(-4.0, right), v[k].clamp(-4.0, bottom));
+            (bx[k], by[k]) = (floor(x), floor(y));
+            (fx[k], fy[k]) = (x - bx[k] as f32, y - by[k] as f32);
+        }
+        let off: i32 = if kind == Resampling::Bilinear { 0 } else { -1 };
+        let (mut wx, mut wy) = ([[0f32; RUN]; 4], [[0f32; RUN]; 4]);
+        if kind == Resampling::Bilinear {
+            for k in 0..RUN {
+                (wx[0][k], wx[1][k], wy[0][k], wy[1][k]) = (1.0 - fx[k], fx[k], 1.0 - fy[k], fy[k]);
+            }
+        } else {
+            const A: [f32; 4] = [-0.5, 1.5, -1.5, 0.5];
+            const B: [f32; 4] = [1.0, -2.5, 2.0, -0.5];
+            const C: [f32; 4] = [-0.5, 0.0, 0.5, 0.0];
+            const D: [f32; 4] = [0.0, 1.0, 0.0, 0.0];
+            for i in 0..4 {
+                for k in 0..RUN {
+                    wx[i][k] = ((A[i] * fx[k] + B[i]) * fx[k] + C[i]) * fx[k] + D[i];
+                    wy[i][k] = ((A[i] * fy[k] + B[i]) * fy[k] + C[i]) * fy[k] + D[i];
+                }
+            }
+        }
         for (k, t) in self.taps.iter_mut().enumerate() {
-            let x = u[k].clamp(-4.0, right);
-            let y = v[k].clamp(-4.0, bottom);
-            let (bx, by) = (floor(x), floor(y));
-            let (fx, fy) = (x - bx as f32, y - by as f32);
-            let off = match kind {
-                Resampling::Bilinear => {
-                    (t.wx, t.wy) = (linear(fx), linear(fy));
-                    0
-                }
-                Resampling::Bicubic => {
-                    (t.wx, t.wy) = (cubic(fx), cubic(fy));
-                    -1
-                }
-                Resampling::Lanczos3 => {
-                    let (mut wx, mut wy) = ([0f32; 6], [0f32; 6]);
-                    weights(kind, fx, &mut wx);
-                    weights(kind, fy, &mut wy);
-                    (t.wx, t.wy) = (std::array::from_fn(|i| wx[i]), std::array::from_fn(|i| wy[i]));
-                    -2
-                }
-            };
-            (t.x0, t.y0) = (bx as isize + off, by as isize + off);
+            t.wx = std::array::from_fn(|i| if i < 4 { wx[i][k] } else { 0.0 });
+            t.wy = std::array::from_fn(|i| if i < 4 { wy[i][k] } else { 0.0 });
+            (t.x0, t.y0) = ((bx[k] + off) as isize, (by[k] + off) as isize);
         }
     }
-}
-
-#[inline(always)]
-fn linear<const N: usize>(f: f32) -> [f32; N] {
-    std::array::from_fn(|i| if i == 0 { 1.0 - f } else { f })
-}
-
-/// The Catmull-Rom weights, as one polynomial evaluated in lanes (one per tap).
-#[inline(always)]
-fn cubic<const N: usize>(f: f32) -> [f32; N] {
-    const A: [f32; 4] = [-0.5, 1.5, -1.5, 0.5];
-    const B: [f32; 4] = [1.0, -2.5, 2.0, -0.5];
-    const C: [f32; 4] = [-0.5, 0.0, 0.5, 0.0];
-    const D: [f32; 4] = [0.0, 1.0, 0.0, 0.0];
-    std::array::from_fn(|i| ((A[i % 4] * f + B[i % 4]) * f + C[i % 4]) * f + D[i % 4])
 }
 
 /// Per-thread scratch of [`Stream::row`]: the grid's nodes at the row, each pixel as measured,
