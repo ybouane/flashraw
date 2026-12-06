@@ -2260,14 +2260,19 @@ impl Banded {
         tone: Option<&crate::tone::ToneMap>,
         parallel: bool,
     ) {
-        if let Some(t) = tone.filter(|_| self.enc.oriented()) {
-            t.apply_image(band, parallel);
-        }
+        // The tone goes through the encoder, in blocks, instead of a pass over the band.
+        let tone = tone.filter(|_| self.enc.oriented());
         let at = Place { first, width: self.width, height: self.height, orientation: self.orientation, parallel };
         let src = &band.rgb[..];
         match (self.enc, &mut self.data) {
-            (RgbEncoding::Rgba8, RawPixelData::U8(out)) => with_encoder8!(curve, |enc| at.place(src, out, enc)),
-            (RgbEncoding::Srgb16, RawPixelData::U16(out)) => with_encoder16!(curve, |enc| at.place(src, out, enc)),
+            (RgbEncoding::Rgba8, RawPixelData::U8(out)) => with_encoder8!(curve, |enc| match tone {
+                Some(tone) => at.place(src, out, Toned { tone, enc }),
+                None => at.place(src, out, enc),
+            }),
+            (RgbEncoding::Srgb16, RawPixelData::U16(out)) => with_encoder16!(curve, |enc| match tone {
+                Some(tone) => at.place(src, out, Toned { tone, enc }),
+                None => at.place(src, out, enc),
+            }),
             (RgbEncoding::Linear16, RawPixelData::U16(out)) => at.place(src, out, Sample(linear16)),
             (RgbEncoding::LinearF16, RawPixelData::F16(out)) => at.place(src, out, Sample(f32_to_f16)),
             (RgbEncoding::LinearF32, RawPixelData::F32(out)) => at.place(src, out, Sample(|v: f32| v)),
