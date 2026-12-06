@@ -107,6 +107,8 @@ pub struct Workload {
     pub denoise_luma: bool,
     /// Chroma noise reduction (RGB outputs).
     pub denoise_chroma: bool,
+    /// The lens correction resamples the developed image (RGB outputs).
+    pub lens: bool,
     /// Work items per ms this device reached on [`Workload::algorithm`] in earlier decodes
     /// ([`GpuContext::observed_px_per_ms`]); replaces the estimate from the calibration.
     pub observed_gpu_px_per_ms: Option<f64>,
@@ -169,6 +171,12 @@ pub const DENOISE_CHROMA_GPU_FACTOR: f64 = 13.5;
 /// Fixed cost of the GPU noise reduction: the read-back of the noise estimate and the noise
 /// models computed on the CPU (measured 5 to 6 ms on an Apple M1 Ultra), ms.
 pub const DENOISE_GPU_OVERHEAD_MS: f64 = 8.0;
+
+/// Cost of a lens correction (resampling the camera image) per developed pixel, relative to the
+/// bilinear develop step, on top of the demosaic. Measured on an Apple M1 Ultra with 12 and
+/// 20 MP DNG warps: 5 to 6 ms per megapixel on its 20 threads, 0.7 to 1.1 ms on its GPU.
+pub const LENS_CPU_FACTOR: f64 = 6.5;
+pub const LENS_GPU_FACTOR: f64 = 4.0;
 
 /// The kernels whose speed differs enough to be measured and planned for separately.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -252,10 +260,13 @@ pub fn decide(class: AdapterClass, gpu: &GpuCalibration, cpu: &CpuCosts, w: &Wor
             // The noise reduction works on the developed pixels.
             let (dc, dg) = denoise_factors(w);
             let nr_cpu = out_px as f64 / cpu.develop_px_per_ms * dc;
+            let (lc, lg) = if w.lens { (LENS_CPU_FACTOR, LENS_GPU_FACTOR) } else { (0.0, 0.0) };
             let g = w.observed_gpu_px_per_ms.map_or(g, |v| w.samples as f64 / v.max(1e-3));
             let nr_gpu =
                 out_px as f64 / gpu.develop_px_per_ms * dg + if dg > 0.0 { DENOISE_GPU_OVERHEAD_MS } else { 0.0 };
-            (c + unpack + nr_cpu, g + nr_gpu, out_px * bytes_per_px as u64)
+            let lens_cpu = out_px as f64 / cpu.develop_px_per_ms * lc;
+            let lens_gpu = out_px as f64 / gpu.develop_px_per_ms * lg;
+            (c + unpack + nr_cpu + lens_cpu, g + nr_gpu + lens_gpu, out_px * bytes_per_px as u64)
         }
     };
     let download_ms = if w.resident { 0.0 } else { out_bytes as f64 / gpu.download_bytes_per_ms };
@@ -530,6 +541,7 @@ mod tests {
             ahd: false,
             denoise_luma: false,
             denoise_chroma: false,
+            lens: false,
             observed_gpu_px_per_ms: None,
         }
     }
@@ -625,6 +637,18 @@ mod tests {
         let slow = GpuCalibration { develop_px_per_ms: 1.0e6, ..g };
         let nr = decide(AdapterClass::Integrated, &slow, &c, &Workload { denoise_luma: true, ..w });
         assert!(!nr.use_gpu, "{nr:?}");
+    }
+
+    #[test]
+    fn a_lens_correction_moves_a_marginal_frame_to_the_gpu() {
+        // An Apple M1 Ultra: the plain develop stays on the CPU, the corrected one does not.
+        let g = GpuCalibration { develop_px_per_ms: 3.8e6, ..GpuCalibration::defaults(AdapterClass::Integrated) };
+        let c = CpuCosts { develop_px_per_ms: 1.23e6, ..cpu() };
+        let w = work(WorkOutput::Rgb { bytes_per_px: 4, half_size: false }, false, 12.0);
+        let plain = decide(AdapterClass::Integrated, &g, &c, &w);
+        let lens = decide(AdapterClass::Integrated, &g, &c, &Workload { lens: true, ..w });
+        assert!(!plain.use_gpu && lens.use_gpu, "{plain:?} {lens:?}");
+        assert!(lens.est_cpu_ms - plain.est_cpu_ms > 20.0, "{lens:?} {plain:?}");
     }
 
     #[test]

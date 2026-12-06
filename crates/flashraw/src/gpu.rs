@@ -211,6 +211,7 @@ fn workload(raw: &FlashRaw<'_>, opts: &DecodeOptions) -> Option<Workload> {
         ahd: opts.demosaic == crate::Demosaic::Ahd && info.cfa.is_some_and(|c| c.is_bayer()),
         denoise_luma: opts.luma_noise_reduction > 0.0,
         denoise_chroma: opts.chroma_noise_reduction > 0.0,
+        lens: active_lens(raw, opts).is_some(),
         observed_gpu_px_per_ms: None,
     })
 }

@@ -418,16 +418,19 @@ Otherwise a cost model compares estimated end-to-end times:
 ```
 cpu = [samples / cpu_unpack if packed] + pixels / cpu_develop        (or normalize / half rates)
       [+ pixels / cpu_develop * (6.9 luma + 8.4 chroma)]             (noise reduction)
+      [+ pixels / cpu_develop * 6.5]                                 (lens correction)
 gpu = overhead + (bands - 1) * band_overhead
       + upload_bytes / upload_bw + samples / gpu_develop + out_bytes / download_bw
       [+ pixels / gpu_develop * (12 luma + 13.5 chroma) + 8 ms]      (noise reduction)
+      [+ pixels / gpu_develop * 4]                                   (lens correction)
 use GPU if gpu < 0.85 * cpu
 ```
 
 The noise reduction factors are its measured cost at strength 0.5 relative to the develop step on an Apple M1
 Ultra (CPU: 6.9 and 8.4; on x86-64 with AVX2 the CPU factors are 14 and 20, so the lower ones favour the CPU). On
 the M1 Ultra the estimates for a 24 MP frame with both strengths are 210 ms on the GPU and 386 ms on the CPU
-(measured 160 and 391 ms), and Auto takes the GPU.
+(measured 160 and 391 ms), and Auto takes the GPU. A lens correction (asked for, or a warp a DNG requires)
+adds its resampling the same way: on the M1 Ultra 5 to 6 ms per megapixel on the CPU and about 1 ms on the GPU.
 
 There is no size cut-off: frames beyond the adapter's limits run tiled.
 * `bands` comes from `GpuContext::estimate_bands` (input and output size against the
