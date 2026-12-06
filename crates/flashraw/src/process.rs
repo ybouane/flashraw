@@ -731,6 +731,76 @@ fn finish_run_impl(
     }
 }
 
+/// [`finish_pixel`] of a row of pixels given as camera values `row` (interleaved, in place) and
+/// the same pixels as measured before any gain (`seen`): the white balance `wb` of the camera
+/// values gives the balanced pixel. Compiled a second time for AVX2 on x86-64 (no FMA: the
+/// same operations in the same order, so the same result).
+pub(crate) fn finish_row(
+    row: &mut [f32],
+    seen: &[[f32; 3]],
+    wb: &[f32; 4],
+    m: &[[f32; 3]; 3],
+    levels: Option<Levels>,
+    highlights: Highlights,
+    recon: &ReconModel,
+) {
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    if std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: the CPU supports AVX2 (checked above).
+        return unsafe { finish_row_avx2(row, seen, wb, m, levels, highlights, recon) };
+    }
+    finish_row_impl(row, seen, wb, m, levels, highlights, recon)
+}
+
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+#[target_feature(enable = "avx2")]
+unsafe fn finish_row_avx2(
+    row: &mut [f32],
+    seen: &[[f32; 3]],
+    wb: &[f32; 4],
+    m: &[[f32; 3]; 3],
+    levels: Option<Levels>,
+    highlights: Highlights,
+    recon: &ReconModel,
+) {
+    finish_row_impl(row, seen, wb, m, levels, highlights, recon)
+}
+
+#[inline(always)]
+fn finish_row_impl(
+    row: &mut [f32],
+    seen: &[[f32; 3]],
+    wb: &[f32; 4],
+    m: &[[f32; 3]; 3],
+    levels: Option<Levels>,
+    highlights: Highlights,
+    recon: &ReconModel,
+) {
+    // Pixels in blocks through a small buffer of whole pixels: the loop over a block is
+    // straight-line code the compiler vectorises (one per highlight mode and levels setting).
+    const BLOCK: usize = 64;
+    let mut done = [[0f32; 3]; BLOCK];
+    macro_rules! run {
+        ($h:expr, $l:expr) => {
+            for (px, s) in row.chunks_mut(3 * BLOCK).zip(seen.chunks(BLOCK)) {
+                let n = px.len() / 3;
+                for ((d, c), s) in done.iter_mut().zip(px.chunks_exact(3)).zip(s) {
+                    let balanced = [c[0] * wb[0], c[1] * wb[1], c[2] * wb[2]];
+                    *d = finish_pixel(balanced, *s, m, $l, $h, recon);
+                }
+                for (c, d) in px.chunks_exact_mut(3).zip(&done[..n]) {
+                    c.copy_from_slice(d);
+                }
+            }
+        };
+    }
+    match (highlights, levels) {
+        (Highlights::Clip, None) => run!(Highlights::Clip, None),
+        (Highlights::Neutral, None) => run!(Highlights::Neutral, None),
+        _ => run!(highlights, levels),
+    }
+}
+
 /// Sample encoding of an RGB output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RgbEncoding {

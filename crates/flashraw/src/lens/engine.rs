@@ -389,12 +389,32 @@ pub(crate) struct Pass<'a> {
     pub post: Option<&'a Post<'a>>,
 }
 
+/// What turns the corrected camera values of a pixel into the finished one. `measured` is the
+/// pixel without the gains (the highlight modes read it).
+pub(crate) trait Finish: Sync {
+    fn pixel(&self, corrected: [f32; 3], measured: [f32; 3]) -> [f32; 3];
+
+    /// A row: `corrected` (interleaved, finished in place) and the `measured` pixels.
+    fn row(&self, corrected: &mut [f32], measured: &[[f32; 3]]) {
+        for (px, m) in corrected.chunks_exact_mut(3).zip(measured) {
+            let v = self.pixel([px[0], px[1], px[2]], *m);
+            px.copy_from_slice(&v);
+        }
+    }
+}
+
+impl<F: Fn([f32; 3], [f32; 3]) -> [f32; 3] + Sync> Finish for F {
+    fn pixel(&self, corrected: [f32; 3], measured: [f32; 3]) -> [f32; 3] {
+        self(corrected, measured)
+    }
+}
+
 /// Fill `out` (`area.width * area.height` pixels) with `finish(corrected, measured)`:
 /// `corrected` is the resampled pixel with the gains, `measured` the same without them.
 /// Returns the number of pixels the source does not cover.
 pub(crate) fn render<F>(src: Planes<'_>, pass: &Pass<'_>, out: &mut [f32], parallel: bool, finish: &F) -> u64
 where
-    F: Fn([f32; 3], [f32; 3]) -> [f32; 3] + Sync,
+    F: Finish,
 {
     match pass.resampling {
         Resampling::Bilinear => render_taps::<2, F>(src, pass, out, parallel, finish),
@@ -405,7 +425,7 @@ where
 
 fn render_taps<const N: usize, F>(src: Planes<'_>, pass: &Pass<'_>, out: &mut [f32], parallel: bool, finish: &F) -> u64
 where
-    F: Fn([f32; 3], [f32; 3]) -> [f32; 3] + Sync,
+    F: Finish,
 {
     let area = pass.area;
     let kind = pass.resampling;
@@ -419,10 +439,12 @@ where
         let mut missed = 0u64;
         // The grid's nodes interpolated to the current row.
         let mut nodes: [Vec<[f32; 2]>; 3] = Default::default();
-        // With steps after the sampling: each pixel before gains, and whether it is black.
-        let mut held: Vec<([f32; 3], bool)> = Vec::new();
+        // Each pixel of the row as measured, and the black ones (with steps after the sampling).
+        let mut held: Vec<[f32; 3]> = Vec::new();
+        let mut black: Vec<usize> = Vec::new();
         for (j, row) in chunk.chunks_exact_mut(area.width * 3).enumerate() {
             held.clear();
+            black.clear();
             let y = (first + j) as f32;
             if let Some(g) = pass.grid {
                 let (columns, cell) = (g.columns as usize, g.cell as f32);
@@ -496,21 +518,19 @@ where
                         (corrected, measured) = ([0.0; 3], [0.0; 3]);
                     }
                 }
-                match pass.post {
-                    None => px.copy_from_slice(&finish(corrected, measured)),
-                    Some(_) => {
-                        px.copy_from_slice(&corrected);
-                        held.push((measured, !covered && pass.black_outside));
-                    }
+                px.copy_from_slice(&corrected);
+                held.push(measured);
+                if pass.post.is_some() && !covered && pass.black_outside {
+                    black.push(i);
                 }
             }
             if let Some(post) = pass.post {
                 post.apply(first + j, row);
-                for (px, &(measured, black)) in row.chunks_exact_mut(3).zip(&held) {
-                    let corrected = if black { [0.0; 3] } else { [px[0], px[1], px[2]] };
-                    px.copy_from_slice(&finish(corrected, measured));
+                for &i in &black {
+                    row[3 * i..3 * i + 3].fill(0.0);
                 }
             }
+            finish.row(row, &held);
         }
         outside.fetch_add(missed, Ordering::Relaxed);
     });
@@ -860,7 +880,7 @@ pub(crate) fn finish_pass(
     area: Area,
     out: &mut [f32],
     parallel: bool,
-    finish: &(impl Fn([f32; 3], [f32; 3]) -> [f32; 3] + Sync),
+    finish: &impl Finish,
 ) -> u64 {
     // Without geometry the grid is the identity, which is only needed for shifted areas.
     let grid = prepared.final_warp.map(|w| w.grid(area, w.cell(area), parallel));
@@ -1153,7 +1173,13 @@ mod tests {
             post: None,
         };
         let mut out = vec![0f32; w * h * 3];
-        render(Planes { rgb: &rgb, width: w, height: h, step: 1.0 }, &pass, &mut out, false, &|c, m| [c[0], m[0], 0.0]);
+        render(
+            Planes { rgb: &rgb, width: w, height: h, step: 1.0 },
+            &pass,
+            &mut out,
+            false,
+            &|c: [f32; 3], m: [f32; 3]| [c[0], m[0], 0.0],
+        );
         // At (15, 7): r^2 = 1 + (0.5 / 7.5)^2, gain 1 + 4 r^2, half applied.
         let r2 = 1.0 + (0.5f32 / 7.5).powi(2);
         let at = &out[(7 * w + 15) * 3..][..2];

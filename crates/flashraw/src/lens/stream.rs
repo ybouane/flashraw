@@ -7,7 +7,7 @@
 //! another order, in lanes the compiler turns into SSE, NEON or WebAssembly SIMD).
 
 use super::Resampling;
-use super::engine::{Area, Gain, GainTable, MINIFICATION, Post, SamplingGrid, weights};
+use super::engine::{Area, Finish, Gain, GainTable, MINIFICATION, Post, SamplingGrid, weights};
 use super::kernel;
 use crate::Result;
 use flashraw_core::par;
@@ -220,6 +220,10 @@ fn cubic<const N: usize>(f: f32) -> [f32; N] {
     std::array::from_fn(|i| ((A[i % 4] * f + B[i % 4]) * f + C[i % 4]) * f + D[i % 4])
 }
 
+/// Per-thread scratch of [`Stream::row`]: the grid's nodes at the row, each pixel as measured,
+/// and the black pixels.
+type Scratch<'a> = (&'a mut [Vec<[f32; 2]>; 3], &'a mut Vec<[f32; 3]>, &'a mut Vec<usize>);
+
 /// What the bands of one correction share.
 pub(crate) struct Stream<'a> {
     pub grid: Option<&'a SamplingGrid>,
@@ -293,7 +297,7 @@ impl<'a> Stream<'a> {
     /// measured)`. Returns the number of pixels the source does not cover.
     pub fn render<F>(&self, win: &Window, j0: usize, out: &mut [f32], parallel: bool, finish: &F) -> u64
     where
-        F: Fn([f32; 3], [f32; 3]) -> [f32; 3] + Sync,
+        F: Finish,
     {
         match self.resampling {
             Resampling::Bilinear => self.render_taps::<2, F>(win, j0, out, parallel, finish),
@@ -311,21 +315,26 @@ impl<'a> Stream<'a> {
         finish: &F,
     ) -> u64
     where
-        F: Fn([f32; 3], [f32; 3]) -> [f32; 3] + Sync,
+        F: Finish,
     {
         let area = self.area;
         let outside = AtomicU64::new(0);
         par::for_each_row_chunk(out, area.width * 3, 4, parallel, |first, chunk| {
             let mut nodes: [Vec<[f32; 2]>; 3] = Default::default();
+            // Each pixel of the row as measured, and the black ones (with steps after the sampling).
+            let mut held: Vec<[f32; 3]> = Vec::new();
+            let mut black: Vec<usize> = Vec::new();
             let mut missed = 0;
             for (j, row) in chunk.chunks_exact_mut(area.width * 3).enumerate() {
                 #[cfg(target_arch = "x86_64")]
                 if std::arch::is_x86_feature_detected!("avx2") {
                     // SAFETY: the CPU supports AVX2 (checked above).
-                    missed += unsafe { self.row_avx2::<N, F>(win, j0 + first + j, row, &mut nodes, finish) };
+                    missed += unsafe {
+                        self.row_avx2::<N, F>(win, j0 + first + j, row, (&mut nodes, &mut held, &mut black), finish)
+                    };
                     continue;
                 }
-                missed += self.row::<N, F>(win, j0 + first + j, row, &mut nodes, finish);
+                missed += self.row::<N, F>(win, j0 + first + j, row, (&mut nodes, &mut held, &mut black), finish);
             }
             outside.fetch_add(missed, Ordering::Relaxed);
         });
@@ -340,13 +349,13 @@ impl<'a> Stream<'a> {
         win: &Window,
         j: usize,
         row: &mut [f32],
-        nodes: &mut [Vec<[f32; 2]>; 3],
+        scratch: Scratch<'_>,
         finish: &F,
     ) -> u64
     where
-        F: Fn([f32; 3], [f32; 3]) -> [f32; 3] + Sync,
+        F: Finish,
     {
-        self.row::<N, F>(win, j, row, nodes, finish)
+        self.row::<N, F>(win, j, row, scratch, finish)
     }
 
     /// One output row. `nodes` is scratch space for the grid's nodes interpolated to it.
@@ -356,12 +365,14 @@ impl<'a> Stream<'a> {
         win: &Window,
         j: usize,
         row: &mut [f32],
-        nodes: &mut [Vec<[f32; 2]>; 3],
+        (nodes, held, black): Scratch<'_>,
         finish: &F,
     ) -> u64
     where
-        F: Fn([f32; 3], [f32; 3]) -> [f32; 3] + Sync,
+        F: Finish,
     {
+        held.clear();
+        black.clear();
         let area = self.area;
         let kind = self.resampling;
         let (wmax, hmax) = (win.width as f32 - 0.5, win.height as f32 - 0.5);
@@ -385,8 +396,6 @@ impl<'a> Stream<'a> {
         // The cells of the grid are no wider than a run and divide it.
         let spacing = self.grid.map_or(RUN, |g| g.cell as usize);
         debug_assert!(RUN % spacing == 0);
-        // With steps after the sampling: each pixel before gains, and whether it is black.
-        let mut held: Vec<([f32; 3], bool)> = Vec::new();
         for (run, out) in row.chunks_mut(RUN * 3).enumerate() {
             let i0 = run * RUN;
             let len = out.len() / 3;
@@ -493,22 +502,20 @@ impl<'a> Stream<'a> {
                         (corrected, measured) = ([0.0; 3], [0.0; 3]);
                     }
                 }
-                match self.post {
-                    None => px.copy_from_slice(&finish(corrected, measured)),
-                    Some(_) => {
-                        px.copy_from_slice(&corrected);
-                        held.push((measured, !covered && self.black_outside));
-                    }
+                px.copy_from_slice(&corrected);
+                held.push(measured);
+                if self.post.is_some() && !covered && self.black_outside {
+                    black.push(i0 + k);
                 }
             }
         }
         if let Some(post) = self.post {
             post.apply(j, row);
-            for (px, &(measured, black)) in row.chunks_exact_mut(3).zip(&held) {
-                let corrected = if black { [0.0; 3] } else { [px[0], px[1], px[2]] };
-                px.copy_from_slice(&finish(corrected, measured));
+            for &i in black.iter() {
+                row[3 * i..3 * i + 3].fill(0.0);
             }
         }
+        finish.row(row, held);
         missed
     }
 }

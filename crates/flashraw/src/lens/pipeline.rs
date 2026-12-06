@@ -46,16 +46,7 @@ pub(crate) fn develop(
     let area = corrected_area(&plan, info, (window, x0, y0), params.crop, step, &mut report);
     // An expanded canvas can be larger than the image without correction.
     limits.check_output(area.width as u32, area.height as u32)?;
-    let finish = |corrected: [f32; 3], measured: [f32; 3]| {
-        process::finish_pixel(
-            [corrected[0] * params.wb[0], corrected[1] * params.wb[1], corrected[2] * params.wb[2]],
-            measured,
-            &params.cam_to_rgb,
-            params.levels,
-            params.highlights,
-            &params.recon,
-        )
-    };
+    let finish = LensFinish { params };
     // The develop lists before the demosaic (1 and 2) can run on any part of the frame when
     // their list 2 works row by row; others need the whole frame.
     let mut before = lists.as_ref().map(|l| l.without_list3());
@@ -171,6 +162,30 @@ pub(crate) fn develop(
         }
     };
     Ok((w, h, c, data, report))
+}
+
+/// The colour step of the correction: white balance, colour matrix, highlights and levels.
+struct LensFinish<'a> {
+    params: &'a DevelopParams,
+}
+
+impl engine::Finish for LensFinish<'_> {
+    fn pixel(&self, corrected: [f32; 3], measured: [f32; 3]) -> [f32; 3] {
+        let p = self.params;
+        process::finish_pixel(
+            [corrected[0] * p.wb[0], corrected[1] * p.wb[1], corrected[2] * p.wb[2]],
+            measured,
+            &p.cam_to_rgb,
+            p.levels,
+            p.highlights,
+            &p.recon,
+        )
+    }
+
+    fn row(&self, corrected: &mut [f32], measured: &[[f32; 3]]) {
+        let p = self.params;
+        process::finish_row(corrected, measured, &p.wb, &p.cam_to_rgb, p.levels, p.highlights, &p.recon);
+    }
 }
 
 /// The area a correction returns, noted in `report`: `window` is the active area of the frame
