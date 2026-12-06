@@ -242,6 +242,13 @@ impl Lists {
         Lists { ops: [self.ops[0].clone(), self.ops[1].clone(), Vec::new()], ..Lists::default() }
     }
 
+    /// These lists with `ops` as their list 3: the opcodes of list 3 that the lens correction
+    /// runs ahead of its warp, as the develop of the camera image applies them.
+    pub(crate) fn with_list3(mut self, ops: Vec<Opcode>) -> Lists {
+        self.ops[2] = ops;
+        self
+    }
+
     /// Lists applying `ops` as they are.
     #[cfg(test)]
     pub(crate) fn from_ops(ops: [Vec<Opcode>; 3]) -> Lists {

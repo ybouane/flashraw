@@ -40,7 +40,7 @@ pub(crate) use pipeline::{OnGpu, on_gpu};
 #[cfg(feature = "gpu")]
 pub(crate) fn is_one_pass(plan: &Plan) -> bool {
     // The GPU kernel has no opcodes after the warp.
-    engine::one_pass(plan).is_some_and(|p| p.after.is_empty())
+    engine::one_pass(plan).is_some_and(|p| p.after.is_empty() && p.pre.is_empty())
 }
 
 pub use engine::{CorrectedImage, SamplingGrid, correct_image};

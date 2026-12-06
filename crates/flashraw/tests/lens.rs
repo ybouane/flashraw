@@ -325,12 +325,10 @@ fn streamed_bands_match_a_plain_develop() {
     }
 }
 
-/// An identity `MapPolynomial` over the whole image: a pixel opcode that changes nothing but
-/// keeps the correction on the whole-image path.
-fn no_op_pixel_opcode(w: u32, h: u32) -> (u32, Vec<u8>) {
-    let mut body: Vec<u8> = [0, 0, h, w, 0, 3, 1, 1, 1].iter().flat_map(|v: &u32| v.to_be_bytes()).collect();
-    body.extend(doubles(&[0.0, 1.0]));
-    (8, body)
+/// An empty `FixBadPixelsList`: a pixel opcode that changes nothing and needs the whole image,
+/// which keeps the correction on the whole-image path.
+fn no_op_pixel_opcode(_w: u32, _h: u32) -> (u32, Vec<u8>) {
+    (5, [0u32, 0, 0].iter().flat_map(|v| v.to_be_bytes()).collect())
 }
 
 /// The streamed renderer against the whole-image one, for warps with distortion and
@@ -644,4 +642,31 @@ fn opcodes_after_a_warp_work_on_the_corrected_image() {
     let (id, noop) = no_op_pixel_opcode(W, TALL);
     let whole = decode(&make(&[(id, REQUIRED, noop), warp, (13, REQUIRED, body)]), options(None));
     assert!(difference(&whole, &a) < 5e-6);
+}
+
+/// Row-wise opcodes ahead of the warp run with the develop of the camera image; the result is the
+/// whole-image one, and a gain listed before them keeps the whole-image order.
+#[test]
+fn opcodes_before_a_warp_stream() {
+    const TALL: u32 = 700;
+    let mut body: Vec<u8> = [0, 0, TALL, W / 2, 0, 3, 1, 1].iter().flat_map(|v: &u32| v.to_be_bytes()).collect();
+    body.extend((W / 2).to_be_bytes());
+    body.extend((0..W / 2).flat_map(|_| 0.5f32.to_bits().to_be_bytes()));
+    let make = |ops: &[(u32, u32, Vec<u8>)]| dng_with(W, TALL, 2, &[0, 1, 1, 2], 3.0, &[list_tag(0xC74E, ops)]);
+    let warp = with_flags(REQUIRED, zoom(0.8));
+    let (id, noop) = no_op_pixel_opcode(W, TALL);
+    for orientation in [1u16, 6] {
+        let tag = (0x0112, 3u16, 1u32, orientation.to_le_bytes().to_vec());
+        let with_tag = |ops: &[(u32, u32, Vec<u8>)]| {
+            dng_with(W, TALL, 2, &[0, 1, 1, 2], 3.0, &[tag.clone(), list_tag(0xC74E, ops)])
+        };
+        let o = DecodeOptions { demosaic: Demosaic::Ahd, output: OutputFormat::LinearRgbF32, ..options(None) };
+        let streamed = decode(&with_tag(&[(13, REQUIRED, body.clone()), warp.clone()]), o.clone());
+        let whole = decode(&with_tag(&[(id, REQUIRED, noop.clone()), (13, REQUIRED, body.clone()), warp.clone()]), o);
+        assert!(difference(&streamed, &whole) < 5e-6, "{orientation}");
+    }
+    // The darkened half of the frame is darkened before the warp moves it.
+    let before = decode(&make(&[(13, REQUIRED, body.clone()), warp.clone()]), options(None));
+    let after = decode(&make(&[warp, (13, REQUIRED, body)]), options(None));
+    assert!(difference(&before, &after) > 0.01);
 }

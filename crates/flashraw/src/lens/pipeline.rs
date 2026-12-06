@@ -49,10 +49,18 @@ pub(crate) fn develop(
     let finish = LensFinish { params };
     // The develop lists before the demosaic (1 and 2) can run on any part of the frame when
     // their list 2 works row by row; others need the whole frame.
-    let mut before = lists.as_ref().map(|l| l.without_list3());
+    let one_pass = engine::one_pass(&plan);
+    // Row-wise opcodes of list 3 ahead of the warp are applied by the develop of the camera image.
+    let pre = one_pass.as_ref().map(|p| p.pre.clone()).unwrap_or_default();
+    let mut before = match (lists.as_ref(), pre.is_empty()) {
+        (Some(l), true) => Some(l.without_list3()),
+        (Some(l), false) => Some(l.without_list3().with_list3(pre)),
+        (None, true) => None,
+        (None, false) => Some(opcodes::Lists::default().with_list3(pre)),
+    };
     let streamable = before.as_ref().is_none_or(|b| b.streams_list2());
     let active = (info.active_area.width as usize, info.active_area.height as usize);
-    let one_pass = engine::one_pass(&plan).filter(|_| streamable);
+    let one_pass = one_pass.filter(|_| streamable);
     let (w, h, c, data) = match one_pass {
         Some(pass) => {
             let grid = pass.warp.map(|warp| warp.grid(area, warp.cell(area), parallel));
@@ -78,11 +86,14 @@ pub(crate) fn develop(
                         let RawPixelData::F32(rgb) = r.3 else { unreachable!("f32 develop") };
                         // As rows of planes.
                         let w = rgb.len() / 3 / (z - a);
-                        for (row, px) in out.chunks_exact_mut(3 * w).zip(rgb.chunks_exact(3 * w)) {
-                            for x in 0..w {
-                                (row[x], row[w + x], row[2 * w + x]) = (px[3 * x], px[3 * x + 1], px[3 * x + 2]);
+                        par::for_each_row_chunk(out, 3 * w, 16, parallel, |first, chunk| {
+                            for (i, row) in chunk.chunks_exact_mut(3 * w).enumerate() {
+                                let px = &rgb[(first + i) * 3 * w..][..3 * w];
+                                for x in 0..w {
+                                    (row[x], row[w + x], row[2 * w + x]) = (px[3 * x], px[3 * x + 1], px[3 * x + 2]);
+                                }
                             }
-                        }
+                        });
                         Ok(())
                     }
                     None => process::develop_planar_rows(img, info, (0, 0), &params, parallel, out),
@@ -240,7 +251,7 @@ pub(crate) fn on_gpu(
     crop: Rect,
     step: f64,
 ) -> Option<OnGpu> {
-    let pass = engine::one_pass(plan).filter(|p| p.after.is_empty())?;
+    let pass = engine::one_pass(plan).filter(|p| p.after.is_empty() && p.pre.is_empty())?;
     let mut report = plan.report();
     let area = corrected_area(plan, info, window, crop, step, &mut report);
     // Without a warp the grid is the identity (the area may still be shifted).

@@ -263,9 +263,12 @@ samples (rows it shares with the previous band are kept), resamples them from pl
 encodes straight into the output. No full-resolution camera or linear image exists; what a
 correction adds to the plain develop's memory is the bands (about 60 MB on one thread of a 33 MP
 file, 180 MB on 16, whose bands are taller). Distortion and aberration are one resampling; without
-aberration the three channels share positions and weights. DNGs with pixel opcodes before the
-warp, or with a list 2 that needs the whole frame, use the whole-image form. The two give the
-same pixels to floating-point rounding (tested).
+aberration the three channels share positions and weights. Row-wise pixel opcodes before the
+warp (a lens-shading gain map, say) run with the develop of each band, unless a vignetting gain
+is listed ahead of them. Repairs before the warp, opcodes that need neighbours, and a list 2
+that needs the whole frame use the whole-image form. The two give the same pixels to
+floating-point rounding (tested; a gain map before the warp clamps at white one step later, a
+difference of at most half an 8-bit code on a real file).
 
 The sums of the bicubic filter are NEON, SSE2 or WebAssembly SIMD code with a scalar form that
 gives the same bits (same order of operations, no fused multiply-add; tested). The other filters

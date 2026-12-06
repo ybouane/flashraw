@@ -631,9 +631,13 @@ pub(crate) fn output_area(
 
 /// A plan that is a single pass over the camera image: at most one warp, gains before it
 /// (applied at the source positions) and after it (at the destination positions), and pixel
-/// opcodes only after it, working row by row. Such plans are streamed ([`super::stream`]).
+/// opcodes working row by row, before it as long as no gain comes first, and after it. Such
+/// plans are streamed ([`super::stream`]).
 pub(crate) struct OnePass<'a> {
     pub warp: Option<&'a WarpStep>,
+    /// The pixel opcodes ahead of the warp, in order: they run on the camera image as it is
+    /// developed.
+    pub pre: Vec<dng_opcodes::Opcode>,
     pub source_gains: Vec<Gain<'a>>,
     pub destination_gains: Vec<Gain<'a>>,
     /// The steps after the warp when pixel opcodes are among them; their gains are then not
@@ -654,18 +658,25 @@ pub(crate) fn one_pass(plan: &Plan) -> Option<OnePass<'_>> {
     let tail = &plan.steps[(at + 1).min(plan.steps.len())..];
     let after: &[PlanStep] = if on_output(tail) { tail } else { &[] };
     let before = &plan.steps[..plan.steps.len() - after.len()];
-    if before.iter().any(|s| matches!(s, PlanStep::Opcodes(_))) {
-        return None;
-    }
     let mut source_gains = Vec::new();
     let mut destination_gains = Vec::new();
+    let mut pre = Vec::new();
     for (i, step) in before.iter().enumerate() {
-        if let PlanStep::Gain(model, clamp, strength) = step {
-            let g = Gain { model, strength: *strength as f32, clamp: *clamp };
-            if i < at { source_gains.push(g) } else { destination_gains.push(g) }
+        match step {
+            PlanStep::Gain(model, clamp, strength) => {
+                let g = Gain { model, strength: *strength as f32, clamp: *clamp };
+                if i < at { source_gains.push(g) } else { destination_gains.push(g) }
+            }
+            // Row-wise opcodes ahead of the warp go with the develop. A gain listed before them
+            // is applied while sampling, after them: it would change their order.
+            PlanStep::Opcodes(ops) if i < at && source_gains.is_empty() && ops.iter().all(|o| o.is_row_local()) => {
+                pre.extend(ops.iter().cloned());
+            }
+            PlanStep::Opcodes(_) => return None,
+            PlanStep::Warp(_) => {}
         }
     }
-    Some(OnePass { warp: warp.map(|w| w.1), source_gains, destination_gains, after })
+    Some(OnePass { warp: warp.map(|w| w.1), pre, source_gains, destination_gains, after })
 }
 
 /// The camera-space image after the steps before the final pass, and what that pass does.
@@ -1056,6 +1067,31 @@ mod tests {
         }
         // Within the weight taken as 1 below a ten-thousandth of a sample.
         assert!(worst < 5e-7, "{worst:e}");
+    }
+
+    #[test]
+    fn opcodes_ahead_of_the_warp_stream_unless_order_or_neighbours_forbid_it() {
+        use dng_opcodes::{Opcode, Region};
+        let region = Region { top: 0, left: 0, bottom: 8, right: 8, plane: 0, planes: 3, row_pitch: 1, col_pitch: 1 };
+        let scale = Opcode::ScalePerRow { region, scales: vec![0.5; 8] };
+        let repair = Opcode::FixBadPixelsList { bayer_phase: 0, points: Vec::new(), rects: Vec::new() };
+        let gain = RadialGain {
+            center: [0.0, 0.0],
+            radius: 10.0,
+            pixel_aspect: 1.0,
+            gain: GainFn::Polynomial(vec![1.0, 0.0, 0.1]),
+        };
+        let w = || PlanStep::Warp(WarpStep { warp: warp(vec![0.9]), distortion: 1.0, aberration: 1.0 });
+        let plan = |steps: Vec<PlanStep>| Plan { steps, ..Plan::default() };
+        let row_wise = || PlanStep::Opcodes(vec![scale.clone()]);
+        let pre = |steps| one_pass(&plan(steps)).map(|p| p.pre.len());
+        assert_eq!(pre(vec![row_wise(), w()]), Some(1));
+        assert_eq!(pre(vec![w(), row_wise()]), Some(0));
+        // A repair needs neighbours; a gain ahead of the opcodes would be reordered.
+        assert_eq!(pre(vec![PlanStep::Opcodes(vec![repair.clone()]), w()]), None);
+        assert_eq!(pre(vec![PlanStep::Opcodes(vec![scale.clone(), repair]), w()]), None);
+        assert_eq!(pre(vec![PlanStep::Gain(gain.clone(), true, 1.0), row_wise(), w()]), None);
+        assert_eq!(pre(vec![row_wise(), PlanStep::Gain(gain, true, 1.0), w()]), Some(1));
     }
 
     /// A smooth image whose value says where it was sampled.
