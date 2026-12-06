@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 (2026-12-06)
 
 **This release changes how decodes are asked for and what some of them return.** What to change:
 
