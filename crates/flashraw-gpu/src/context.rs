@@ -154,6 +154,12 @@ pub struct GpuContext {
     pub(crate) kernel_profiling: AtomicBool,
     /// Submissions made since the context was created.
     submissions: AtomicU64,
+    /// Held around every call that makes wgpu retire finished work (submit and poll).
+    /// wgpu 30 reads the fence and then looks at its queue without a lock in between: when
+    /// another thread retires work there, a wait that had timed out panics ("If the queue is
+    /// empty, the current submission index ... should be at least the wait submission
+    /// index").
+    retire: Mutex<()>,
     pub(crate) compile_ns: AtomicU64,
     pub(crate) calibration: OnceLock<crate::policy::GpuCalibration>,
     /// Measured speed per kind of kernel, work items per ms.
@@ -466,6 +472,7 @@ impl GpuContext {
             stalled: AtomicBool::new(false),
             kernel_profiling: AtomicBool::new(false),
             submissions: AtomicU64::new(0),
+            retire: Mutex::new(()),
             compile_ns: AtomicU64::new(0),
             calibration: OnceLock::new(),
             observed: Mutex::default(),
@@ -777,7 +784,10 @@ impl GpuContext {
     /// Submit one command buffer.
     pub(crate) fn submit(&self, commands: wgpu::CommandBuffer) -> wgpu::SubmissionIndex {
         self.submissions.fetch_add(1, Ordering::Relaxed);
-        let index = self.queue.submit([commands]);
+        let index = {
+            let _retiring = self.retire.lock().unwrap_or_else(|e| e.into_inner());
+            self.queue.submit([commands])
+        };
         if self.lose_after.load(Ordering::Relaxed) > 0 && self.lose_after.fetch_sub(1, Ordering::Relaxed) == 1 {
             self.device.destroy();
             self.lost.set("destroyed (injected fault)");
@@ -791,13 +801,16 @@ impl GpuContext {
     pub(crate) fn drive(&self, submission: Option<&wgpu::SubmissionIndex>, ready: &dyn Fn() -> bool) -> Result<()> {
         use std::time::{Duration, Instant};
         let limit = Duration::from_millis(self.stall_timeout_ms.load(Ordering::Relaxed));
-        let slice = limit.min(Duration::from_millis(50));
+        // Short waits: other threads cannot submit while one waits.
+        let slice = limit.min(Duration::from_millis(1));
         let start = Instant::now();
         loop {
             self.alive()?;
             let stalled = self.stalled.load(Ordering::Relaxed);
-            let poll =
-                self.device.poll(wgpu::PollType::Wait { submission_index: submission.cloned(), timeout: Some(slice) });
+            let poll = {
+                let _retiring = self.retire.lock().unwrap_or_else(|e| e.into_inner());
+                self.device.poll(wgpu::PollType::Wait { submission_index: submission.cloned(), timeout: Some(slice) })
+            };
             match poll {
                 Ok(_) => {
                     if !stalled && ready() {
@@ -806,7 +819,8 @@ impl GpuContext {
                     // The work is done but the callback has not run: do not spin.
                     std::thread::sleep(Duration::from_millis(1));
                 }
-                Err(wgpu::PollError::Timeout) => {}
+                // Let a waiting submitter in before the next wait.
+                Err(wgpu::PollError::Timeout) => std::thread::sleep(Duration::from_micros(50)),
                 Err(e) => self.lost.set(&format!("poll failed: {e}")),
             }
             if start.elapsed() >= limit {
