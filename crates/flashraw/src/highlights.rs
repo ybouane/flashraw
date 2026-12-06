@@ -315,14 +315,19 @@ impl ClipField {
         par::for_each_row_chunk(&mut clipped, cw, 64, true, |first, rows| {
             for (j, row) in rows.chunks_exact_mut(cw).enumerate() {
                 let y = first + j;
+                // The cells within one step in each direction: the rows above and below
+                // joined, then each cell with its left and right neighbours.
+                let rows = [y.saturating_sub(1), y, (y + 1).min(ch - 1)];
+                let above_below = |x: usize| rows.iter().fold(0u8, |bits, &r| bits | own[r * cw + x]);
+                let mut column = above_below(0);
+                let mut next = above_below(1.min(cw - 1));
+                let mut left = 0;
                 for (x, out) in row.iter_mut().enumerate() {
-                    let mut near = 0;
-                    for ny in y.saturating_sub(1)..(y + 2).min(ch) {
-                        for nx in x.saturating_sub(1)..(x + 2).min(cw) {
-                            near |= own[ny * cw + nx];
-                        }
-                    }
+                    let near = left | column | next;
                     *out = near | (own[y * cw + x] << 4);
+                    left = column;
+                    column = next;
+                    next = if x + 2 < cw { above_below(x + 2) } else { 0 };
                 }
             }
         });
@@ -363,13 +368,22 @@ impl ClipField {
                 for y in by * block..((by + 1) * block).min(ch) {
                     for x in 0..cw {
                         let (c, bits) = (&cells[y * cw + x], own[y * cw + x]);
+                        // Each channel's balanced mean and its logarithm, once for the pairs
+                        // it is in.
+                        let mut balanced = [0f32; 3];
+                        let mut log = [0f32; 3];
+                        for k in 0..3 {
+                            if bits & (1 << k) == 0 && c.mean[k] > 0.02 {
+                                balanced[k] = c.mean[k] * wb[k];
+                                log[k] = balanced[k].ln();
+                            }
+                        }
                         for (&(i, j), sum) in PAIRS.iter().zip(&mut row[x / block]) {
                             if bits & ((1 << i) | (1 << j)) != 0 || c.mean[i] <= 0.02 || c.mean[j] <= 0.02 {
                                 continue;
                             }
-                            let (a, b) = (c.mean[i] * wb[i], c.mean[j] * wb[j]);
-                            let weight = (a.min(b) / bright).clamp(0.0, 1.0).powi(2);
-                            sum.0 += (a.ln() - b.ln()) * weight;
+                            let weight = (balanced[i].min(balanced[j]) / bright).clamp(0.0, 1.0).powi(2);
+                            sum.0 += (log[i] - log[j]) * weight;
                             sum.1 += weight;
                         }
                     }
