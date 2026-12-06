@@ -35,7 +35,7 @@ fn centre_mean(raw: &FlashRaw) -> [f64; 3] {
 }
 
 /// `(camera-balanced file, full-size Bayer file of the same scene, tolerance)`: centre
-/// means per channel within `tolerance` (relative) for the Sony pairs; R/G and B/G
+/// colour ratios within `tolerance` (relative) for the Sony pairs; R/G and B/G
 /// within `tolerance` (absolute) for the Nikon pairs, whose sNEF tone curve differs.
 const PAIRS: &[(&str, &str, f64)] = &[
     ("Sony/ILCE-7RM5/7RM5-LosslessCompressedMedium.ARW", "Sony/ILCE-7RM5/7RM5-LosslessCompressedLarge.ARW", 0.1),
@@ -60,7 +60,13 @@ fn camera_balanced_images_develop_like_full_size() {
         assert!(raw.white_balance_applied && raw.white_balance.is_some(), "{small}: raw frame");
         let (a, b) = (centre_mean(&rs), centre_mean(&rf));
         let ok = if small.starts_with("Sony") {
-            (0..3).all(|c| (a[c] - b[c]).abs() <= tol * b[c])
+            // The sizes are separate exposures of the scene (the camera's own JPEGs differ by up
+            // to 7 % between them), so the brightness may differ more than the colour: R/G and B/G
+            // within `tol` (relative) and the green level within twice that. A balance applied a
+            // second time would move R/G and B/G by a factor of 1.7 to 2.5.
+            let r = |m: [f64; 3]| (m[0] / m[1], m[2] / m[1]);
+            let ((ar, ab), (br, bb)) = (r(a), r(b));
+            (ar - br).abs() <= tol * br && (ab - bb).abs() <= tol * bb && (a[1] - b[1]).abs() <= 2.0 * tol * b[1]
         } else {
             let r = |m: [f64; 3]| (m[0] / m[1], m[2] / m[1]);
             let ((ar, ab), (br, bb)) = (r(a), r(b));
