@@ -146,6 +146,9 @@ Also:
   `RawFrame` has `tone_hint`; `Highlights` and `Tone` have an `Auto` variant. The C decode options grew at
   the end (older callers keep working, but see the defaults above).
 
+- **Nikon D810A** files get the D810's crop, `[12, 8, 7360, 4912]`, instead of a centred one that sat 2 pixels
+  left of the camera's own framing.
+
 ## 0.6.0 (2026-12-04)
 
 DNG gain table maps, a much faster Sigma X3F decoder with access to the sensor planes and the whole calibration
