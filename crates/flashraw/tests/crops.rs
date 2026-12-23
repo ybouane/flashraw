@@ -29,6 +29,9 @@ const CORPUS: &[Row] = &[
     // Older bodies without CropArea: the embedded full-size JPEG gives the size; the
     // position is measured.
     ("Nikon/D810/DSC_1882.NEF", 12, 8, 7360, 4912, "preview"),
+    // Uncompressed 14 and 12 bit: the same position, not the centred one.
+    ("Nikon/D810/DSC_1884.NEF", 12, 8, 7360, 4912, "preview"),
+    ("Nikon/D810/DSC_1887.NEF", 12, 8, 7360, 4912, "preview"),
     // Canon: SensorInfo's valid-image rectangle (crop modes included), AspectInfo.
     ("Canon/EOS R6/Canon_EOS_R6_RAW_ISO_100_nocrop_nodual.CR3", 84, 50, 5472, 3648, "file"),
     ("Canon/EOS R6/Canon_EOS_R6_RAW_ISO_100_crop_nodual.CR3", 156, 108, 3408, 2272, ""),

@@ -18293,14 +18293,14 @@
       "image_crops": [
         {
           "area": [7380, 4928],
-          "crop": [10, 8, 7360, 4912],
+          "crop": [12, 8, 7360, 4912],
           "files": 1
         }
       ],
       "verification": {
         "corpus_files": 1,
         "observed_data_max": 899,
-        "notes": ["image crops: the camera's own output size, measured from 1 files (the embedded full-size JPEG: 1)"]
+        "notes": ["image crops: the camera's own output size, measured from 1 files (the embedded full-size JPEG: 1); JPEG measured at (12.2, 8.1) in the active area"]
       }
     },
     {
@@ -18349,14 +18349,14 @@
       "image_crops": [
         {
           "area": [7380, 4928],
-          "crop": [10, 8, 7360, 4912],
+          "crop": [12, 8, 7360, 4912],
           "files": 1
         }
       ],
       "verification": {
         "corpus_files": 1,
         "observed_data_max": 4035,
-        "notes": ["image crops: the camera's own output size, measured from 1 files (the embedded full-size JPEG: 1)"]
+        "notes": ["image crops: the camera's own output size, measured from 1 files (the embedded full-size JPEG: 1); JPEG measured at (12.2, 8.1) in the active area"]
       }
     },
     {

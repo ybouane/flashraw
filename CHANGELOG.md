@@ -4,6 +4,8 @@
 
 - **Nikon D810A** files get the D810's crop, `[12, 8, 7360, 4912]`, instead of a centred one that sat 2 pixels
   left of the camera's own framing.
+- **Nikon D810** uncompressed files (12 and 14 bit) are cropped at `[12, 8]` like the compressed ones, not 2 pixels
+  left of the camera's own framing.
 
 ## 0.7.0 (2026-12-06)
 
