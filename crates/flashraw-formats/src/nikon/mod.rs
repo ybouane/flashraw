@@ -104,6 +104,11 @@ const FLAGS_NRW: u32 = 24;
 /// Load flags of the Z fc uncompressed 12-bit file.
 const FLAGS_TIGHT_N: u32 = 80;
 
+/// Whether a NEF is a film scanner's (Nikon Scan, Coolscan): an RGB or grey image, not sensor data.
+pub(crate) fn is_film_scan(software: &str, model: &str) -> bool {
+    software.starts_with("Nikon Scan") || model.to_ascii_uppercase().contains("COOLSCAN")
+}
+
 /// `ceil(a / b)` in 128 bits (the strip relations multiply two 32-bit dimensions).
 fn ceil_div(a: u128, b: u128) -> u128 {
     a.div_ceil(b)
@@ -506,7 +511,7 @@ pub fn open_tiff<'a>(data: &'a [u8], tiff: Tiff<'a>, opts: &OpenOptions) -> Resu
         }
     }
     let software = meta.software.clone().unwrap_or_default();
-    let scanner = software.starts_with("Nikon Scan") || model_uc.contains("COOLSCAN");
+    let scanner = is_film_scan(&software, &model_uc);
 
     // --- Raw IFD and strip ---
     let raw = conventions::select_raw_ifd(&tiff, scanner)

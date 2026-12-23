@@ -31,6 +31,7 @@ pub mod orientation;
 pub mod panasonic;
 pub mod pentax;
 pub mod phaseone;
+mod raster;
 pub mod samsung;
 pub mod sigma;
 pub mod sony;
@@ -82,6 +83,7 @@ pub fn open<'a>(data: &'a [u8], opts: &OpenOptions) -> Result<Box<dyn RawDecoder
     }
     let tiff = match Tiff::parse(data) {
         Ok(t) => t,
+        Err(e) if flashraw_core::tiff::is_bigtiff(data) => return Err(e),
         Err(_) => {
             // Size-identified Kodak dumps first, then the generic header-less table.
             return kodak::open_headerless(data, opts).unwrap_or_else(|| misc::open_headerless(data, opts));
@@ -95,6 +97,9 @@ pub fn open<'a>(data: &'a [u8], opts: &OpenOptions) -> Result<Box<dyn RawDecoder
     // Leaf MOS files often carry no Make tag; the PKTS metadata tag identifies them.
     if tiff.find_entry(phaseone::TAG_LEAF_PKTS).is_some() {
         return phaseone::open_tiff(data, tiff, opts);
+    }
+    if let Some(kind) = raster::picture(&tiff) {
+        return Err(Error::UnsupportedFormat(format!("{kind} TIFF picture without sensor data, not a RAW file")));
     }
     match brand {
         "Canon" => canon::open_tiff(data, tiff, opts),
@@ -157,6 +162,9 @@ pub fn detect(data: &[u8]) -> Option<RawFormat> {
     }
     if tiff.find_entry(phaseone::TAG_LEAF_PKTS).is_some() {
         return Some(RawFormat::Mos);
+    }
+    if raster::picture(&tiff).is_some() {
+        return None;
     }
     let make = tiff.all_ifds().into_iter().find_map(|i| i.string(tags::MAKE))?;
     Some(match flashraw_camera_db::canonical_make(&make) {

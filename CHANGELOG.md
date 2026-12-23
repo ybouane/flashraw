@@ -6,6 +6,11 @@
   left of the camera's own framing.
 - **Nikon D810** uncompressed files (12 and 14 bit) are cropped at `[12, 8]` like the compressed ones, not 2 pixels
   left of the camera's own framing.
+- **Fixed: ordinary TIFF pictures were taken for RAW files** when they named a camera, as exports from
+  Lightroom and Photoshop do ([#10](https://github.com/ybouane/flashraw/issues/10)). `supports()` now returns
+  `None` for them and opening one is an `UnsupportedFormat` error. Some 16-bit RGB exports used to decode
+  without an error into wrong images.
+- BigTIFF files are refused as unsupported instead of being read as classic TIFF.
 
 ## 0.7.0 (2026-12-06)
 

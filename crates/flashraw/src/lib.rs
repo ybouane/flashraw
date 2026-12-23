@@ -1218,6 +1218,9 @@ pub struct PreviewImage {
 }
 
 /// Cheap check whether bytes look like a supported RAW file.
+///
+/// `None` for a finished picture in a TIFF container (an export from an editor, say), even when it
+/// still names its camera, and for BigTIFF.
 pub fn supports(data: &[u8]) -> Option<RawFormat> {
     flashraw_formats::detect(data)
 }

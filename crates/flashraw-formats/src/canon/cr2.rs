@@ -122,6 +122,13 @@ fn find_stream<'a>(data: &'a [u8], tiff: &Tiff<'a>, mn: &CanonMakernote) -> Opti
     best.map(|(_, s)| s)
 }
 
+/// Whether the file holds a sensor data stream the reader accepts, wherever it is pointed to from:
+/// the EOS-1D and 1Ds only name theirs in the maker note.
+pub(crate) fn has_raw_stream(tiff: &Tiff) -> bool {
+    let mn = makernote_ifd(tiff).map(|ifd| CanonMakernote::parse(&ifd)).unwrap_or_default();
+    find_stream(tiff.data, tiff, &mn).is_some()
+}
+
 // ---------------------------------------------------------------------------------------------
 // Kodak-built bodies (EOS D2000 / D6000): vendor IFD with black level and white balance
 // ---------------------------------------------------------------------------------------------

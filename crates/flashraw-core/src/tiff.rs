@@ -371,6 +371,12 @@ pub struct Tiff<'a> {
     pub ifds: Vec<Ifd<'a>>,
 }
 
+/// Whether `data` starts with a BigTIFF header (magic 43, 8-byte offsets), whose directories
+/// [`Tiff`] does not read.
+pub fn is_bigtiff(data: &[u8]) -> bool {
+    matches!(data.get(..8), Some(b"II+\0\x08\0\0\0" | b"MM\0+\0\x08\0\0"))
+}
+
 struct ParseState {
     visited: Vec<u32>,
     count: usize,
@@ -388,6 +394,9 @@ impl<'a> Tiff<'a> {
             Some(b"MM") => ByteOrder::Big,
             _ => return Err(Error::UnsupportedFormat("not a TIFF header".into())),
         };
+        if is_bigtiff(data) {
+            return Err(Error::UnsupportedFormat("BigTIFF is not supported".into()));
+        }
         // Magic is 42 for TIFF; ORF uses 0x4F52/0x5352, RW2 0x55, others vary — accept any.
         let first = data.u32_at(order, 4)?;
         Self::parse_from(data, order, first, opts)
