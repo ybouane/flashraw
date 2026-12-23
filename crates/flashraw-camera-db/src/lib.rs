@@ -418,6 +418,13 @@ mod tests {
     }
 
     #[test]
+    fn nikon_d810a_takes_the_d810_image_crop() {
+        let crop = |model: &str| find_any("NIKON CORPORATION", model).and_then(|c| c.image_crop(7380, 4928, None));
+        assert_eq!(crop("NIKON D810"), Some([12, 8, 7360, 4912]));
+        assert_eq!(crop("NIKON D810A"), Some([12, 8, 7360, 4912]));
+    }
+
+    #[test]
     fn exposure_offsets_resolve_by_model_alias_and_make() {
         let get = |make: &str, model: &str| {
             let key = format!("{}\t{}", norm(make), norm(model));
