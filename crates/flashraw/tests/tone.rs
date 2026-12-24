@@ -33,10 +33,13 @@ fn standard_is_the_default_and_lifts_the_mid_tones() {
     let raw = FlashRaw::open(&bytes[..]).unwrap();
     let plain = rgb16(&raw, opts(OutputFormat::Rgb16, Tone::Linear));
     let toned = rgb16(&raw, opts(OutputFormat::Rgb16, Tone::Standard));
-    assert_eq!(
-        toned,
-        rgb16(&raw, DecodeOptions { demosaic: Demosaic::HalfSize, ..DecodeOptions::new(OutputFormat::RawU16) })
-    );
+    // The default tone on the same backend: a GPU picked by `Auto` differs from the CPU by rounding.
+    let default = DecodeOptions {
+        demosaic: Demosaic::HalfSize,
+        backend: Backend::Cpu,
+        ..DecodeOptions::new(OutputFormat::Rgb16)
+    };
+    assert_eq!(toned, rgb16(&raw, default));
     assert_eq!(plain.len(), toned.len());
     // Mid-tones (linear 0.1 to 0.3) come out about one stop brighter; the darkest values darker.
     let (mut mid, mut n_mid, mut dark, mut n_dark) = (0.0, 0, 0.0, 0);
