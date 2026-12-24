@@ -11,6 +11,8 @@
   `None` for them and opening one is an `UnsupportedFormat` error. Some 16-bit RGB exports used to decode
   without an error into wrong images.
 - BigTIFF files are refused as unsupported instead of being read as classic TIFF.
+- The published binaries are built with `serde_json` 1.0.157, which fixes security advisories in 1.0.151, and
+  `serde` 1.0.230 (1.0.229 was withdrawn).
 
 ## 0.7.0 (2026-12-06)
 
