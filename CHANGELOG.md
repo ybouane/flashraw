@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.7.2 (2026-12-26)
+
+- **Fixed: JPEG XL DNGs whose codestream holds more bits than `BitsPerSample` states decoded almost black**, as
+  ProRAW from the iPhone 18 Pro Max does ([#11](https://github.com/ybouane/flashraw/issues/11)). Samples are
+  now scaled to the deeper of the two.
+- **Fixed: `daylight` white balance ignored a DNG's CameraCalibration and AnalogBalance**, which turned Pixel 7
+  Pro photos green ([#13](https://github.com/ybouane/flashraw/issues/13)). CameraCalibration matrices whose
+  signature does not match the profile's are no longer listed or applied, as the DNG specification asks.
+- **Fixed: white balance settings did nothing on files without a mosaic**, such as linear DNG (Apple ProRAW) and
+  Canon sRAW ([#12](https://github.com/ybouane/flashraw/issues/12)). `daylight`, `auto` and your own multipliers
+  now apply to them.
+- Where a white balance setting cannot be followed (Foveon, four-colour and monochrome sensors, data the camera
+  already balanced), the frame says why: `RawFrame::white_balance_ignored`.
+
 ## 0.7.1 (2026-12-24)
 
 - **Nikon D810A** files get the D810's crop, `[12, 8, 7360, 4912]`, instead of a centred one that sat 2 pixels
