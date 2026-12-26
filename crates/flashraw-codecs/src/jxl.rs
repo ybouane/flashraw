@@ -2,9 +2,10 @@
 //!
 //! Each strip or tile is a complete JPEG XL image (bare codestream or container), decoded by `jxl-oxide`. The
 //! first frame is rendered with the decoder's defaults and its nominal range [0, 1] is mapped onto the integer
-//! levels of the IFD's BitsPerSample.
+//! levels of the IFD's BitsPerSample, or of the codestream's own depth where that is deeper.
 
 use flashraw_core::{Error, Result};
+use jxl_oxide::image::BitDepth;
 
 /// A decoded JPEG XL image: interleaved integer samples in the container's level range.
 pub struct DecodedJxl {
@@ -36,13 +37,20 @@ fn to_level(v: f32, scale: f32) -> u16 {
 /// Decode a JPEG XL stream to integer samples for a container of `bits` bits per sample.
 ///
 /// The first frame is rendered with every channel; each value `v` becomes `v * (2^b - 1)` rounded to the nearest
-/// integer and clamped to 16 bits, with `b` = `bits` limited to 1..=16. Any decoder failure is
-/// [`Error::CorruptFile`].
+/// integer and clamped to 16 bits, where `b` is the larger of `bits` and the codestream's integer depth, limited
+/// to 1..=16. A codestream may use fewer bits than its container states and is then scaled up to them. One that
+/// declares more holds values the container's BitsPerSample understates: ProRAW of the iPhone 18 Pro Max states
+/// 10 bits over a 16-bit codestream whose values 0..=1023 index the DNG LinearizationTable. Any decoder failure
+/// is [`Error::CorruptFile`].
 pub fn decode(src: &[u8], bits: u32) -> Result<DecodedJxl> {
     let image = jxl_oxide::JxlImage::builder().read(src).map_err(decoder_error)?;
     let render = image.render_frame(0).map_err(decoder_error)?;
     let frame = render.image_all_channels();
-    let scale = ((1u32 << bits.clamp(1, 16)) - 1) as f32;
+    let stored = match image.image_header().metadata.bit_depth {
+        BitDepth::IntegerSample { bits_per_sample } => bits_per_sample,
+        BitDepth::FloatSample { .. } => 0,
+    };
+    let scale = ((1u32 << bits.max(stored).clamp(1, 16)) - 1) as f32;
     let data = frame.buf().iter().map(|&v| to_level(v, scale)).collect();
     Ok(DecodedJxl { width: frame.width(), height: frame.height(), channels: frame.channels(), data })
 }
@@ -94,6 +102,34 @@ mod tests {
             for s in [1.0, 255.0, 4095.0, 65535.0] {
                 assert_eq!(to_level(v, s), (v * s).round().clamp(0.0, 65535.0) as u16, "{v:e} * {s}");
             }
+        }
+    }
+
+    #[test]
+    fn scales_to_the_deeper_of_container_and_codestream() {
+        // Lossless 4 x 2 gray images written by `cjxl -d 0`: a 12-bit codestream and a 16-bit one.
+        const BITS_12: &[u8] = &[
+            0xff, 0x0a, 0x08, 0x70, 0x18, 0x14, 0x37, 0x02, 0x08, 0x04, 0x01, 0x00, 0x54, 0x00, 0x4b, 0x18, 0x8b, 0x15,
+            0xc2, 0x29, 0x6c, 0xdc, 0x86, 0xb9, 0x1f, 0x59, 0xfc, 0x82, 0x06, 0xfa, 0x29, 0xe7, 0xc8, 0x02, 0x06,
+        ];
+        // Container format; the values are 0..=1023.
+        const BITS_16: &[u8] = &[
+            0x00, 0x00, 0x00, 0x0c, 0x4a, 0x58, 0x4c, 0x20, 0x0d, 0x0a, 0x87, 0x0a, 0x00, 0x00, 0x00, 0x14, 0x66, 0x74,
+            0x79, 0x70, 0x6a, 0x78, 0x6c, 0x20, 0x00, 0x00, 0x00, 0x00, 0x6a, 0x78, 0x6c, 0x20, 0x00, 0x00, 0x00, 0x09,
+            0x6a, 0x78, 0x6c, 0x6c, 0x0a, 0x00, 0x00, 0x00, 0x2a, 0x6a, 0x78, 0x6c, 0x63, 0xff, 0x0a, 0x08, 0x70, 0xfc,
+            0x00, 0xc5, 0x8d, 0x08, 0x04, 0x01, 0x00, 0x50, 0x00, 0x4b, 0x18, 0x8b, 0x15, 0xc2, 0x19, 0xec, 0x98, 0x54,
+            0x61, 0x23, 0x8b, 0x0f, 0xe8, 0xe3, 0x05, 0xbe, 0x41, 0xf4, 0x00,
+        ];
+        let twelve = [0u16, 1, 64, 528, 1000, 2000, 4094, 4095];
+        assert_eq!(decode(BITS_12, 12).unwrap().data, twelve);
+        let wide = twelve.map(|v| to_level(v as f32 / 4095.0, 65535.0));
+        assert_eq!(decode(BITS_12, 16).unwrap().data, wide);
+        // A shallower container keeps the codestream's values.
+        assert_eq!(decode(BITS_12, 10).unwrap().data, twelve);
+        for bits in [10, 16] {
+            let d = decode(BITS_16, bits).unwrap();
+            assert_eq!((d.width, d.height, d.channels), (4, 2, 1));
+            assert_eq!(d.data, [0, 1, 64, 528, 700, 900, 1022, 1023], "container {bits}");
         }
     }
 
