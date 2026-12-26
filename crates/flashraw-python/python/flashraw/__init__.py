@@ -238,6 +238,7 @@ class Frame:
         "white_level",
         "white_balance",
         "white_balance_applied",
+        "white_balance_ignored",
         "color_matrices",
         "orientation",
         "stats",
@@ -270,6 +271,9 @@ class Frame:
     #: True when the camera already applied ``white_balance`` to the samples (see
     #: :attr:`Metadata.white_balance_applied`).
     white_balance_applied: bool
+    #: Why ``white_balance`` or ``white_balance_multipliers`` was not followed and the camera's
+    #: balance was kept (for example on a Foveon sensor); ``None`` when it was.
+    white_balance_ignored: Optional[str]
     color_matrices: ColorMatrices
     orientation: int
     stats: DecodeStats
@@ -311,6 +315,7 @@ class Frame:
         wb = info["white_balance"]
         self.white_balance = tuple(wb) if wb is not None else None
         self.white_balance_applied = bool(info.get("white_balance_applied", False))
+        self.white_balance_ignored = info.get("white_balance_ignored")
         self.color_matrices = ColorMatrices._from(info["color_matrices"])
         self.orientation = info["orientation"]
         self.stats = DecodeStats._from(info["stats"], wall_ms)

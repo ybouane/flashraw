@@ -122,6 +122,7 @@ All functions are prefixed `flashraw_`. Handles are opaque (`flashraw_file`, `fl
 | Sigma X3F | `file_foveon_sensor`, `foveon_sensor_plane`, `foveon_sensor_free` (the layers as stored); `file_camf`, `camf_data`, `camf_compression`, `camf_entry_count`, `camf_get_entry`, `camf_property_count`, `camf_property`, `camf_free` (the whole calibration block). C++: `file::foveon()`, `file::camf()` |
 | EXIF, XMP | `file_exif_bytes` (EXIF as a standalone TIFF stream, built on the first call), `file_xmp_bytes` (zero-copy); NULL with `FLASHRAW_ERROR_NOT_AVAILABLE` when the file has none. C++: `file::exif_bytes()`, `file::xmp_bytes()` (empty spans when absent) |
 | tiles | `file_unit_count`, `file_unit` (rectangles to pass as decode regions) |
+| white balance not followed | `white_balance_ignored` in `frame_json()`: why the camera's balance was kept although another was asked for (null when it was followed) |
 | everything else | `file_metadata_json()` — the escape hatch: all metadata (EXIF, GPS, DNG tags, orientation records, opcode lists, capabilities) as JSON, so new fields need no ABI change |
 
 **Decoding**: `decode_options_init(&o)` then set `backend` (`FLASHRAW_BACKEND_*`), `output`

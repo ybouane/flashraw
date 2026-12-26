@@ -596,6 +596,8 @@ pub struct ColorMatrices {
     /// Camera → XYZ(D50) forward matrices (DNG ForwardMatrix1/2/3).
     pub forward: Vec<ColorMatrix>,
     /// Per-camera calibration (DNG CameraCalibration1/2/3), `rows x rows` stored row-major in `values`.
+    /// Empty when the file's calibration signature does not match its profile's, which means the
+    /// matrices do not apply.
     pub calibration: Vec<ColorMatrix>,
     /// DNG AnalogBalance.
     pub analog_balance: Vec<f32>,

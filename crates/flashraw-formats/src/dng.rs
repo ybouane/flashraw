@@ -250,6 +250,17 @@ struct Calibration {
     camera: Option<Vec<f64>>,
 }
 
+/// Whether the file's CameraCalibration matrices go with its colour matrices: the DNG
+/// specification applies them only when CameraCalibrationSignature equals
+/// ProfileCalibrationSignature (an absent tag is an empty string).
+fn camera_calibration_applies(ifd0: &Ifd) -> bool {
+    let signature = |tag| {
+        let b = ifd0.get(tag).map(|e| e.bytes()).unwrap_or_default();
+        b.split(|&c| c == 0).next().unwrap_or_default()
+    };
+    signature(tags::CAMERA_CALIBRATION_SIGNATURE) == signature(tags::PROFILE_CALIBRATION_SIGNATURE)
+}
+
 /// The profile's calibrations (ColorMatrix1/2/3 with their illuminants and
 /// CameraCalibration1/2/3), or the database matrices when the file has none.
 fn calibrations(ifd0: &Ifd, raw: &Ifd, order: ByteOrder, cm: &ColorMatrices) -> Vec<Calibration> {
@@ -258,6 +269,7 @@ fn calibrations(ifd0: &Ifd, raw: &Ifd, order: ByteOrder, cm: &ColorMatrices) -> 
         (tags::COLOR_MATRIX2, tags::CALIBRATION_ILLUMINANT2, tags::CAMERA_CALIBRATION2, tags::ILLUMINANT_DATA2),
         (tags::COLOR_MATRIX3, tags::CALIBRATION_ILLUMINANT3, tags::CAMERA_CALIBRATION3, tags::ILLUMINANT_DATA3),
     ];
+    let applies = camera_calibration_applies(ifd0);
     let mut out = Vec::new();
     for (mtag, itag, ctag, dtag) in sets {
         let Some(m) = ifd0.get(mtag).or_else(|| raw.get(mtag)) else { continue };
@@ -273,8 +285,11 @@ fn calibrations(ifd0: &Ifd, raw: &Ifd, order: ByteOrder, cm: &ColorMatrices) -> 
         } else {
             Illuminant(code.min(u16::MAX as u32) as u16).temperature().map(f64::from)
         };
-        let camera =
-            ifd0.get(ctag).map(|e| e.f64s()).filter(|v| v.len() == rows * rows && v.iter().all(|x| x.is_finite()));
+        let camera = ifd0
+            .get(ctag)
+            .filter(|_| applies)
+            .map(|e| e.f64s())
+            .filter(|v| v.len() == rows * rows && v.iter().all(|x| x.is_finite()));
         out.push(Calibration { temperature, rows, color, camera });
     }
     if out.is_empty() {
@@ -734,7 +749,7 @@ fn parse_raw<'a>(
         (tags::CAMERA_CALIBRATION2, tags::CALIBRATION_ILLUMINANT2),
         (tags::CAMERA_CALIBRATION3, tags::CALIBRATION_ILLUMINANT3),
     ] {
-        if let Some(m) = ifd0.get(mtag) {
+        if let Some(m) = ifd0.get(mtag).filter(|_| camera_calibration_applies(ifd0)) {
             let v = m.f32s();
             let n = (v.len() as f64).sqrt() as usize;
             if n * n == v.len() && n >= 3 {
@@ -1717,6 +1732,28 @@ mod tests {
         }
         assert_eq!(interleaved_pos(5, 8, 1), 5);
         assert_eq!(interleaved_pos(9, 8, 2), 9);
+    }
+
+    #[test]
+    fn camera_calibration_needs_matching_signatures() {
+        let calibration = |signatures: &[(u16, &[u8])]| {
+            let mut d = u16_dng(false);
+            d.srationals(tags::COLOR_MATRIX1, &IDENTITY);
+            d.shorts(tags::CALIBRATION_ILLUMINANT1, &[21]);
+            d.srationals(tags::CAMERA_CALIBRATION1, &[0.5, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.5]);
+            for (tag, text) in signatures {
+                d.raw(*tag, 2, text.to_vec());
+            }
+            let f = d.build();
+            open_dng(&f).unwrap().frame_info().color_matrices.calibration.len()
+        };
+        assert_eq!(calibration(&[]), 1);
+        let camera = tags::CAMERA_CALIBRATION_SIGNATURE;
+        let profile = tags::PROFILE_CALIBRATION_SIGNATURE;
+        assert_eq!(calibration(&[(camera, b"com.adobe\0"), (profile, b"com.adobe\0")]), 1);
+        assert_eq!(calibration(&[(camera, b"one\0"), (profile, b"another\0")]), 0);
+        assert_eq!(calibration(&[(camera, b"one\0")]), 0);
+        assert_eq!(calibration(&[(profile, b"\0")]), 1);
     }
 
     /// The shape of iPhone 18 Pro Max ProRAW: 10 bits stated, a 16-bit JPEG XL codestream whose

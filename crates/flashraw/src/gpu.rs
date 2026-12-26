@@ -916,6 +916,8 @@ async fn run(
         white_level: info.white_level.clone(),
         white_balance: info.white_balance,
         white_balance_applied: info.white_balance_applied,
+        // Any other balance than the camera's runs on the CPU.
+        white_balance_ignored: None,
         color_matrices: info.color_matrices.clone(),
         orientation: if base.applies_orientation() { Orientation::Normal } else { info.orientation },
         metadata: raw.metadata().clone(),

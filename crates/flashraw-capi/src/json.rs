@@ -140,6 +140,7 @@ pub fn frame(f: &RawFrame) -> Value {
         "white_level": f.white_level,
         "white_balance": f.white_balance,
         "white_balance_applied": f.white_balance_applied,
+        "white_balance_ignored": f.white_balance_ignored,
         "color_matrices": f.color_matrices,
         "orientation": f.orientation.exif(),
         "stats": f.stats,

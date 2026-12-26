@@ -275,6 +275,11 @@ pub struct RawFrame {
     /// outputs then develop with unit multipliers; consumers of raw outputs must not apply
     /// `white_balance` again.
     pub white_balance_applied: bool,
+    /// Why [`crate::DecodeOptions::white_balance`] or
+    /// [`crate::DecodeOptions::white_balance_multipliers`] asked for another balance than the
+    /// camera's and this decode kept the camera's; `None` when the request was followed. The
+    /// frame is otherwise complete (this is not one of the [`RawFrame::warnings`]).
+    pub white_balance_ignored: Option<&'static str>,
     /// Colour calibration of the camera.
     pub color_matrices: ColorMatrices,
     /// Orientation still to apply for display; [`Orientation::Normal`] for the display

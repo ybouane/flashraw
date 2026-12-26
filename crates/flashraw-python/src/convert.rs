@@ -508,6 +508,7 @@ pub fn frame(f: &RawFrame, requested_backend: &str) -> Value {
             "opcodes": s.opcodes,
         },
         "source": f.source.name(),
+        "white_balance_ignored": f.white_balance_ignored,
         "tone_hint": f.tone_hint.as_ref().map(|t| json!({ "exposure": num(t.exposure), "curve": t.curve })),
         "lens_correction": f.lens_correction.as_ref().map(lens_report),
         "opcode_status": f.opcodes.iter().map(|o| json!({

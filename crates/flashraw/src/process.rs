@@ -114,32 +114,58 @@ fn camera4_from_srgb(cm: &ColorMatrices) -> Option<[[f64; 3]; 4]> {
 /// reciprocal camera response to white, for files that record no white balance.
 pub fn camera4_daylight_wb(cm: &ColorMatrices) -> Option<[f32; 4]> {
     let m = cm.preferred().filter(|m| m.rows == 4)?;
-    m.multipliers_for([1.0; 3])?.try_into().ok()
+    daylight_multipliers(cm, m)?.try_into().ok()
 }
 
-/// Whether the white balance of a frame can be replaced: a three-colour mosaic the camera did not
-/// balance, not Foveon.
-fn wb_replaceable(info: &FrameInfo) -> bool {
-    !info.white_balance_applied
-        && info.layout != SensorLayout::Foveon
-        && info.cfa.is_some_and(|p| p.four_colour_order().is_none())
+/// The multipliers that make D65 neutral in camera space: the reciprocal of
+/// `AnalogBalance x CameraCalibration x ColorMatrix x white` (the DNG mapping from XYZ to the
+/// camera), with the calibration of the illuminant of `m`. `None` when a response is not
+/// positive.
+fn daylight_multipliers(cm: &ColorMatrices, m: &ColorMatrix) -> Option<Vec<f32>> {
+    let mut response = m.camera_response([1.0; 3]);
+    let n = response.len();
+    let calibration =
+        cm.calibration.iter().find(|c| c.illuminant == m.illuminant && c.rows as usize == n && c.values.len() == n * n);
+    if let Some(cc) = calibration {
+        response = cc.values.chunks_exact(n).map(|row| row.iter().zip(&response).map(|(a, b)| a * b).sum()).collect();
+    }
+    if cm.analog_balance.len() == n {
+        response.iter_mut().zip(&cm.analog_balance).for_each(|(v, g)| *v *= g);
+    }
+    response.iter().all(|v| v.is_finite() && *v > 1e-6).then(|| response.iter().map(|v| 1.0 / v).collect())
+}
+
+/// Why the white balance of a frame cannot be replaced; `None` when it can: a three-colour
+/// mosaic or three colours per pixel that the camera did not balance, not Foveon.
+pub(crate) fn wb_fixed(info: &FrameInfo) -> Option<&'static str> {
+    if info.white_balance_applied {
+        Some("the camera already balanced the samples")
+    } else if info.layout == SensorLayout::Foveon {
+        Some("Foveon sensors keep the camera's balance")
+    } else {
+        match info.cfa {
+            Some(p) if p.four_colour_order().is_some() => Some("four-colour sensors keep the camera's balance"),
+            None if info.cpp != 3 => Some("the file does not have three colour channels"),
+            _ => None,
+        }
+    }
 }
 
 /// Daylight (D65) multipliers of a frame from its colour matrix (`WhiteBalanceMode::Daylight`),
 /// `None` where the balance cannot be replaced or the file has no 3-row matrix.
 pub(crate) fn daylight_white_balance(info: &FrameInfo) -> Option<[f32; 4]> {
-    if !wb_replaceable(info) {
+    if wb_fixed(info).is_some() {
         return None;
     }
     let m = info.color_matrices.preferred().filter(|m| m.rows == 3)?;
-    let v = m.multipliers_for([1.0; 3])?;
+    let v = daylight_multipliers(&info.color_matrices, m)?;
     explicit_white_balance(info, [v[0], v[1], v[2]])
 }
 
 /// Explicit red, green and blue multipliers (green normalised to 1) as the four multipliers of a
 /// frame; `None` where the balance cannot be replaced.
 pub(crate) fn explicit_white_balance(info: &FrameInfo, m: [f32; 3]) -> Option<[f32; 4]> {
-    wb_replaceable(info).then(|| [m[0] / m[1], 1.0, m[2] / m[1], 1.0])
+    wb_fixed(info).is_none().then(|| [m[0] / m[1], 1.0, m[2] / m[1], 1.0])
 }
 
 /// Measure per-position black levels from masked (optical black) areas.
@@ -501,23 +527,21 @@ impl ReconModel {
     }
 }
 
-/// Means per colour of the 6x6 blocks of a colour filter array frame (a multiple of the Bayer
-/// and X-Trans periods), without the blocks that hold a sample at or above `clip`.
+/// Means per colour of the 6x6 blocks of a frame (a multiple of the Bayer and X-Trans periods),
+/// a colour filter array or three colours per pixel, without the blocks that hold a sample at
+/// or above `clip`.
 fn block_means(img: &RawImage, info: &FrameInfo, origin: (u32, u32), clip: f32) -> Option<Vec<[f32; 3]>> {
-    let cfa = info.cfa?;
-    if img.cpp != 1
-        || info.white_balance_applied
-        || cfa.four_colour_order().is_some()
-        || info.layout == SensorLayout::Foveon
-        || 6 % cfa.width() != 0
-        || 6 % cfa.height() != 0
+    let cpp = img.cpp as usize;
+    if wb_fixed(info).is_some()
+        || cpp != if info.cfa.is_some() { 1 } else { 3 }
+        || info.cfa.is_some_and(|p| 6 % p.width() != 0 || 6 % p.height() != 0)
     {
         return None;
     }
     let k = normalizer(img, info, origin);
     let (w, h) = (img.width as usize, img.height as usize);
     let (ox, oy) = k.origin;
-    let mut rows = vec![vec![0f32; w]; 6];
+    let mut rows = vec![vec![0f32; w * cpp]; 6];
     let mut blocks: Vec<[f32; 3]> = Vec::new();
     for by in 0..h / 6 {
         for (i, r) in rows.iter_mut().enumerate() {
@@ -526,8 +550,11 @@ fn block_means(img: &RawImage, info: &FrameInfo, origin: (u32, u32), clip: f32) 
         for bx in 0..w / 6 {
             let (mut sum, mut n, mut clipped) = ([0f32; 3], [0f32; 3], false);
             for (i, r) in rows.iter().enumerate() {
-                for (j, &v) in r[bx * 6..bx * 6 + 6].iter().enumerate() {
-                    let c = k.chan[cfa.color_at(bx * 6 + j + ox, by * 6 + i + oy) as usize] as usize;
+                for (j, &v) in r[bx * 6 * cpp..(bx + 1) * 6 * cpp].iter().enumerate() {
+                    let c = match info.cfa {
+                        Some(cfa) => k.chan[cfa.color_at(bx * 6 + j + ox, by * 6 + i + oy) as usize] as usize,
+                        None => j % 3,
+                    };
                     if c < 3 {
                         sum[c] += v;
                         n[c] += 1.0;
@@ -543,6 +570,17 @@ fn block_means(img: &RawImage, info: &FrameInfo, origin: (u32, u32), clip: f32) 
     Some(blocks)
 }
 
+/// Why [`auto_white_balance`] gave no balance for a frame.
+pub(crate) fn auto_wb_unavailable(info: &FrameInfo) -> &'static str {
+    wb_fixed(info).unwrap_or_else(|| {
+        if info.cfa.is_some_and(|p| 6 % p.width() != 0 || 6 % p.height() != 0) {
+            "automatic balance does not cover this colour filter pattern"
+        } else {
+            "too few near-neutral areas to estimate it"
+        }
+    })
+}
+
 /// How far a rebuilt pixel far above white moves towards white ([`Highlights::Reconstruct`]):
 /// by `RECON_ROLLOFF` of the share above white (an eighth of the way at twice white).
 const RECON_ROLLOFF: f32 = 0.25;
@@ -551,15 +589,15 @@ const RECON_ROLLOFF: f32 = 0.25;
 /// fading a pixel to white; it is fully white at 1, the sensor's saturation.
 const NEUTRAL_START: f32 = 0.95;
 
-/// Automatic white balance of a colour filter array frame: starting from `start` (the
+/// Automatic white balance of a colour frame: starting from `start` (the
 /// camera's multipliers), refine them over the near-neutral areas. The frame is cut into 6x6
 /// blocks (a multiple of the Bayer and X-Trans periods) and each block's mean per colour is
 /// balanced with the current multipliers; the blocks that are mid-tone (green between 5 % and
 /// 80 % of the white level), unclipped and near neutral (red and blue within 30 % of green)
 /// then pull the multipliers so that their means are equal, three times over. Coloured areas
 /// that dominate the scene do not take part, and the result stays within a factor of two of
-/// `start`. `None` when the frame is not a three-colour mosaic that still needs balancing, or
-/// fewer than 200 blocks are near neutral.
+/// `start`. `None` when the frame's balance cannot be replaced ([`wb_fixed`]), or fewer than
+/// 200 blocks are near neutral.
 pub(crate) fn auto_white_balance(
     img: &RawImage,
     info: &FrameInfo,
@@ -2480,10 +2518,43 @@ mod tests {
         // The camera response to D65 times the multipliers is equal in every channel.
         let r = cm.multipliers_for([1.0; 3]).unwrap();
         assert!((wb[0] - r[0] / r[1]).abs() < 1e-5 && (wb[2] - r[2] / r[1]).abs() < 1e-5 && wb[1] == 1.0);
+        // DNG CameraCalibration (of the matrix's illuminant) and AnalogBalance scale the camera
+        // response, so their reciprocal scales the multipliers.
+        let cc = vec![0.5, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.8];
+        info.color_matrices.calibration.push(ColorMatrix::new(Illuminant(17), 3, vec![9.0; 9]).unwrap());
+        info.color_matrices.calibration.push(ColorMatrix::new(Illuminant::D65, 3, cc).unwrap());
+        info.color_matrices.analog_balance = vec![1.0, 2.0, 1.0];
+        let scaled = daylight_white_balance(&info).unwrap();
+        assert!((scaled[0] - wb[0] * 4.0).abs() < 1e-4 && (scaled[2] - wb[2] * 2.5).abs() < 1e-4, "{scaled:?}");
         // Camera-balanced frames keep their own balance.
         info.white_balance_applied = true;
         assert_eq!(daylight_white_balance(&info), None);
         assert_eq!(explicit_white_balance(&info, [1.0, 1.0, 1.0]), None);
+    }
+
+    #[test]
+    fn white_balance_applies_to_three_colours_per_pixel() {
+        // A linear file: a neutral surface that the start balance (2.0, 1.5) gets wrong.
+        let (w, h) = (192u32, 192u32);
+        let mut img = RawImage::new_u16(w, h, 3, &Limits::default()).unwrap();
+        for px in img.u16_mut().chunks_exact_mut(3) {
+            px.copy_from_slice(&[1000, 2200, 1375]);
+        }
+        let mut info = FrameInfo::new(w, h, 12);
+        info.cpp = 3;
+        info.layout = SensorLayout::Linear;
+        info.black_level = BlackLevel::uniform(0.0);
+        info.white_level = WhiteLevel::uniform(4000);
+        assert_eq!(explicit_white_balance(&info, [3.0, 2.0, 4.0]), Some([1.5, 1.0, 2.0, 1.0]));
+        let wb = auto_white_balance(&img, &info, (0, 0), [2.0, 1.0, 1.5, 1.0]).unwrap();
+        assert!((wb[0] - 2.2).abs() < 0.01 && (wb[2] - 1.6).abs() < 0.01, "{wb:?}");
+        // Monochrome and camera-balanced data have nothing to replace.
+        info.cpp = 1;
+        assert_eq!(wb_fixed(&info), Some("the file does not have three colour channels"));
+        info.cpp = 3;
+        info.white_balance_applied = true;
+        assert_eq!(explicit_white_balance(&info, [1.0, 1.0, 1.0]), None);
+        assert_eq!(auto_white_balance(&img, &info, (0, 0), [2.0, 1.0, 1.5, 1.0]), None);
     }
 
     #[test]

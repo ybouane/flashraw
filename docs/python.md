@@ -100,6 +100,7 @@ frozen dataclass. Everything is plain data: `dataclasses.asdict(m)` gives JSON-r
 | `cfa`, `layout` | `CfaPattern` (`pattern`, `width`, `height`, `color_at(x, y)`), `"bayer"`, `"x-trans"`, `"monochrome"`, `"linear"`, ... |
 | `black_level`, `white_level`, `white_balance` | `BlackLevel` (repeating pattern, per-row/column deltas, `mean`, `at(x, y)`), white level per colour, as-shot multipliers |
 | `white_balance_applied` | `True` when the camera already applied `white_balance` to the samples (Sony lossless YCbCr M/S, Nikon sNEF): RGB outputs develop with unit multipliers; do not apply it again to raw outputs |
+| `white_balance_ignored` | why `white_balance` or `white_balance_multipliers` was not followed and the camera's balance was kept, else `None` |
 | `color_matrices` | `color`, `forward`, `calibration` (`ColorMatrix` with `illuminant`, `temperature`, `as_array()`), `analog_balance`, `source` |
 | `previews` | `PreviewInfo` for every embedded preview/thumbnail |
 | `dng_version`, `dng`, `opcodes` | DNG version, rendering hints (`baseline_exposure`, `as_shot_neutral`, `default_user_crop`, `noise_profile`, profile tags, ...), DNG opcodes with WarpRectilinear / FixVignetteRadial parameters |

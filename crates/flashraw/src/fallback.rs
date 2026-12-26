@@ -93,6 +93,9 @@ pub(crate) fn preview_frame(raw: &FlashRaw<'_>, opts: &DecodeOptions, cause: Err
         white_level: WhiteLevel::uniform(255),
         white_balance: None,
         white_balance_applied: false,
+        white_balance_ignored: (opts.white_balance != crate::WhiteBalanceMode::AsShot
+            || opts.white_balance_multipliers.is_some())
+        .then_some("the embedded preview keeps the camera's rendering"),
         color_matrices: ColorMatrices::default(),
         orientation,
         metadata: raw.metadata().clone(),

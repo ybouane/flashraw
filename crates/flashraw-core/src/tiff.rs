@@ -120,6 +120,8 @@ pub mod tags {
     pub const CAMERA_CALIBRATION1: u16 = 0xC623;
     pub const CAMERA_CALIBRATION2: u16 = 0xC624;
     pub const ANALOG_BALANCE: u16 = 0xC627;
+    pub const CAMERA_CALIBRATION_SIGNATURE: u16 = 0xC6F3;
+    pub const PROFILE_CALIBRATION_SIGNATURE: u16 = 0xC6F4;
     pub const AS_SHOT_NEUTRAL: u16 = 0xC628;
     pub const AS_SHOT_WHITE_XY: u16 = 0xC629;
     pub const BASELINE_EXPOSURE: u16 = 0xC62A;

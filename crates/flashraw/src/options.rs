@@ -342,14 +342,17 @@ pub enum WhiteBalanceMode {
     /// frame (6x6 blocks that are mid-tone and have red and blue within 30 % of green, after
     /// the current balance), so that their means are equal; coloured areas that dominate the
     /// scene do not take part and the result stays within a factor of two of the camera's. A
-    /// simple estimate, not a substitute for a grey card. Frames the camera already balanced,
-    /// four-colour and Foveon sensors, files without a colour filter array and frames with too
-    /// few near-neutral areas keep the as-shot balance. CPU only (the GPU backend decodes on
-    /// the CPU for it).
+    /// simple estimate, not a substitute for a grey card. It works on colour filter arrays and
+    /// on three colours per pixel (linear DNG, sRAW). Frames the camera already balanced,
+    /// four-colour, Foveon and monochrome sensors and frames with too few near-neutral areas
+    /// keep the as-shot balance ([`crate::RawFrame::white_balance_ignored`] says why). CPU
+    /// only (the GPU backend decodes on the CPU for it).
     Auto,
-    /// Daylight (D65) from the file's colour matrix: the neutral that the matrix maps to
-    /// equal red, green and blue. Files without a usable matrix, frames the camera already
-    /// balanced and files without a colour filter array keep the as-shot balance.
+    /// Daylight (D65) from the file's colour calibration: the neutral that equals red, green
+    /// and blue after the colour matrix and, in DNGs, CameraCalibration and AnalogBalance.
+    /// Files without a usable matrix, frames the camera already balanced and four-colour,
+    /// Foveon and monochrome sensors keep the as-shot balance
+    /// ([`crate::RawFrame::white_balance_ignored`] says why).
     Daylight,
 }
 
@@ -462,8 +465,9 @@ pub struct DecodeOptions {
     pub white_balance: WhiteBalanceMode,
     /// Explicit red, green and blue multipliers of the camera RGB (green is normalised to 1),
     /// replacing `white_balance`. Values must be positive and finite or the decode fails with
-    /// `Error::InvalidArgument`. Frames the camera already balanced, four-colour sensors and
-    /// Foveon keep their own balance. CPU only. Default: none.
+    /// `Error::InvalidArgument`. Frames the camera already balanced, four-colour, Foveon and
+    /// monochrome sensors keep their own balance
+    /// ([`crate::RawFrame::white_balance_ignored`] says why). CPU only. Default: none.
     pub white_balance_multipliers: Option<[f32; 3]>,
     /// Smoothing of the edge-aware demosaic. Default: [`NoiseReduction::Auto`].
     pub noise_reduction: NoiseReduction,

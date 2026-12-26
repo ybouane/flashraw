@@ -481,6 +481,7 @@ pub fn frame(f: &RawFrame, requested_backend: &str) -> Value {
         "whiteLevel": white(&f.white_level),
         "whiteBalance": wb(f.white_balance),
         "whiteBalanceApplied": f.white_balance_applied,
+        "whiteBalanceIgnored": f.white_balance_ignored,
         "colorMatrices": colors(&f.color_matrices),
         "orientation": f.orientation.exif(),
         "toneHint": f.tone_hint.as_ref().map(|t| json!({ "exposure": num(t.exposure), "curve": t.curve })),

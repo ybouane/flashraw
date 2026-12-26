@@ -482,6 +482,9 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             for note in frame.lens_correction.iter().flat_map(|r| &r.notes) {
                 eprintln!("lens correction: {note}");
             }
+            if let Some(why) = frame.white_balance_ignored {
+                eprintln!("white balance: kept the camera's: {why}");
+            }
             let fmt = format
                 .or_else(|| out.extension().map(|e| e.to_string_lossy().to_lowercase()))
                 .unwrap_or_else(|| "raw".into());
@@ -495,6 +498,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                     serde_json::json!({"width": frame.width, "height": frame.height, "cpp": frame.cpp, "stats": frame.stats,
                         "color_space": frame.color_space.name(), "icc_profile_bytes": frame.icc_profile().map(<[u8]>::len),
                         "white_balance": frame.white_balance, "white_balance_applied": frame.white_balance_applied,
+                        "white_balance_ignored": frame.white_balance_ignored,
                         "source": frame.source.name(), "incomplete": frame.is_incomplete(), "warnings": output::warnings_json(frame.warnings()),
                         "lens_correction": frame.lens_correction.as_ref().map(output::lens_report_json),
                         "opcodes": frame.opcodes})

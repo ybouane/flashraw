@@ -792,6 +792,7 @@ impl<'a> FlashRaw<'a> {
         let mut frame_info_for_post = info.clone();
         frame_info_for_post.black_level = black.clone();
         let mut float_scaled: Option<f32> = None;
+        let mut white_balance_ignored: Option<&'static str> = None;
         let (width, height, cpp, data) = match opts.output {
             OutputFormat::RawU16 => match img.data {
                 PixelData::U16(v) => (img.width, img.height, img.cpp, RawPixelData::U16(v)),
@@ -877,19 +878,22 @@ impl<'a> FlashRaw<'a> {
                             "white_balance_multipliers must be positive and finite".into(),
                         ));
                     }
-                    if let Some(wb) = process::explicit_white_balance(&frame_info_for_post, m) {
-                        params.wb = wb;
-                        params.dm_wb = wb;
+                    match process::explicit_white_balance(&frame_info_for_post, m) {
+                        Some(wb) => (params.wb, params.dm_wb) = (wb, wb),
+                        None => white_balance_ignored = process::wb_fixed(&frame_info_for_post),
                     }
                 } else if opts.white_balance == WhiteBalanceMode::Daylight {
-                    if let Some(wb) = process::daylight_white_balance(&frame_info_for_post) {
-                        params.wb = wb;
-                        params.dm_wb = wb;
+                    match process::daylight_white_balance(&frame_info_for_post) {
+                        Some(wb) => (params.wb, params.dm_wb) = (wb, wb),
+                        None => {
+                            white_balance_ignored =
+                                process::wb_fixed(&frame_info_for_post).or(Some("the file has no usable colour matrix"))
+                        }
                     }
                 } else if opts.white_balance == WhiteBalanceMode::Auto {
-                    if let Some(wb) = process::auto_white_balance(&img, &frame_info_for_post, origin, params.wb) {
-                        params.wb = wb;
-                        params.dm_wb = wb;
+                    match process::auto_white_balance(&img, &frame_info_for_post, origin, params.wb) {
+                        Some(wb) => (params.wb, params.dm_wb) = (wb, wb),
+                        None => white_balance_ignored = Some(process::auto_wb_unavailable(&frame_info_for_post)),
                     }
                 }
                 if opts.highlights == Highlights::Reconstruct {
@@ -1085,6 +1089,7 @@ impl<'a> FlashRaw<'a> {
             },
             white_balance: info.white_balance,
             white_balance_applied: info.white_balance_applied,
+            white_balance_ignored,
             color_matrices: info.color_matrices.clone(),
             orientation: if opts.output.applies_orientation() { Orientation::Normal } else { info.orientation },
             metadata: self.metadata().clone(),

@@ -723,14 +723,14 @@ export interface DecodeOptions {
   tone?: 'auto' | 'linear' | 'standard';
   /**
    * White balance of RGB outputs. `as-shot` (default) uses the camera's balance; `daylight` is D65
-   * from the file's colour matrix; `auto` refines
+   * from the file's colour calibration; `auto` refines
    * the camera's balance over the near-neutral areas of the frame (CPU only: the WebGPU build falls back to
    * the CPU for it).
    */
   whiteBalance?: 'as-shot' | 'auto' | 'daylight';
   /**
    * `[red, green, blue]` multipliers of the camera RGB, replacing `whiteBalance` (three-colour
-   * sensors; CPU only: the WebGPU build falls back to the CPU for it).
+   * sensors and linear files; CPU only: the WebGPU build falls back to the CPU for it).
    */
   whiteBalanceMultipliers?: [number, number, number];
   /**
@@ -942,6 +942,11 @@ export interface FrameFields<O extends OutputFormat = OutputFormat> {
   whiteBalance: [number, number, number, number] | null;
   /** See `RawMetadata.whiteBalanceApplied`. */
   whiteBalanceApplied: boolean;
+  /**
+   * Why `whiteBalance` or `whiteBalanceMultipliers` was not followed and the camera's balance was
+   * kept (for example on a Foveon sensor); `null` when it was.
+   */
+  whiteBalanceIgnored: string | null;
   colorMatrices: ColorMatrices;
   /** Orientation still to apply (always 1 for rgba8 and rgb16, which are already oriented). */
   orientation: Orientation;
@@ -993,6 +998,11 @@ export declare class DecodedFrame<O extends OutputFormat = OutputFormat, S exten
   readonly whiteBalance: [number, number, number, number] | null;
   /** See `RawMetadata.whiteBalanceApplied`. */
   readonly whiteBalanceApplied: boolean;
+  /**
+   * Why `whiteBalance` or `whiteBalanceMultipliers` was not followed and the camera's balance was
+   * kept (for example on a Foveon sensor); `null` when it was.
+   */
+  readonly whiteBalanceIgnored: string | null;
   readonly colorMatrices: ColorMatrices;
   readonly orientation: Orientation;
   readonly backend: BackendReport;
@@ -1053,6 +1063,11 @@ export declare class GpuFrame<O extends GpuOutputFormat = GpuOutputFormat> {
   readonly whiteBalance: [number, number, number, number] | null;
   /** See `RawMetadata.whiteBalanceApplied`. */
   readonly whiteBalanceApplied: boolean;
+  /**
+   * Why `whiteBalance` or `whiteBalanceMultipliers` was not followed and the camera's balance was
+   * kept (for example on a Foveon sensor); `null` when it was.
+   */
+  readonly whiteBalanceIgnored: string | null;
   readonly colorMatrices: ColorMatrices;
   readonly orientation: Orientation;
   readonly backend: BackendReport;
