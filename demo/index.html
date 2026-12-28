@@ -156,7 +156,7 @@
             <label for="file-input" class="btn btn-primary btn-lg">Choose a RAW file</label>
             <button type="button" class="btn btn-outline btn-lg" id="sample-btn" data-src="/samples/canon-eos-r5-mark-ii.cr3" data-name="canon-eos-r5-mark-ii.cr3">Try a sample</button>
           </div>
-          <p class="dz-note">Your file never leaves your device. The decoder (≈890 KiB) loads in the background as soon as the page appears. The sample is a 7.6 MB
+          <p class="dz-note">Your file never leaves your device. The decoder (≈1.1 MiB) loads in the background as soon as the page appears. The sample is a 7.6 MB
             C-RAW CR3 from a Canon EOS R5 Mark II, from <a href="https://raw.pixls.us/">raw.pixls.us</a> (CC0).</p>
         </div>
         <svg class="dz-art" viewBox="0 0 160 160" aria-hidden="true">
@@ -316,7 +316,7 @@
       <ul class="facts" aria-label="Key facts">
         <li><strong>~40</strong><span>RAW formats; 2,008 of the 2,016 raw.pixls.us samples decode</span></li>
         <li><strong>12–22×</strong><span>faster than LibRaw from RAW to display RGB</span></li>
-        <li><strong>890<small> KiB</small></strong><span>of WebAssembly (brotli) for all of it, in the browser</span></li>
+        <li><strong>1.1<small> MiB</small></strong><span>of WebAssembly (brotli) for all of it, in the browser</span></li>
       </ul>
     </div>
   </section>
@@ -344,7 +344,7 @@
             <li><strong>Memory-safe Rust</strong>: parsers of untrusted files cannot overflow buffers or use freed memory</li>
             <li>Bounds-checked parsing, checked offset arithmetic, IFD loop and depth tracking</li>
             <li>Allocation <strong>limits</strong> checked before allocating</li>
-            <li><strong>15 fuzz targets</strong> in the repository, run locally; an explicit truncation policy, never silent garbage</li>
+            <li><strong>17 fuzz targets</strong> in the repository, run locally; an explicit truncation policy, never silent garbage</li>
           </ul>
         </article>
         <article class="pillar">

@@ -114,7 +114,7 @@ display renderer.
 `dist/` is a static site; deploy it anywhere. It needs two things from the host:
 
 - `.wasm` served as `application/wasm` (all common hosts do), and compression (brotli/gzip)
-  for `.wasm`, `.js`, `.css`, `.html`: the decoder is ~890 KiB brotli, ~1.2 MiB gzip, 3.4 MiB raw.
+  for `.wasm`, `.js`, `.css`, `.html`: the decoder is ~1.1 MiB brotli, ~1.45 MiB gzip, 4.6 MiB raw.
 - The cross-origin isolation headers below (optional but recommended).
 
 Only one `.wasm` is ever downloaded per visit (plus the JPEG XL variant when a JPEG XL DNG is
@@ -180,8 +180,7 @@ Ready-made configs:
   `zlib.brotliCompressSync`) to `<file>.br` before publishing, and serve the `.br` file with
   `Content-Encoding: br` to clients whose `Accept-Encoding` contains `br` (a `map` on the header
   plus a `rewrite ... break` in an `if`, `gzip off` in that branch, `default_type` set per
-  extension, `Vary: Accept-Encoding`). The threaded WASM goes from about 950 KB (a CDN's fast
-  brotli) to 745 KiB.
+  extension, `Vary: Accept-Encoding`). The threaded WASM is then about 1.1 MiB.
 - **Apache**: `Header always set Cross-Origin-Opener-Policy "same-origin"` and
   `Header always set Cross-Origin-Embedder-Policy "require-corp"` (mod_headers);
   `AddType application/wasm .wasm`.

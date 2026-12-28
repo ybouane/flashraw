@@ -103,11 +103,11 @@ async function run(name, launcher) {
       const el = document.querySelector('.speed-badge');
       return { text: el?.textContent.replace(/\s+/g, ' ').trim(), label: el?.getAttribute('aria-label'), href: el?.getAttribute('href') };
     });
-    b.text === '8.8–15×  faster than LibRaw  RAW → RGB · median'.replace(/\s+/g, ' ') && b.label === b.text && b.href === '#benchmarks'
+    b.text === '12–22×  faster than LibRaw  RAW → RGB · median'.replace(/\s+/g, ' ') && b.label === b.text && b.href === '#benchmarks'
       ? ok(`badge: "${b.text}" (aria-label identical, links to #benchmarks)`)
       : fail(`badge text/label mismatch: ${JSON.stringify(b)}`);
     const facts = await page.evaluate(() => document.querySelector('.facts')?.textContent ?? '');
-    facts.includes('8.8–15×') && !/\b9–15×/.test(await page.content()) ? ok('facts tile uses 8.8–15×, no stale 9–15×') : fail('stale "9–15×" or missing 8.8–15× in the facts tile');
+    facts.includes('12–22×') && !/\b8.8–15×/.test(await page.content()) ? ok('facts tile uses 12–22×, no stale 8.8–15×') : fail('stale "8.8–15×" or missing 12–22× in the facts tile');
   }
   // Keyboard focus on the visually hidden file input shows a ring on the "Choose a RAW file" label
   {
