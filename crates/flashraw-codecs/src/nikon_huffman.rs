@@ -16,8 +16,11 @@
 //! * Rows are decoded by a register-resident bit window (rows that provably stay inside the
 //!   data) or by the exact reader (everything near or after the end).
 //! * Large single-table streams may be entropy-decoded in speculative chunks (`crate::par_entropy`).
+//! * The second table of lossy files gives every sample the same number of bits but for rare large
+//!   differences ([`EvenTable`]). Readers in the wrong place never fall into step there, and need not:
+//!   the exceptions are found directly, which gives the exact first bit of every row.
 
-use crate::par_entropy::{self, EndCheck, SymbolStream};
+use crate::par_entropy::{self, COARSE, EndCheck, LANES, SymbolStream};
 use flashraw_core::bytes::ByteOrder;
 use flashraw_core::{Error, Result, par};
 
@@ -49,6 +52,8 @@ struct FastTab {
     fused: Box<[u32; 1 << FUSED_BITS]>,
     /// Largest `code plus difference bits` over all table entries.
     max_bits: u32,
+    /// Every pattern of bits is a code that takes at least one.
+    complete: bool,
 }
 
 impl std::fmt::Debug for DirectHuff {
@@ -104,7 +109,8 @@ impl FastTab {
             let b = if n == 0 { 0 } else { (i as u32 >> (FUSED_BITS - clen - n)) & ((1 << n) - 1) };
             *slot = (symbol_diff(b, sym) as u16 as u32) | (clen + n) << 16;
         }
-        Some(FastTab { fused, max_bits })
+        let complete = direct.iter().all(|&e| e >> 8 != 0);
+        Some(FastTab { fused, max_bits, complete })
     }
 }
 
@@ -469,11 +475,303 @@ impl SymbolStream for DiffStream<'_> {
         *p += u64::from(bits.max(u32::from(!ok)));
         ok
     }
+    fn block_bits(&self) -> Option<u64> {
+        self.fast.complete.then_some(COARSE as u64 * u64::from(self.fast.max_bits))
+    }
+    #[inline]
+    fn blocks(&self, mut walks: [(&mut u64, &mut [u16; COARSE]); LANES]) {
+        let mut at = walks.each_ref().map(|(pos, _)| **pos);
+        for group in 0..COARSE / GROUP {
+            for (pos, (_, out)) in at.iter_mut().zip(&mut walks) {
+                let out = out[group * GROUP..].first_chunk_mut::<GROUP>().unwrap();
+                let mut w = window_at(self.data, *pos);
+                let mut used = 0u32;
+                for o in out {
+                    let e = self.fast.fused[(w >> (64 - FUSED_BITS)) as usize];
+                    if e & ESCAPE != 0 {
+                        *pos += u64::from(used);
+                        let (d, bits) = escape_sample(self.table, window_at(self.data, *pos));
+                        *pos += u64::from(bits);
+                        w = window_at(self.data, *pos);
+                        used = 0;
+                        *o = d;
+                    } else {
+                        let bits = e >> 16;
+                        w <<= bits;
+                        used += bits;
+                        *o = e as u16;
+                    }
+                }
+                *pos += u64::from(used);
+            }
+        }
+        for ((pos, _), at) in walks.into_iter().zip(at) {
+            *pos = at;
+        }
+    }
 }
 
-/// Rebuild the image from the differences recovered by speculation. Returns false when the
-/// geometry does not fit (the caller then decodes sequentially).
-fn rebuild_parallel<M>(vals: &par_entropy::Values, p: &PredictiveParams, out: &mut [u16], stride: usize, map: &M)
+/// Smallest chunk of a stream that is worth falling into step for, in bytes.
+const MIN_CHUNK: usize = 96 << 10;
+/// One sample in this many may be an exception.
+const MOST_EXCEPTIONS: usize = 8;
+/// Bytes searched for exceptions at a time.
+const PIECE: usize = 32 << 10;
+
+/// A table whose samples all take `length` bits, code and difference together, except those whose
+/// first `length` bits are all ones.
+struct EvenTable<'t> {
+    table: &'t DirectHuff,
+    fast: &'t FastTab,
+    length: u32,
+    /// The difference for each value of a sample's bits.
+    diffs: Vec<u16>,
+}
+
+impl<'t> EvenTable<'t> {
+    fn new(table: &'t DirectHuff) -> Option<Self> {
+        let fast = table.fast.as_ref()?;
+        let total = |e: u16| u32::from(e >> 8) + (u32::from(e) & 15).saturating_sub(u32::from(e & 0xff) >> 4);
+        let length = total(*table.direct.first()?);
+        if !(2..=FUSED_BITS.min(table.peek_bits)).contains(&length) {
+            return None;
+        }
+        let ones = (1usize << length) - 1;
+        let even = table.direct.iter().enumerate().all(|(i, &e)| {
+            let exception = i >> (table.peek_bits - length) == ones;
+            e != 0 && if exception { total(e) > length } else { total(e) == length }
+        });
+        if !even {
+            return None;
+        }
+        // Whatever bits follow a sample, its value must be the same: there is one entry for it.
+        let same_value = |entries: &[u32]| entries[0] & ESCAPE == 0 && entries.iter().all(|&e| e == entries[0]);
+        let mut by_sample = fast.fused.chunks_exact(1 << (FUSED_BITS - length));
+        if !by_sample.clone().take(ones).all(same_value) {
+            return None;
+        }
+        let diffs = by_sample.by_ref().map(|entries| entries[0] as u16).collect();
+        Some(EvenTable { table, fast, length, diffs })
+    }
+
+    /// The bits of the 8 bytes at `at` where `length` ones begin, first bit on top.
+    #[inline(always)]
+    fn ones(&self, data: &[u8], at: usize) -> u64 {
+        // Bit i stays set while the `run` bits from it on are all ones.
+        let mut held = u128::from(load_be64(data, at)) << 64 | u128::from(load_be64(data, at + 8));
+        let mut run = 1;
+        while run * 2 <= self.length {
+            held &= held << run;
+            run *= 2;
+        }
+        held &= held << (self.length - run);
+        (held >> 64) as u64
+    }
+
+    /// Whether `length` ones begin anywhere in the [`PIECE`] bytes at `at`, for each remainder of the bit
+    /// they begin at by `length`. Samples that follow one another without an exception share one.
+    fn remainders(&self, data: &[u8], at: usize) -> u32 {
+        let length = self.length as usize;
+        let mut by_word = [0u64; FUSED_BITS as usize];
+        // `at * 8` would not fit 32 bits in a large file.
+        let mut word = at % length * 8 % length;
+        for at in (at..at + PIECE).step_by(8) {
+            by_word[word] |= self.ones(data, at);
+            word = (word + 64) % length;
+        }
+        let mut found = 0;
+        for (word, mut starts) in by_word.into_iter().enumerate() {
+            while starts != 0 {
+                let bit = starts.leading_zeros();
+                found |= 1 << ((word + bit as usize) % length);
+                starts &= !(1 << (63 - bit));
+            }
+        }
+        found
+    }
+
+    /// The first exception among samples that follow one another from bit `pos`, before byte `end`.
+    fn exception(&self, data: &[u8], pos: u64, end: usize) -> Option<u64> {
+        let length = u64::from(self.length);
+        // Every `length`th bit from the top.
+        let step = (0..64).step_by(self.length as usize).fold(0u64, |all, bit| all | 1 << (63 - bit));
+        let mut at = (pos / 8) as usize;
+        // From a word's first bit to the first sample that begins in it.
+        let mut first = pos % 8;
+        while at < end {
+            let hit = self.ones(data, at) & step >> first;
+            if hit != 0 {
+                return Some(at as u64 * 8 + u64::from(hit.leading_zeros()));
+            }
+            at += 8;
+            first = (first + 64u64.div_ceil(length) * length - 64) % length;
+        }
+        None
+    }
+
+    /// Where each sample begins, for `samples` of them from bit `from` on; `None` when they do not end
+    /// within `span_bits`.
+    fn places(&self, data: &[u8], from: u64, samples: usize, span_bits: u64) -> Option<Places> {
+        let length = u64::from(self.length);
+        // No sample is shorter, so data this short cannot hold them.
+        if from + samples as u64 * length > span_bits {
+            return None;
+        }
+        let first = (from / 8) as usize;
+        let pieces: Vec<usize> = (first..span_bits.div_ceil(8) as usize).step_by(PIECE).collect();
+        let found = par::try_map(pieces, true, |at| self.remainders(data, at)).ok()?;
+        let mut places = Places { length, starts: vec![(0, from)] };
+        let (mut sample, mut pos) = (0, from);
+        'pieces: for (k, found) in found.into_iter().enumerate() {
+            let end = first + (k + 1) * PIECE;
+            while found >> (pos % length) & 1 != 0 {
+                // The first sample in this piece, or later in it.
+                let start = (end - PIECE) as u64 * 8;
+                let next = pos + start.saturating_sub(pos).div_ceil(length) * length;
+                let Some(place) = self.exception(data, next, end).filter(|&place| place < end as u64 * 8) else {
+                    break;
+                };
+                sample += ((place - pos) / length) as usize;
+                if sample >= samples {
+                    break 'pieces;
+                }
+                let (_, bits) = escape_sample(self.table, load_be64(data, (place / 8) as usize) << (place % 8));
+                sample += 1;
+                pos = place + u64::from(bits);
+                places.starts.push((sample, pos));
+                // Photos hold few. A list of millions would cost more than decoding in order.
+                if places.starts.len() > samples / MOST_EXCEPTIONS + 1024 {
+                    return None;
+                }
+            }
+        }
+        (places.of(samples) <= span_bits).then_some(places)
+    }
+
+    /// Decode a row that holds no exception; its bits and 8 bytes more are inside the data.
+    fn row<M: Fn(u16) -> u16>(&self, data: &[u8], mut pos: u64, seeds: [u16; 2], out: &mut [u16], map: &M) {
+        let [mut h0, mut h1] = seeds;
+        out[0] = map(h0);
+        out[1] = map(h1);
+        let length = self.length;
+        let diffs = &self.diffs[..1 << length];
+        let mask = diffs.len() - 1;
+        pos += 2 * u64::from(length);
+        let mut fours = out[2..].chunks_exact_mut(4);
+        for four in &mut fours {
+            let w = window_at(data, pos);
+            let d = |k: u32| diffs[(w >> (64 - k * length)) as usize & mask];
+            let a = h0.wrapping_add(d(1));
+            let b = h1.wrapping_add(d(2));
+            h0 = a.wrapping_add(d(3));
+            h1 = b.wrapping_add(d(4));
+            four[0] = map(a);
+            four[1] = map(b);
+            four[2] = map(h0);
+            four[3] = map(h1);
+            pos += 4 * u64::from(length);
+        }
+        for (k, o) in fours.into_remainder().iter_mut().enumerate() {
+            let h = if k % 2 == 0 { &mut h0 } else { &mut h1 };
+            *h = h.wrapping_add(diffs[(window_at(data, pos) >> (64 - length)) as usize]);
+            *o = map(*h);
+            pos += u64::from(length);
+        }
+    }
+}
+
+/// The first bit of every sample of an [`EvenTable`].
+struct Places {
+    length: u64,
+    /// After each exception: the next sample and its first bit.
+    starts: Vec<(usize, u64)>,
+}
+
+impl Places {
+    fn of(&self, sample: usize) -> u64 {
+        let (first, bit) = self.starts[self.starts.partition_point(|&(first, _)| first <= sample) - 1];
+        bit + (sample - first) as u64 * self.length
+    }
+}
+
+/// Decode an image whose table changes to an [`EvenTable`] at row `change`. `None`: decode sequentially.
+#[allow(clippy::too_many_arguments)]
+fn decode_even_after<M>(
+    src: &[u8],
+    p: &PredictiveParams,
+    change: usize,
+    even: &EvenTable<'_>,
+    out: &mut [u16],
+    stride: usize,
+    map: &M,
+    span_bits: u64,
+) -> Option<()>
+where
+    M: Fn(u16) -> u16 + Sync,
+{
+    let width = p.width;
+    let table = p.tables[0].1;
+    let total_bits = src.len() as u64 * 8;
+    let mut vpred = p.vpred;
+    // The rows before the change, from the part of the data they should fill, or all of it.
+    let samples = change * width;
+    let fast = table.fast.as_ref()?;
+    let expected = (u128::from(span_bits) * samples as u128 / (p.rows * width) as u128) as u64;
+    let spans = [(expected + expected / 4 + (512 << 13)).min(span_bits), span_bits];
+    let (values, bit) = spans.into_iter().find_map(|span_bits| {
+        let stream = DiffStream { data: src, table, fast, span_bits };
+        let chunk = ((span_bits / 8) as usize).div_ceil(par::threads() * LANES).max(32 << 10);
+        par_entropy::decode_to(&stream, samples, chunk)
+    })?;
+    let places = even.places(src, bit, (p.rows - change) * width, span_bits)?;
+
+    let before = PredictiveParams { width, rows: change, tables: &p.tables[..1], vpred };
+    let (top, rest) = out.split_at_mut(change * stride);
+    vpred = rebuild_parallel(&values, &before, top, stride, map);
+
+    let diff_at = |sample: usize| {
+        let at = places.of(sample);
+        escape_sample(even.table, load_be64(src, (at / 8) as usize) << (at % 8)).0
+    };
+    let rows = p.rows - change;
+    let mut seeds = Vec::with_capacity(rows);
+    for r in 0..rows {
+        let vp = &mut vpred[(change + r) & 1];
+        let before = *vp;
+        vp[0] = vp[0].wrapping_add(diff_at(r * width));
+        vp[1] = vp[1].wrapping_add(diff_at(r * width + 1));
+        seeds.push((before, *vp));
+    }
+    let used = (rows - 1) * stride + width;
+    let per_task = rows.div_ceil(par::threads() * 4).max(1);
+    par::for_each_row_chunk(&mut rest[..used], stride, per_task, true, |first, chunk| {
+        for (i, row) in chunk.chunks_mut(stride).enumerate() {
+            let r = first + i;
+            let (from, to) = (places.of(r * width), places.of((r + 1) * width));
+            let (mut above, seeds) = seeds[r];
+            let row = &mut row[..width];
+            if to - from == width as u64 * places.length && to + 128 <= total_bits {
+                even.row(src, from, seeds, row, map);
+            } else if from + (width as u64 + 1) * u64::from(even.fast.max_bits) + 128 <= total_bits {
+                row_windowed(src, from, even.table, even.fast, &mut above, row, map);
+            } else {
+                let mut bits = ExactBits { data: src, pos: from, dead: false, dead_row: None };
+                row_exact(&mut bits, even.table, &mut above, row, map);
+            }
+        }
+    });
+    Some(())
+}
+
+/// Rebuild the image from the differences recovered by speculation. Returns the vertical
+/// predictors for the rows that follow.
+fn rebuild_parallel<M>(
+    vals: &par_entropy::Values,
+    p: &PredictiveParams,
+    out: &mut [u16],
+    stride: usize,
+    map: &M,
+) -> [[u16; 2]; 2]
 where
     M: Fn(u16) -> u16 + Sync,
 {
@@ -507,9 +805,10 @@ where
             }
         }
     });
+    vpred
 }
 
-/// [`decode_predictive`] that may entropy-decode large single-table streams on all threads when
+/// [`decode_predictive`] that may entropy-decode large streams on all threads when
 /// `parallel` is set; output and result are identical. Returns the first row that ran past its data.
 /// `declared` is the payload length the container states (`src` may run on to the end of the file).
 pub fn decode_predictive_par<M>(
@@ -525,27 +824,36 @@ where
     M: Fn(u16) -> u16 + Sync,
 {
     validate(p, out.len(), stride)?;
-    let fast_table = if parallel
-        && p.tables.len() == 1
-        && p.rows.saturating_mul(p.width) >= crate::ljpeg_par::PARALLEL_MIN_SAMPLES
-    {
-        p.tables[0].1.fast.as_ref()
+    let parallel =
+        parallel && par::threads() > 1 && p.rows.saturating_mul(p.width) >= crate::ljpeg_par::PARALLEL_MIN_SAMPLES;
+    let total_bits = src.len() as u64 * 8;
+    let span_bits = if declared == 0 {
+        total_bits
     } else {
-        None
+        ((declared as u64).saturating_mul(17) / 16 + (64 << 10)).saturating_mul(8).min(total_bits)
     };
+    // The sequential decoder answers for whatever this one leaves, damaged data above all.
+    if let (true, [_, (change, second)]) = (parallel, p.tables) {
+        if (1..p.rows).contains(change) {
+            let even = EvenTable::new(second);
+            if even.and_then(|even| decode_even_after(src, p, *change, &even, out, stride, &map, span_bits)).is_some() {
+                // A cancel leaves rows out without a word.
+                flashraw_core::cancel::check()?;
+                return Ok(None);
+            }
+        }
+    }
+    // A second table that starts past the last row is never used.
+    let one_table = p.tables.len() == 1 || p.tables[1].0 >= p.rows;
+    let fast_table = if parallel && one_table { p.tables[0].1.fast.as_ref() } else { None };
     if let Some(fast) = fast_table {
-        let total_bits = src.len() as u64 * 8;
-        let span_bits = if declared == 0 {
-            total_bits
-        } else {
-            ((declared + declared / 16 + (64 << 10)) as u64 * 8).min(total_bits)
-        };
         let stream = DiffStream { data: src, table: p.tables[0].1, fast, span_bits };
         let symbols = p.rows * p.width;
         let decoded = par_entropy::default_chunk((span_bits / 8) as usize)
-            .and_then(|chunk| par_entropy::decode(&stream, symbols, chunk));
+            .and_then(|chunk| par_entropy::decode(&stream, symbols, (chunk / LANES).max(MIN_CHUNK)));
         if let Some(vals) = decoded {
             rebuild_parallel(&vals, p, out, stride, &map);
+            flashraw_core::cancel::check()?;
             return Ok(None);
         }
     }

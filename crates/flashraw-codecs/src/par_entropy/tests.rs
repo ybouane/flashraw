@@ -144,9 +144,10 @@ fn invalid_codes_on_the_true_path_are_declined() {
 fn a_walk_through_data_without_codes_is_given_up() {
     let data = vec![0xFFu8; 10_000];
     let s = TwoTables { data: &data };
-    let walk = walk_primary(&s, 0, s.total_bits(), usize::MAX, 0);
+    let mut walk = Primary::new(&s, 0, s.total_bits(), usize::MAX, 0);
+    walk.go_on(&s, usize::MAX);
     assert_eq!(walk.bad.len(), MOST_BAD);
-    assert!(walk.end < 100);
+    assert!(walk.done().end < 100);
     assert!(decode(&s, 5000, 500).is_none());
 }
 
