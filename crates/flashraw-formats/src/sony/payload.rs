@@ -243,16 +243,13 @@ fn decode_region<'a>(
             if region == full { Ok(img) } else { img.crop(region) }
         }
         Payload::Ycbcr { tiles, tile_w, tile_h } => {
-            let mut img = RawImage::new_u16(region.width, region.height, 4, &ctx.limits)?;
+            // Limits count this mode as four samples a pixel, here as in `open`.
+            ctx.limits.check_dims(region.width, region.height, 4)?;
+            let mut img = RawImage::new_u16(region.width, region.height, 3, &ctx.limits)?;
             ctx.profiler.time(Stage::EntropyDecode, || {
                 decode_ycc_tiles(data, tiles, *tile_w, *tile_h, width, height, region, img.u16_mut(), ctx)
             })?;
-            // The tile decoder writes R, G, B, 0 (a 4-component layout); keep the 3 real channels.
-            let mut rgb = RawImage::new_u16(region.width, region.height, 3, &ctx.limits)?;
-            for (o, i) in rgb.u16_mut().chunks_exact_mut(3).zip(img.u16().chunks_exact(4)) {
-                o.copy_from_slice(&i[..3]);
-            }
-            Ok(rgb)
+            Ok(img)
         }
     }
 }
@@ -393,7 +390,7 @@ fn decode_ljpeg_tiles(
     }
 }
 
-/// YCbCr lossless tiles, converted to RGB (4 samples per pixel, 4th = 0). Only
+/// YCbCr lossless tiles, converted to RGB. Only
 /// tiles intersecting `region` are decoded; `out` covers `region`.
 #[allow(clippy::too_many_arguments)]
 fn decode_ycc_tiles(
@@ -407,7 +404,7 @@ fn decode_ycc_tiles(
     out: &mut [u16],
     ctx: &DecodeContext,
 ) -> Result<()> {
-    let g = GridWriter::new(out, region.width, region.height, 4, (region.x, region.y), tile_w, tile_h, width, height)
+    let g = GridWriter::new(out, region.width, region.height, 3, (region.x, region.y), tile_w, tile_h, width, height)
         .ok_or_else(|| Error::corrupt("Sony: invalid tile grid"))?;
     let tx = g.tiles_x();
     let n = (tx * g.tiles_y()) as usize;
@@ -424,12 +421,9 @@ fn decode_ycc_tiles(
             let ycc = sony_ycc::decode_tile(src, tile_w as usize, tile_h as usize)?;
             let (sx, sy) = (t.skip_x as usize, t.skip_y as usize);
             for y in 0..th {
-                let row = t.row(y);
-                let s = &ycc[((sy + y) * tile_w as usize + sx) * 3..];
-                for (x, px) in row.chunks_exact_mut(4).take(tw).enumerate() {
-                    let rgb = sony_ycc::to_rgb(s[3 * x], s[3 * x + 1], s[3 * x + 2]);
-                    px[..3].copy_from_slice(&rgb);
-                    px[3] = 0;
+                let s = &ycc[((sy + y) * tile_w as usize + sx) * 3..][..tw * 3];
+                for (px, s) in t.row(y).chunks_exact_mut(3).zip(s.chunks_exact(3)) {
+                    px.copy_from_slice(&sony_ycc::to_rgb(s[0], s[1], s[2]));
                 }
             }
             Ok(())

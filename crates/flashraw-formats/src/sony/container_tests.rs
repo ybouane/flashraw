@@ -166,6 +166,196 @@ fn limits_apply_to_the_buffer() {
     assert_eq!(crate::open(&arq.file(), &few).err().map(|e| e.kind()), Some("LimitExceeded"));
 }
 
+/// A `w x h` image of lossless JPEG tiles of 64x64: the given ones, or as many that are past the end of the file.
+fn tiled(w: u32, h: u32, ycbcr: bool, tiles: &[Vec<u8>]) -> Vec<u8> {
+    let n = (w.div_ceil(64) * h.div_ceil(64)) as usize;
+    let build = |at: usize| {
+        let mut raw = Raw::new("ZZ-TEST", w, h, 7, 14, 100);
+        if ycbcr {
+            (raw.samples, raw.photometric) = (3, 6);
+        }
+        let (mut offsets, mut lengths) = (vec![1 << 26; n], vec![1000; n]);
+        let mut at = at as u32;
+        for (tile, (offset, length)) in tiles.iter().zip(offsets.iter_mut().zip(&mut lengths)) {
+            (*offset, *length) = (at, tile.len() as u32);
+            at += *length;
+        }
+        raw.extra = vec![
+            long(tags::TILE_WIDTH, &[64]),
+            long(tags::TILE_LENGTH, &[64]),
+            long(tags::TILE_OFFSETS, &offsets),
+            long(tags::TILE_BYTE_COUNTS, &lengths),
+        ];
+        raw.file()
+    };
+    let mut file = build(build(0).len());
+    file.extend(tiles.concat());
+    file
+}
+
+/// Bits in JPEG order, stuffed.
+#[derive(Default)]
+struct Scan {
+    out: Vec<u8>,
+    held: u64,
+    bits: u32,
+}
+
+impl Scan {
+    fn put(&mut self, value: u32, length: u32) {
+        self.held = self.held << length | u64::from(value);
+        self.bits += length;
+        while self.bits >= 8 {
+            self.bits -= 8;
+            let byte = (self.held >> self.bits) as u8;
+            self.out.push(byte);
+            if byte == 0xFF {
+                self.out.push(0);
+            }
+        }
+    }
+
+    /// One difference: five bits that say its length, then that many of it.
+    fn difference(&mut self, d: u16) {
+        let d = i32::from(d as i16);
+        let length = if d == -32768 { 16 } else { 32 - d.unsigned_abs().leading_zeros() };
+        self.put(length, 5);
+        if length < 16 {
+            self.put((d - i32::from(d < 0)) as u32 & ((1 << length) - 1), length);
+        }
+    }
+
+    /// The scan as a 16-bit lossless JPEG of `w x h` with these (horizontal, vertical) samplings.
+    fn jpeg(mut self, w: u16, h: u16, samplings: &[(u8, u8)]) -> Vec<u8> {
+        self.put(0, 7);
+        let n = samplings.len() as u8;
+        let mut out = vec![0xFF, 0xD8, 0xFF, 0xC4, 0, 36, 0, 0, 0, 0, 0, 17, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        out.extend(0..17);
+        out.extend([0xFF, 0xC3, 0, 8 + 3 * n, 16]);
+        out.extend(h.to_be_bytes().into_iter().chain(w.to_be_bytes()).chain([n]));
+        samplings.iter().zip(0..).for_each(|(&(x, y), id)| out.extend([id, x << 4 | y, 0]));
+        out.extend([0xFF, 0xDA, 0, 6 + 2 * n, n]);
+        (0..n).for_each(|id| out.extend([id, 0]));
+        out.extend([1, 0, 0]);
+        out.extend(self.out);
+        out.extend([0xFF, 0xD9]);
+        out
+    }
+}
+
+/// xorshift64
+fn random(state: &mut u64) -> u16 {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    (*state >> 20) as u16
+}
+
+/// Decodes whole and in part, and compares each with `want` (`cpp` samples a pixel).
+fn check_tiled(file: &[u8], w: u32, h: u32, cpp: usize, want: &[u16]) {
+    let dec = open_file(file).unwrap();
+    let prof = Profiler::new();
+    let ctx = DecodeContext::new(&prof);
+    assert!(dec.decode(&ctx).unwrap().u16() == want, "whole");
+    for r in
+        [Rect::new(3, 5, 150, 100), Rect::new(64, 0, 64, 64), Rect::new(61, 63, 7, 9), Rect::new(1, 1, w - 1, h - 1)]
+    {
+        let row = |y: u32| &want[((y * w + r.x) as usize * cpp)..][..r.width as usize * cpp];
+        let part: Vec<u16> = (r.y..r.bottom()).flat_map(row).copied().collect();
+        assert!(dec.decode_region(&ctx, r).unwrap().u16() == part, "{r:?}");
+    }
+    assert!(ctx.take_warnings().is_empty());
+}
+
+const W: u32 = 5 * 64 - 10;
+const H: u32 = 2 * 64 + 30;
+
+/// Every tile lands in its place, those read four together and those left over, and one that only the
+/// ordinary decoder reads (a difference of 16 bits) or that is damaged does not disturb the three beside it.
+#[test]
+fn bayer_tiles_decode_to_the_image_they_were_made_from() {
+    let mut state = 0x0b5e_55ed;
+    for odd_one in [None, Some(0), Some(1), Some(2), Some(3), Some(14)] {
+        let image: Vec<u16> = (0..W * H).map(|_| random(&mut state) >> 2).collect();
+        let mut tiles = Vec::new();
+        for t in 0..15 {
+            let at = |x: u32, y: u32| {
+                let (x, y) = (t % 5 * 64 + x, t / 5 * 64 + y);
+                if x < W && y < H { image[(y * W + x) as usize] } else { 77 }
+            };
+            let mut scan = Scan::default();
+            for (y, x) in (0..64).step_by(2).flat_map(|y| (0..64).step_by(2).map(move |x| (y, x))) {
+                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                    let before = match (x, y) {
+                        (0, 0) => 1 << 15,
+                        (0, _) => at(dx, y - 2 + dy),
+                        _ => at(x - 2 + dx, y + dy),
+                    };
+                    scan.difference(at(x + dx, y + dy).wrapping_sub(before));
+                }
+            }
+            tiles.push(scan.jpeg(32, 32, &[(1, 1); 4]));
+        }
+        check_tiled(&tiled(W, H, false, &tiles), W, H, 1, &image);
+
+        // The same with one tile cut short: it is empty and reported, the others are whole.
+        let Some(t) = odd_one else { continue };
+        let half = tiles[t as usize].len() / 2;
+        tiles[t as usize].truncate(half);
+        let file = tiled(W, H, false, &tiles);
+        let (dec, prof) = (open_file(&file).unwrap(), Profiler::new());
+        let ctx = DecodeContext::new(&prof);
+        let got = dec.decode(&ctx).unwrap();
+        for (i, (&got, &want)) in got.u16().iter().zip(&image).enumerate() {
+            let (x, y) = (i as u32 % W, i as u32 / W);
+            assert_eq!(got, if y / 64 * 5 + x / 64 == t { 0 } else { want }, "tile {t} at {x}, {y}");
+        }
+        assert_eq!(ctx.take_warnings().len(), 1);
+    }
+}
+
+#[test]
+fn ycbcr_tiles_decode_like_each_tile_alone() {
+    let mut state = 0x0c01_0a55;
+    for (vertical, per_unit) in [(2u8, 6), (1, 4)] {
+        for wide_one in [None, Some(0), Some(1), Some(2), Some(3), Some(13)] {
+            let mut want = vec![0; (W * H * 3) as usize];
+            let mut tiles = Vec::new();
+            for t in 0..15u32 {
+                let mut scan = Scan::default();
+                for i in 0..32 * 64 / usize::from(vertical) * per_unit {
+                    let d = random(&mut state) as i16 >> (4 + t % 3);
+                    // The fast tables leave out differences of 16 bits.
+                    scan.difference(if wide_one == Some(t) && i == 100 { 1 << 15 } else { d as u16 });
+                }
+                let tile = scan.jpeg(64, 64, &[(2, vertical), (1, 1), (1, 1)]);
+                let alone = flashraw_codecs::sony_ycc::decode_tile(&tile, 64, 64).unwrap();
+                for (i, ycc) in alone.chunks_exact(3).enumerate() {
+                    let (x, y) = (t % 5 * 64 + i as u32 % 64, t / 5 * 64 + i as u32 / 64);
+                    if x < W && y < H {
+                        let rgb = flashraw_codecs::sony_ycc::to_rgb(ycc[0], ycc[1], ycc[2]);
+                        want[((y * W + x) * 3) as usize..][..3].copy_from_slice(&rgb);
+                    }
+                }
+                tiles.push(tile);
+            }
+            check_tiled(&tiled(W, H, true, &tiles), W, H, 3, &want);
+        }
+    }
+}
+
+#[test]
+fn limits_count_ycbcr_as_four_samples_in_open_and_decode() {
+    let file = tiled(256, 256, true, &[]);
+    let dec = open_file(&file).unwrap();
+    let prof = Profiler::new();
+    let mut ctx = DecodeContext::new(&prof);
+    ctx.limits = Limits::default().with_max_samples(256 * 256 * 4 - 1);
+    assert_eq!(dec.decode(&ctx).err().map(|e| e.kind()), Some("LimitExceeded"));
+    let few = OpenOptions { limits: ctx.limits, ..Default::default() };
+    assert_eq!(crate::open(&file, &few).err().map(|e| e.kind()), Some("LimitExceeded"));
+}
+
 // ---------------------------------------------------------------------------------------------------------
 // Levels, white balance, geometry
 
