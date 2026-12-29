@@ -80,6 +80,10 @@ pub(crate) trait SymbolStream: Sync {
     /// one before it, so one core has room for several walks. Only for streams of one table without
     /// invalid codes and one value a symbol, with `block_bits` and 32 bytes more left in the data.
     fn blocks(&self, _walks: [(&mut Self::Pump<'_>, &mut [u16; COARSE]); LANES]) {}
+    /// Invalid codes after which a walk is given up; test streams set it low, so that short ones get there.
+    fn most_bad(&self) -> usize {
+        MOST_BAD
+    }
 }
 
 /// [`SymbolStream::bulk`] one symbol at a time.
@@ -116,8 +120,7 @@ pub(crate) const COARSE: usize = 128;
 pub(crate) const LANES: usize = 4;
 /// A chunk's main walk that has met this many invalid codes is given up: it is on data that is no stream,
 /// where every bit costs a step. The true path meets none, and where this leaves it short it is followed symbol by symbol.
-/// Tests set it low, so that their short streams get there.
-const MOST_BAD: usize = if cfg!(test) { 3 } else { 1024 };
+const MOST_BAD: usize = 1024;
 /// Streams below this size are never split.
 const MIN_STREAM_BYTES: usize = 256 * 1024;
 /// Smallest chunk the default rule produces.
@@ -278,7 +281,7 @@ impl<'s, S: SymbolStream> Primary<'s, S> {
         let cap = self.cap.min(until);
         loop {
             let pos = S::position(&self.pump);
-            if self.bad.len() >= MOST_BAD {
+            if self.bad.len() >= s.most_bad() {
                 self.limit = self.limit.min(pos);
             }
             if pos >= self.limit || self.count >= cap {
