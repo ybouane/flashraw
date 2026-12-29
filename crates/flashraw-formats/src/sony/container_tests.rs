@@ -3,7 +3,9 @@
 
 use super::*;
 use crate::OpenOptions;
+use flashraw_core::par::GridWriter;
 use flashraw_core::tiff::tags;
+use std::sync::Mutex;
 
 // ---------------------------------------------------------------------------------------------------------
 // A little-endian TIFF builder: one IFD0, optional extra IFDs appended by the caller.
@@ -389,6 +391,54 @@ fn every_tile_is_in_one_group() {
     assert_eq!(payload::tile_groups(204, 24).iter().map(|group| group.len()).filter(|&n| n == 1).count(), 12);
     let tasks = if cfg!(target_arch = "x86_64") { 24 + 44 } else { 35 };
     assert_eq!(payload::tile_groups(140, 24).len(), tasks);
+}
+
+/// Tiles are grouped by what a region touches, so that a small one is still read four side by side, and a tile
+/// with more bytes than its samples could take is not one of four.
+#[test]
+fn which_tiles_are_read_side_by_side() {
+    // Five tiles by three, of 64x64.
+    assert_eq!(payload::tiles_in(Rect::new(0, 0, W, H), 64, 64, 5), (0..15).collect::<Vec<_>>());
+    assert_eq!(payload::tiles_in(Rect::new(64, 0, 64, 64), 64, 64, 5), [1]);
+    assert_eq!(payload::tiles_in(Rect::new(W - 1, H - 1, 1, 1), 64, 64, 5), [14]);
+    let region = Rect::new(100, 30, 60, 60);
+    let hit = payload::tiles_in(region, 64, 64, 5);
+    assert_eq!(hit, [1, 2, 6, 7]);
+
+    let most = payload::side_by_side_bytes(64 * 64);
+    let data = vec![0; most + 1];
+    // What was read four at once, what alone, and how it failed.
+    let run = |tiles: &[(usize, usize)], cancel: Option<&CancelToken>| {
+        let mut out = vec![0u16; (region.width * region.height) as usize];
+        let g = GridWriter::new(&mut out, region.width, region.height, 1, (region.x, region.y), 64, 64, W, H).unwrap();
+        let (fours, ones) = (Mutex::new(Vec::new()), Mutex::new(Vec::new()));
+        let result = flashraw_core::cancel::scope(cancel, || {
+            payload::in_fours(
+                &g,
+                &hit,
+                &data,
+                tiles,
+                most,
+                false,
+                |_, claimed| {
+                    fours.lock().unwrap().extend(claimed.iter().map(|(i, _)| *i));
+                    Ok([true; 4])
+                },
+                |i, _| {
+                    ones.lock().unwrap().push(i);
+                    cancel.inspect(|token| token.cancel());
+                    Ok(())
+                },
+            )
+        });
+        (fours.into_inner().unwrap(), ones.into_inner().unwrap(), result.err().map(|e| e.kind()))
+    };
+    let mut tiles = vec![(0, most); 15];
+    assert_eq!(run(&tiles, None), (vec![1, 2, 6, 7], vec![], None));
+    tiles[6] = (0, most + 1);
+    assert_eq!(run(&tiles, None), (vec![], vec![1, 2, 6, 7], None));
+    // Cancelled while the first is read: the others are not.
+    assert_eq!(run(&tiles, Some(&CancelToken::new())), (vec![], vec![1], Some("Cancelled")));
 }
 
 #[test]
