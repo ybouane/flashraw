@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Faster raw decodes of compressed NEF and PEF and of lossless Sony ARW**, with the same output: a thread now
+  reads four streams side by side ([#14](https://github.com/ybouane/flashraw/pull/14), by danielrob). On all
+  cores, whole-image `raw-u16` decodes ran 1.1 to 1.7 times as fast on a 16-thread x86-64 machine and 2.2 to 2.5
+  times as fast on an Apple M1 Ultra.
+
 ## 0.7.2 (2026-12-26)
 
 - **Fixed: JPEG XL DNGs whose codestream holds more bits than `BitsPerSample` states decoded almost black**, as
