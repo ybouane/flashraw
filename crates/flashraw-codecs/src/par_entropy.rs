@@ -104,6 +104,10 @@ pub(crate) fn step_bulk<S: SymbolStream + ?Sized>(
 const FINE: usize = 2048;
 /// After the first [`FINE`] symbols one boundary in this many is recorded.
 const COARSE: usize = 128;
+/// A chunk's main walk that has met this many invalid codes is given up: it is on data that is no stream,
+/// where every bit costs a step. The true path meets none, and where this leaves it short it is followed symbol by symbol.
+/// Tests set it low, so that their short streams get there.
+const MOST_BAD: usize = if cfg!(test) { 3 } else { 1024 };
 /// Streams below this size are never split.
 const MIN_STREAM_BYTES: usize = 256 * 1024;
 /// Smallest chunk the default rule produces.
@@ -243,7 +247,7 @@ fn walk_primary<S: SymbolStream>(s: &S, start: u64, limit: u64, cap: usize, rese
     let end;
     loop {
         let pos = S::position(&pump);
-        if pos >= limit || count >= cap {
+        if pos >= limit || count >= cap || bad.len() >= MOST_BAD {
             end = pos;
             break;
         }

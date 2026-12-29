@@ -141,6 +141,16 @@ fn invalid_codes_on_the_true_path_are_declined() {
 }
 
 #[test]
+fn a_walk_through_data_without_codes_is_given_up() {
+    let data = vec![0xFFu8; 10_000];
+    let s = TwoTables { data: &data };
+    let walk = walk_primary(&s, 0, s.total_bits(), usize::MAX, 0);
+    assert_eq!(walk.bad.len(), MOST_BAD);
+    assert!(walk.end < 100);
+    assert!(decode(&s, 5000, 500).is_none());
+}
+
+#[test]
 fn values_read_across_pieces() {
     let v = Values {
         bufs: vec![vec![1, 2, 3, 4], vec![5, 6, 7]],
