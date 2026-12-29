@@ -57,6 +57,12 @@ const FLAG_VALID: u32 = 1 << 6;
 /// Probability mass of single-lookup samples above which a table uses FULL entries.
 const FULL_MODE_THRESHOLD: f64 = 0.0;
 
+/// Bits that index a [`DiffLengths`] table.
+pub const LENGTH_BITS: u32 = LUT_BITS;
+/// For the next [`LENGTH_BITS`] bits: how many bits code and difference take together (bits 0..6), the
+/// code alone (6..11) and the difference (11..16), or 0 where they are no code it covers.
+pub type DiffLengths = [u16; 1 << LENGTH_BITS];
+
 /// A canonical Huffman table with fast lookup.
 #[derive(Clone)]
 pub struct HuffTable {
@@ -171,6 +177,24 @@ impl HuffTable {
             values.push(s);
         }
         Self::from_counts(&counts, &values, has_diffs)
+    }
+
+    /// The lengths alone, for decoders that work differences out themselves. `None` when a code is longer
+    /// than [`LENGTH_BITS`]. Codes for differences of 16 bits or more, which real photos hardly have, are
+    /// given as no code.
+    pub fn diff_lengths(&self) -> Option<Box<DiffLengths>> {
+        if !self.has_diffs || self.max_len > LENGTH_BITS {
+            return None;
+        }
+        let mut lengths = Box::new([0; 1 << LENGTH_BITS]);
+        for (lengths, &e) in lengths.iter_mut().zip(self.lut.iter()) {
+            let length = e >> 8 & 0xFF;
+            if e & FLAG_VALID != 0 && length < 16 {
+                let code = if e & FLAG_FULL != 0 { (e & 0x1F) - length } else { e & 0x1F };
+                *lengths = ((code + length) | (code << 6) | (length << 11)) as u16;
+            }
+        }
+        Some(lengths)
     }
 
     /// Maximum code length in this table.

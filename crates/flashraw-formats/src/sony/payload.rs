@@ -4,8 +4,9 @@
 //! frame description; this file turns a payload into a decoder object and reads the pixels.
 
 use crate::common::*;
+use flashraw_codecs::ljpeg::lanes::{LANES, decode_four};
 use flashraw_codecs::{ljpeg, packed, sony_arw1, sony_arw2, sony_ycc};
-use flashraw_core::par::GridWriter;
+use flashraw_core::par::{GridWriter, TileMut};
 use flashraw_core::tiff::{Ifd, tags};
 use flashraw_core::*;
 
@@ -313,6 +314,17 @@ fn unpack_rows(
     Ok(img)
 }
 
+/// The tiles each task takes: four, except of the last ones, which cannot give every thread four. Those go one
+/// to a thread where that ends no later: when there are no more of them than threads, and on x86-64, whose
+/// threads mostly share a core in pairs and so leave less of it idle.
+pub(super) fn tile_groups(tiles: usize, threads: usize) -> Vec<std::ops::Range<usize>> {
+    let last = tiles % (LANES * threads.max(1));
+    let alone = if last <= threads || cfg!(target_arch = "x86_64") { last } else { 0 };
+    let together = tiles - alone;
+    let fours = (0..together).step_by(LANES).map(|first| first..(first + LANES).min(together));
+    fours.chain((together..tiles).map(|tile| tile..tile + 1)).collect()
+}
+
 /// What went wrong in tiles decoded side by side.
 #[derive(Default)]
 struct TileErrors(std::sync::Mutex<Vec<(usize, Error)>>);
@@ -352,9 +364,41 @@ fn decode_ljpeg_tiles(
     if tiles.len() < n {
         return Err(Error::corrupt(format!("Sony: {} tiles present, {n} expected", tiles.len())));
     }
+    // The rows of tile `i` that JPEG row `jrow` holds.
+    let place = |i: usize, t: &mut TileMut<'_, '_, u16>, jrow: usize, s: &[u16]| {
+        let (tw, th) = t.size();
+        let (sx, sy) = (t.skip_x as usize, t.skip_y as usize);
+        // Quads are written only while they fit the image (the bound for odd
+        // sizes): limits in tile-local coordinates.
+        let ty0 = (i as u32 / tx * tile_h) as usize;
+        let tx0 = (i as u32 % tx * tile_w) as usize;
+        let max_rows = (height as usize - 1).saturating_sub(ty0).div_ceil(2) * 2;
+        let max_cols = (width as usize - 1).saturating_sub(tx0).div_ceil(2) * 2;
+        let (c0, c1) = (sx, (sx + tw).min(max_cols).min(s.len() / 4 * 2));
+        let r = jrow * 2;
+        if r >= max_rows {
+            return;
+        }
+        for k in 0..2 {
+            let rr = r + k;
+            if rr < sy || rr >= sy + th || c0 >= c1 {
+                continue;
+            }
+            let row = t.row(rr - sy);
+            if c0 % 2 == 0 && c1 % 2 == 0 {
+                let quads = s[c0 * 2..c1 * 2].chunks_exact(4);
+                for (pair, quad) in row[..c1 - c0].chunks_exact_mut(2).zip(quads) {
+                    pair.copy_from_slice(&quad[2 * k..2 * k + 2]);
+                }
+            } else {
+                for c in c0..c1 {
+                    row[c - sx] = s[(c >> 1) * 4 + 2 * k + (c & 1)];
+                }
+            }
+        }
+    };
     let errors = TileErrors::default();
-    par::for_each_index(n, ctx.parallel, |i| {
-        let Some(mut t) = g.claim(i as u32 % tx, i as u32 / tx) else { return };
+    let one = |i: usize, mut t: TileMut<'_, '_, u16>| {
         let (tw, th) = t.size();
         let t = std::cell::RefCell::new(&mut t);
         let decode = |src: &[u8]| -> Result<()> {
@@ -366,30 +410,8 @@ fn decode_ljpeg_tiles(
                     format!("lossless tile with {} components", hdr.clrs),
                 ));
             }
-            let (sx, sy) = (t.skip_x as usize, t.skip_y as usize);
-            // Quads are written only while they fit the image (the bound for odd
-            // sizes): limits in tile-local coordinates.
-            let ty0 = (i as u32 / tx * tile_h) as usize;
-            let tx0 = (i as u32 % tx * tile_w) as usize;
-            let max_rows = (height as usize - 1).saturating_sub(ty0).div_ceil(2) * 2;
-            let max_cols = (width as usize - 1).saturating_sub(tx0).div_ceil(2) * 2;
-            let (c0, c1) = (sx, (sx + tw).min(max_cols));
             ljpeg::decode_rows(src, &hdr, |jrow, s| {
-                let r = jrow * 2;
-                if r >= max_rows {
-                    return Ok(());
-                }
-                let c1 = c1.min(s.len() / 4 * 2);
-                for k in 0..2 {
-                    let rr = r + k;
-                    if rr < sy || rr >= sy + th || c0 >= c1 {
-                        continue;
-                    }
-                    let row = t.row(rr - sy);
-                    for c in c0..c1 {
-                        row[c - sx] = s[(c >> 1) * 4 + 2 * k + (c & 1)];
-                    }
-                }
+                place(i, &mut t, jrow, s);
                 Ok(())
             })
         };
@@ -400,6 +422,31 @@ fn decode_ljpeg_tiles(
         let res = compressed_unit(data, ctx, DataUnit::Tile(i as u32), tiles[i], (tw * th) as u64, decode, clear);
         if let Err(e) = res {
             errors.add(i, e);
+        }
+    };
+    // Four tiles share a core; what that cannot read whole is read again alone, which says what is wrong.
+    let groups = tile_groups(n, if ctx.parallel { par::threads() } else { 1 });
+    par::for_each_index(groups.len(), ctx.parallel, |group| {
+        let mut claimed: Vec<_> =
+            groups[group].clone().filter_map(|i| Some((i, g.claim(i as u32 % tx, i as u32 / tx)?))).collect();
+        let bytes = |i: usize| data.get(tiles[i].0..tiles[i].0.checked_add(tiles[i].1)?).filter(|b| !b.is_empty());
+        let mut whole = [false; LANES];
+        if let [a, b, c, d] = &claimed[..] {
+            if let [Some(a), Some(b), Some(c), Some(d)] = [a, b, c, d].map(|tile| bytes(tile.0)) {
+                let sink = |lane: usize, jrow: usize, s: &[u16]| {
+                    let (i, t) = &mut claimed[lane];
+                    place(*i, t, jrow, s);
+                };
+                match decode_four([a, b, c, d], ljpeg::LjpegOptions::default(), sink) {
+                    Ok(four) => whole = four.unwrap_or(whole),
+                    Err(cancelled) => return errors.add(groups[group].start, cancelled),
+                }
+            }
+        }
+        for ((i, t), whole) in claimed.into_iter().zip(whole) {
+            if !whole {
+                one(i, t);
+            }
         }
     });
     errors.first()
@@ -427,20 +474,23 @@ fn decode_ycc_tiles(
         return Err(Error::corrupt(format!("Sony: {} tiles present, {n} expected", tiles.len())));
     }
     let errors = TileErrors::default();
-    par::for_each_index(n, ctx.parallel, |i| {
-        let Some(mut t) = g.claim(i as u32 % tx, i as u32 / tx) else { return };
+    // Row `y` of a tile, as far as it is inside `region`.
+    let place = |t: &mut TileMut<'_, '_, u16>, y: usize, ycc: &[u16]| {
+        let (tw, th) = t.size();
+        let (sx, sy) = (t.skip_x as usize, t.skip_y as usize);
+        if y >= sy && y < sy + th {
+            for (px, s) in t.row(y - sy).chunks_exact_mut(3).zip(ycc[sx * 3..][..tw * 3].chunks_exact(3)) {
+                px.copy_from_slice(&sony_ycc::to_rgb(s[0], s[1], s[2]));
+            }
+        }
+    };
+    let one = |i: usize, mut t: TileMut<'_, '_, u16>| {
         let (tw, th) = t.size();
         let t = std::cell::RefCell::new(&mut t);
         let decode = |src: &[u8]| -> Result<()> {
             let mut t = t.borrow_mut();
             let ycc = sony_ycc::decode_tile(src, tile_w as usize, tile_h as usize)?;
-            let (sx, sy) = (t.skip_x as usize, t.skip_y as usize);
-            for y in 0..th {
-                let s = &ycc[((sy + y) * tile_w as usize + sx) * 3..][..tw * 3];
-                for (px, s) in t.row(y).chunks_exact_mut(3).zip(s.chunks_exact(3)) {
-                    px.copy_from_slice(&sony_ycc::to_rgb(s[0], s[1], s[2]));
-                }
-            }
+            ycc.chunks_exact(tile_w as usize * 3).enumerate().for_each(|(y, row)| place(&mut t, y, row));
             Ok(())
         };
         let clear = || {
@@ -451,6 +501,24 @@ fn decode_ycc_tiles(
         if let Err(e) = res {
             errors.add(i, e);
         }
+    };
+    // As in `decode_ljpeg_tiles`: four to a core, and one at a time where that cannot be.
+    let groups = tile_groups(n, if ctx.parallel { par::threads() } else { 1 });
+    par::for_each_index(groups.len(), ctx.parallel, |group| {
+        let mut claimed: Vec<_> =
+            groups[group].clone().filter_map(|i| Some((i, g.claim(i as u32 % tx, i as u32 / tx)?))).collect();
+        let bytes = |i: usize| data.get(tiles[i].0..tiles[i].0.checked_add(tiles[i].1)?).filter(|b| !b.is_empty());
+        if let [a, b, c, d] = &claimed[..] {
+            if let [Some(a), Some(b), Some(c), Some(d)] = [a, b, c, d].map(|tile| bytes(tile.0)) {
+                let sink = |lane: usize, y: usize, row: &[u16]| place(&mut claimed[lane].1, y, row);
+                match sony_ycc::decode_four([a, b, c, d], tile_w as usize, tile_h as usize, sink) {
+                    Ok(true) => return,
+                    Ok(false) => (),
+                    Err(cancelled) => return errors.add(groups[group].start, cancelled),
+                }
+            }
+        }
+        claimed.into_iter().for_each(|(i, t)| one(i, t));
     });
     errors.first()
 }

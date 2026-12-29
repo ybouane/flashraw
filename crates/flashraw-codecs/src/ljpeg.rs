@@ -15,6 +15,7 @@ use flashraw_core::huffman::HuffTable;
 use flashraw_core::{Error, Result, par};
 
 pub mod encoder;
+pub mod lanes;
 mod unstuff;
 
 pub use crate::ljpeg_par::decode_frame_parallel;

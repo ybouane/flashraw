@@ -251,18 +251,22 @@ fn random(state: &mut u64) -> u16 {
     (*state >> 20) as u16
 }
 
-/// Decodes whole and in part, and compares each with `want` (`cpp` samples a pixel).
+/// Decodes whole and in part, and compares each with `want` (`cpp` samples a pixel). One thread takes tiles by
+/// four; where there are as many threads as tiles, each takes one.
 fn check_tiled(file: &[u8], w: u32, h: u32, cpp: usize, want: &[u16]) {
     let dec = open_file(file).unwrap();
     let prof = Profiler::new();
-    let ctx = DecodeContext::new(&prof);
-    assert!(dec.decode(&ctx).unwrap().u16() == want, "whole");
-    for r in
-        [Rect::new(3, 5, 150, 100), Rect::new(64, 0, 64, 64), Rect::new(61, 63, 7, 9), Rect::new(1, 1, w - 1, h - 1)]
-    {
-        let row = |y: u32| &want[((y * w + r.x) as usize * cpp)..][..r.width as usize * cpp];
-        let part: Vec<u16> = (r.y..r.bottom()).flat_map(row).copied().collect();
-        assert!(dec.decode_region(&ctx, r).unwrap().u16() == part, "{r:?}");
+    let mut ctx = DecodeContext::new(&prof);
+    let regions =
+        [Rect::new(3, 5, 150, 100), Rect::new(64, 0, 64, 64), Rect::new(61, 63, 7, 9), Rect::new(1, 1, w - 1, h - 1)];
+    for parallel in [false, true] {
+        ctx.parallel = parallel;
+        assert!(dec.decode(&ctx).unwrap().u16() == want, "whole");
+        for r in regions {
+            let row = |y: u32| &want[((y * w + r.x) as usize * cpp)..][..r.width as usize * cpp];
+            let part: Vec<u16> = (r.y..r.bottom()).flat_map(row).copied().collect();
+            assert!(dec.decode_region(&ctx, r).unwrap().u16() == part, "{r:?}");
+        }
     }
     assert!(ctx.take_warnings().is_empty());
 }
@@ -304,7 +308,8 @@ fn bayer_tiles_decode_to_the_image_they_were_made_from() {
         tiles[t as usize].truncate(half);
         let file = tiled(W, H, false, &tiles);
         let (dec, prof) = (open_file(&file).unwrap(), Profiler::new());
-        let ctx = DecodeContext::new(&prof);
+        let mut ctx = DecodeContext::new(&prof);
+        ctx.parallel = false;
         let got = dec.decode(&ctx).unwrap();
         for (i, (&got, &want)) in got.u16().iter().zip(&image).enumerate() {
             let (x, y) = (i as u32 % W, i as u32 / W);
@@ -340,6 +345,24 @@ fn ycbcr_tiles_decode_like_each_tile_alone() {
                 tiles.push(tile);
             }
             check_tiled(&tiled(W, H, true, &tiles), W, H, 3, &want);
+
+            // Cut short, a tile is empty and reported, whatever was in place of it by then; the others are whole.
+            let Some(t) = wide_one else { continue };
+            let half = tiles[t as usize].len() / 2;
+            tiles[t as usize].truncate(half);
+            let file = tiled(W, H, true, &tiles);
+            let (dec, prof) = (open_file(&file).unwrap(), Profiler::new());
+            let mut ctx = DecodeContext::new(&prof);
+            ctx.parallel = false;
+            let got = dec.decode(&ctx).unwrap();
+            let mut missing = 0;
+            for (i, (&got, &want)) in got.u16().iter().zip(&want).enumerate() {
+                let (x, y) = (i as u32 / 3 % W, i as u32 / 3 / W);
+                let cut = y / 64 * 5 + x / 64 == t;
+                missing += u64::from(cut);
+                assert_eq!(got, if cut { 0 } else { want }, "tile {t} at {x}, {y}");
+            }
+            assert_eq!(ctx.take_warnings().iter().map(|w| w.samples_filled).collect::<Vec<_>>(), [missing]);
         }
     }
 }
@@ -354,6 +377,18 @@ fn limits_count_ycbcr_as_four_samples_in_open_and_decode() {
     assert_eq!(dec.decode(&ctx).err().map(|e| e.kind()), Some("LimitExceeded"));
     let few = OpenOptions { limits: ctx.limits, ..Default::default() };
     assert_eq!(crate::open(&file, &few).err().map(|e| e.kind()), Some("LimitExceeded"));
+}
+
+#[test]
+fn every_tile_is_in_one_group() {
+    for (tiles, threads) in (0..300).flat_map(|tiles| [0, 1, 2, 3, 8, 24, 500].map(|threads| (tiles, threads))) {
+        let groups = payload::tile_groups(tiles, threads);
+        assert!(groups.iter().cloned().flatten().eq(0..tiles), "{tiles} tiles, {threads} threads");
+    }
+    // Two rounds of fours, then a tile for some; and no such rest.
+    assert_eq!(payload::tile_groups(204, 24).iter().map(|group| group.len()).filter(|&n| n == 1).count(), 12);
+    let tasks = if cfg!(target_arch = "x86_64") { 24 + 44 } else { 35 };
+    assert_eq!(payload::tile_groups(140, 24).len(), tasks);
 }
 
 #[test]
@@ -381,14 +416,24 @@ fn the_first_of_mixed_failures_decides() {
     };
     let mut tiles = vec![other(4); 200];
     (tiles[50], tiles[120]) = (other(3), other(1));
-    let file = tiled(1280, 640, false, &tiles);
-    let dec = open_file(&file).unwrap();
-    for (recover, _) in [false, true].iter().flat_map(|&recover| (0..20).map(move |k| (recover, k))) {
-        let prof = Profiler::new();
-        let mut ctx = DecodeContext::new(&prof);
-        ctx.recover = recover;
-        let Err(e) = dec.decode(&ctx) else { panic!("two tiles are of another kind") };
-        assert!(e.to_string().contains("3 components"), "{e}");
+    // An earlier one that is damaged is an error only where nothing is recovered.
+    for damaged in [false, true] {
+        if damaged {
+            tiles[10].truncate(60);
+        }
+        let file = tiled(1280, 640, false, &tiles);
+        let dec = open_file(&file).unwrap();
+        for (recover, _) in [false, true].iter().flat_map(|&recover| (0..20).map(move |k| (recover, k))) {
+            let prof = Profiler::new();
+            let mut ctx = DecodeContext::new(&prof);
+            ctx.recover = recover;
+            let Err(e) = dec.decode(&ctx) else { panic!("two tiles are of another kind") };
+            if damaged && !recover {
+                assert_eq!(e.kind(), "CorruptFile", "{e}");
+            } else {
+                assert!(e.to_string().contains("3 components"), "{e}");
+            }
+        }
     }
 }
 
