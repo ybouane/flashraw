@@ -356,6 +356,57 @@ fn limits_count_ycbcr_as_four_samples_in_open_and_decode() {
     assert_eq!(crate::open(&file, &few).err().map(|e| e.kind()), Some("LimitExceeded"));
 }
 
+#[test]
+fn the_first_broken_tile_is_the_one_reported() {
+    for ycbcr in [false, true] {
+        let file = tiled(1024, 1024, ycbcr, &[]);
+        let dec = open_file(&file).unwrap();
+        let prof = Profiler::new();
+        let mut ctx = DecodeContext::new(&prof);
+        (ctx.recover, ctx.parallel) = (false, true);
+        for _ in 0..50 {
+            let Err(e) = dec.decode(&ctx) else { panic!("no tile is there") };
+            assert_eq!(e.truncation().map(|t| t.unit), Some(DataUnit::Tile(0)), "{e}");
+        }
+    }
+}
+
+/// Failures of different kinds: which one is returned decides what a caller does next, under either policy.
+#[test]
+fn the_first_of_mixed_failures_decides() {
+    let other = |components: usize| {
+        let mut scan = Scan::default();
+        (0..32 * 32 * components).for_each(|_| scan.difference(0));
+        scan.jpeg(32, 32, &vec![(1, 1); components])
+    };
+    let mut tiles = vec![other(4); 200];
+    (tiles[50], tiles[120]) = (other(3), other(1));
+    let file = tiled(1280, 640, false, &tiles);
+    let dec = open_file(&file).unwrap();
+    for (recover, _) in [false, true].iter().flat_map(|&recover| (0..20).map(move |k| (recover, k))) {
+        let prof = Profiler::new();
+        let mut ctx = DecodeContext::new(&prof);
+        ctx.recover = recover;
+        let Err(e) = dec.decode(&ctx) else { panic!("two tiles are of another kind") };
+        assert!(e.to_string().contains("3 components"), "{e}");
+    }
+}
+
+/// Tiles nobody took after a cancel have no error of their own.
+#[test]
+fn a_cancelled_decode_says_so_whatever_else_is_wrong() {
+    let token = CancelToken::new();
+    token.cancel();
+    for (ycbcr, recover) in [(false, false), (false, true), (true, false), (true, true)] {
+        let file = tiled(1024, 1024, ycbcr, &[]);
+        let prof = Profiler::new();
+        let mut ctx = DecodeContext::new(&prof);
+        ctx.recover = recover;
+        let got = flashraw_core::cancel::scope(Some(&token), || open_file(&file).unwrap().decode(&ctx).err());
+        assert!(matches!(got, Some(Error::Cancelled)), "{got:?}");
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------------
 // Levels, white balance, geometry
 

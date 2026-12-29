@@ -313,6 +313,24 @@ fn unpack_rows(
     Ok(img)
 }
 
+/// What went wrong in tiles decoded side by side.
+#[derive(Default)]
+struct TileErrors(std::sync::Mutex<Vec<(usize, Error)>>);
+
+impl TileErrors {
+    fn add(&self, tile: usize, e: Error) {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).push((tile, e));
+    }
+
+    /// The error of the first tile that has one, whichever thread was quickest. A cancel comes before it: tiles
+    /// may be missing without an error of their own.
+    fn first(self) -> Result<()> {
+        flashraw_core::cancel::check()?;
+        let errors = self.0.into_inner().unwrap_or_else(|p| p.into_inner());
+        errors.into_iter().min_by_key(|(tile, _)| *tile).map_or(Ok(()), |(_, e)| Err(e))
+    }
+}
+
 /// Lossless JPEG tiles: each MCU of a 4-component JPEG row is a 2x2 Bayer quad.
 /// Only tiles intersecting `region` are decoded; `out` covers `region`.
 #[allow(clippy::too_many_arguments)]
@@ -334,7 +352,7 @@ fn decode_ljpeg_tiles(
     if tiles.len() < n {
         return Err(Error::corrupt(format!("Sony: {} tiles present, {n} expected", tiles.len())));
     }
-    let errors = std::sync::Mutex::new(Vec::<Error>::new());
+    let errors = TileErrors::default();
     par::for_each_index(n, ctx.parallel, |i| {
         let Some(mut t) = g.claim(i as u32 % tx, i as u32 / tx) else { return };
         let (tw, th) = t.size();
@@ -381,13 +399,10 @@ fn decode_ljpeg_tiles(
         };
         let res = compressed_unit(data, ctx, DataUnit::Tile(i as u32), tiles[i], (tw * th) as u64, decode, clear);
         if let Err(e) = res {
-            errors.lock().unwrap_or_else(|p| p.into_inner()).push(e);
+            errors.add(i, e);
         }
     });
-    match errors.into_inner().unwrap_or_else(|p| p.into_inner()).into_iter().next() {
-        Some(e) => Err(e),
-        None => Ok(()),
-    }
+    errors.first()
 }
 
 /// YCbCr lossless tiles, converted to RGB. Only
@@ -411,7 +426,7 @@ fn decode_ycc_tiles(
     if tiles.len() < n {
         return Err(Error::corrupt(format!("Sony: {} tiles present, {n} expected", tiles.len())));
     }
-    let errors = std::sync::Mutex::new(Vec::<Error>::new());
+    let errors = TileErrors::default();
     par::for_each_index(n, ctx.parallel, |i| {
         let Some(mut t) = g.claim(i as u32 % tx, i as u32 / tx) else { return };
         let (tw, th) = t.size();
@@ -434,13 +449,10 @@ fn decode_ycc_tiles(
         };
         let res = compressed_unit(data, ctx, DataUnit::Tile(i as u32), tiles[i], (tw * th * 3) as u64, decode, clear);
         if let Err(e) = res {
-            errors.lock().unwrap_or_else(|p| p.into_inner()).push(e);
+            errors.add(i, e);
         }
     });
-    match errors.into_inner().unwrap_or_else(|p| p.into_inner()).into_iter().next() {
-        Some(e) => Err(e),
-        None => Ok(()),
-    }
+    errors.first()
 }
 
 /// Tile byte ranges plus the tile width and height.
