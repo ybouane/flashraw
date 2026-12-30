@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.3 (2026-12-30)
 
 - **Faster raw decodes of compressed NEF and PEF and of lossless Sony ARW**, with the same output: a thread now
   reads four streams side by side ([#14](https://github.com/ybouane/flashraw/pull/14), by danielrob). On all
