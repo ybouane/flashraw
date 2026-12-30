@@ -23,6 +23,7 @@ fn bit(data: &[u8], pos: u64) -> u32 {
 /// (`11` invalid); a symbol's value is its code number plus 16 times its table.
 struct TwoTables<'a> {
     data: &'a [u8],
+    most_bad: usize,
 }
 
 impl TwoTables<'_> {
@@ -55,6 +56,9 @@ impl SymbolStream for TwoTables<'_> {
     }
     fn total_bits(&self) -> u64 {
         self.data.len() as u64 * 8
+    }
+    fn most_bad(&self) -> usize {
+        self.most_bad
     }
     fn end_check(&self, pos: u64) -> EndCheck {
         if pos <= self.total_bits() + 8 { EndCheck::Valid } else { EndCheck::Invalid }
@@ -104,26 +108,29 @@ fn engine_matches_sequential_decoding_with_tiny_chunks() {
         let len = 1 + r.below(400) as usize;
         // Mostly zero bits give short unary codes, so most streams stay decodable.
         let data: Vec<u8> = (0..len).map(|_| (r.next() as u8) & (r.next() as u8) & (r.next() as u8 | 0x11)).collect();
-        let s = TwoTables { data: &data };
         let symbols = [0, 1, 7, len, len * 2, len * 4][r.below(6) as usize];
-        let want = reference(&s, symbols);
-        for chunk in [1usize, 2, 3, 5, 13, 64, 1 << 20] {
-            let got = decode(&s, symbols, chunk).map(|v| read_all(&v, symbols));
-            if let Some(got) = got {
-                assert_eq!(Some(&got), want.as_ref(), "case {case} chunk {chunk}");
-                accepted += 1;
-            } else {
-                assert!(want.is_none(), "case {case} chunk {chunk}: declined a decodable stream");
+        // Walks given up after a few bad codes, and after as many as outside tests.
+        for most_bad in [3, MOST_BAD] {
+            let s = TwoTables { data: &data, most_bad };
+            let want = reference(&s, symbols);
+            for chunk in [1usize, 2, 3, 5, 13, 64, 1 << 20] {
+                let got = decode(&s, symbols, chunk).map(|v| read_all(&v, symbols));
+                if let Some(got) = got {
+                    assert_eq!(Some(&got), want.as_ref(), "case {case} chunk {chunk}");
+                    accepted += 1;
+                } else {
+                    assert!(want.is_none(), "case {case} chunk {chunk}: declined a decodable stream");
+                }
             }
         }
     }
-    assert!(accepted > 200, "{accepted}");
+    assert!(accepted > 400, "{accepted}");
 }
 
 #[test]
 fn a_stream_cut_short_is_declined() {
     let data = vec![0u8; 100];
-    let s = TwoTables { data: &data };
+    let s = TwoTables { data: &data, most_bad: 3 };
     // Every symbol of an all-zero stream is one bit in phase 0 and two bits in phase 1.
     assert!(decode(&s, 200, 7).is_some());
     assert!(decode(&s, 600, 7).is_none());
@@ -133,10 +140,24 @@ fn a_stream_cut_short_is_declined() {
 fn invalid_codes_on_the_true_path_are_declined() {
     let mut data = vec![0u8; 64];
     data[30] = 0xFF;
-    let s = TwoTables { data: &data };
+    let s = TwoTables { data: &data, most_bad: 3 };
     assert!(reference(&s, 400).is_none());
     for chunk in [1, 4, 16, 1000] {
         assert!(decode(&s, 400, chunk).is_none(), "chunk {chunk}");
+    }
+}
+
+#[test]
+fn a_walk_through_data_without_codes_is_given_up() {
+    let data = vec![0xFFu8; 10_000];
+    for most_bad in [3, MOST_BAD] {
+        let s = TwoTables { data: &data, most_bad };
+        let mut walk = Primary::new(&s, 0, s.total_bits(), usize::MAX, 0);
+        walk.go_on(&s, usize::MAX);
+        assert_eq!(walk.bad.len(), most_bad);
+        // No symbol takes more than four bits.
+        assert!(walk.done().end <= 4 * most_bad as u64);
+        assert!(decode(&s, 5000, 500).is_none());
     }
 }
 

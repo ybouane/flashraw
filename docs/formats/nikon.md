@@ -37,9 +37,17 @@ lossy with a split row read at offset 562, after which the "after split" tree wi
 vertical predictors and the linearisation curve (`csize` anchors interpolated, or a
 direct table). Sample values are `curve[clamp(pred as i16, 0, 0x3fff)]`.
 
-Decoding is inherently sequential. The hot loop (shared with Pentax and Samsung V1)
-keeps a 64-bit bit cache with branchless refills and resolves code + difference with
-one 13-bit table lookup for most samples. Rows close to the end of the data use an
+A sample's first bit is only known once the one before it is read. The hot loop (shared
+with Pentax and Samsung V1) keeps a 64-bit bit cache with branchless refills and resolves
+code + difference with one 13-bit table lookup for most samples. Large files are decoded on
+all threads by speculation ([architecture](../architecture.md)), four chunks to a thread:
+while one chunk's next sample waits for its table lookup, the core works on the others.
+
+The "after split" trees need no speculation. With `shl` bits gone, every sample takes the
+same number of bits (8 for the 12-bit tree, 10 for the 14-bit one), code and difference
+together, except the rare longer ones, whose first bits are all ones. Runs of that many ones
+are looked for on all threads; between two exceptions a sample's place is a multiplication,
+so the rows after the split decode independently. Rows close to the end of the data use an
 exact slow path with defined end-of-file behaviour (zero-padded
 reads, then frozen predictors), so truncated files decode deterministically.
 

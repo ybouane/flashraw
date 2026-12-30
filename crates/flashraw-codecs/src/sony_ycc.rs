@@ -5,9 +5,10 @@
 //! row, from the first pixel of the previous MCU row); the first sample of a tile starts from
 //! `2^(precision - 1)`. Chroma is centred on 16383.
 
-use crate::ljpeg::{LjpegHeader, LjpegOptions};
-use flashraw_core::bits::{BitPumpJpeg, BitRead};
-use flashraw_core::huffman::HuffTable;
+use crate::ljpeg::lanes::{LANES, Lane, MAX_SAMPLE_BITS, unit_differences};
+use crate::ljpeg::{LjpegHeader, LjpegOptions, unstuff_scan};
+use flashraw_core::bits::{BitPumpJpeg, BitPumpMsb, BitRead};
+use flashraw_core::huffman::{DiffLengths, HuffTable};
 use flashraw_core::{Error, Result};
 
 /// Weights of the colour differences in the YCbCr to RGB conversion (full-range JFIF).
@@ -53,6 +54,143 @@ pub fn decode_tile(src: &[u8], tile_w: usize, tile_h: usize) -> Result<Vec<u16>>
         decode_422(&mut out, tile_w, tile_h, base, [ty, tcb, tcr], &mut bits)?;
     }
     Ok(out)
+}
+
+/// [`decode_tile`] for four tiles side by side on one core. `sink(tile, row, samples)` gets every row, those of
+/// one tile in order. False when any of them is not an ordinary whole tile, or they differ in kind: then what
+/// `sink` got is of no use, and each is for [`decode_tile`], which says what is wrong.
+pub fn decode_four<F>(src: [&[u8]; LANES], tile_w: usize, tile_h: usize, sink: F) -> Result<bool>
+where
+    F: FnMut(usize, usize, &[u16]),
+{
+    let headers = src.map(|src| LjpegHeader::parse(src, LjpegOptions::default()).ok());
+    let [Some(a), Some(b), Some(c), Some(d)] = &headers else { return Ok(false) };
+    let headers = [a, b, c, d];
+    let ordinary = |hdr: &&LjpegHeader| {
+        let sampling = hdr.components.first().map(|luma| (luma.h, luma.v));
+        hdr.components.len() == 3
+            && (hdr.width as usize, hdr.height as usize) == (tile_w, tile_h)
+            && matches!(sampling, Some((2, 1 | 2)))
+            && sampling == a.components.first().map(|luma| (luma.h, luma.v))
+    };
+    if !headers.iter().all(ordinary) || tile_w % 2 != 0 || tile_h % 2 != 0 {
+        return Ok(false);
+    }
+    if a.components[0].v == 2 {
+        four::<3, F>(src, headers, tile_w, tile_h, rebuild_420, sink)
+    } else {
+        four::<2, F>(src, headers, tile_w, tile_h, rebuild_422, sink)
+    }
+}
+
+/// Samples of one row of units from their differences: the rows it covers, what its first unit is predicted
+/// from, the differences.
+type Rebuild = fn(&mut [u16], [u16; 3], &[u16]);
+
+/// [`decode_four`] for units of `P` pairs, which cover `P - 1` rows.
+fn four<const P: usize, F>(
+    src: [&[u8]; LANES],
+    headers: [&LjpegHeader; LANES],
+    w: usize,
+    h: usize,
+    rebuild: Rebuild,
+    mut sink: F,
+) -> Result<bool>
+where
+    F: FnMut(usize, usize, &[u16]),
+{
+    let mut scans = Vec::with_capacity(LANES);
+    let mut lengths: Vec<[Box<DiffLengths>; 3]> = Vec::with_capacity(LANES);
+    for (src, hdr) in src.iter().zip(headers) {
+        let place = |i: usize| hdr.table(i)?.diff_lengths();
+        let (Some(scan), Some(y), Some(cb), Some(cr)) =
+            (src.get(hdr.scan_offset..), place(0), place(2 * P - 2), place(2 * P - 1))
+        else {
+            return Ok(false);
+        };
+        scans.push(unstuff_scan(scan, false));
+        lengths.push([y, cb, cr]);
+    }
+    let data: [&[u8]; LANES] = std::array::from_fn(|lane| scans[lane].segment(0));
+    // Tables that are alike are read from one copy, which keeps them in the cache.
+    let shared = |table: &DiffLengths| -> &DiffLengths {
+        lengths.iter().flatten().find(|other| ***other == *table).map_or(&lengths[0][0], |table| table)
+    };
+    let tables: [[[&DiffLengths; 2]; P]; LANES] = std::array::from_fn(|lane| {
+        let [y, cb, cr] = &lengths[lane];
+        std::array::from_fn(|p| if p + 1 < P { [shared(y); 2] } else { [shared(cb), shared(cr)] })
+    });
+
+    let (rows, per_row) = (P - 1, w * P);
+    // Until here a row of units cannot run out of data, whatever it holds.
+    let most = (per_row * MAX_SAMPLE_BITS).div_ceil(8) + 32;
+    let mut places = [0u64; LANES];
+    let mut diffs: [Vec<u16>; LANES] = std::array::from_fn(|_| vec![0; per_row]);
+    let mut out: [Vec<u16>; LANES] = std::array::from_fn(|_| vec![0; w * rows * 3]);
+    // The first unit of a row follows the first pixel of the row of units above.
+    let mut starts = headers.map(|hdr| [(1u32 << (hdr.bits - 1)) as u16; 3]);
+    for r in (0..h).step_by(rows) {
+        if r % 16 == 0 {
+            flashraw_core::cancel::check()?;
+        }
+        if (0..LANES).all(|lane| places[lane] / 8 + most as u64 <= data[lane].len() as u64) {
+            let mut lanes: [Lane; LANES] = std::array::from_fn(|lane| Lane::at(data[lane], places[lane]));
+            if unit_differences(data, tables, &mut lanes, diffs.each_mut().map(|diffs| &mut diffs[..])) {
+                return Ok(false);
+            }
+            places = lanes.map(|lane| lane.position());
+        } else {
+            for lane in 0..LANES {
+                let mut bits = BitPumpMsb::at_bit(data[lane], places[lane]);
+                let hdr = headers[lane];
+                for (i, diff) in diffs[lane].iter_mut().enumerate() {
+                    let Some(table) = hdr.table(i % (2 * P)) else { return Ok(false) };
+                    let Ok(d) = table.decode_diff(&mut bits) else { return Ok(false) };
+                    *diff = d as u16;
+                }
+                places[lane] = bits.bit_position();
+                if places[lane] > data[lane].len() as u64 * 8 {
+                    return Ok(false);
+                }
+            }
+        }
+        for (lane, out) in out.iter_mut().enumerate() {
+            rebuild(out, starts[lane], &diffs[lane]);
+            starts[lane] = [out[0], out[1], out[2]];
+            out.chunks_exact(w * 3).enumerate().for_each(|(k, row)| sink(lane, r + k, row));
+        }
+    }
+    Ok(true)
+}
+
+/// Two rows from units of four luma differences and one of each chroma.
+fn rebuild_420(out: &mut [u16], start: [u16; 3], diffs: &[u16]) {
+    let [mut top_y, mut cb, mut cr] = start;
+    let mut bottom_y = None;
+    let (top, bottom) = out.split_at_mut(out.len() / 2);
+    for ((d, top), bottom) in diffs.chunks_exact(6).zip(top.chunks_exact_mut(6)).zip(bottom.chunks_exact_mut(6)) {
+        let y1 = top_y.wrapping_add(d[0]);
+        let y2 = y1.wrapping_add(d[1]);
+        let y3 = bottom_y.unwrap_or(y1).wrapping_add(d[2]);
+        let y4 = y3.wrapping_add(d[3]);
+        cb = cb.wrapping_add(d[4]);
+        cr = cr.wrapping_add(d[5]);
+        (top_y, bottom_y) = (y2, Some(y4));
+        top.copy_from_slice(&[y1, cb, cr, y2, cb, cr]);
+        bottom.copy_from_slice(&[y3, cb, cr, y4, cb, cr]);
+    }
+}
+
+/// One row from units of two luma differences and one of each chroma.
+fn rebuild_422(out: &mut [u16], start: [u16; 3], diffs: &[u16]) {
+    let [mut y, mut cb, mut cr] = start;
+    for (d, out) in diffs.chunks_exact(4).zip(out.chunks_exact_mut(6)) {
+        let first = y.wrapping_add(d[0]);
+        y = first.wrapping_add(d[1]);
+        cb = cb.wrapping_add(d[2]);
+        cr = cr.wrapping_add(d[3]);
+        out.copy_from_slice(&[first, cb, cr, y, cb, cr]);
+    }
 }
 
 /// Zero padding past the end of the entropy data that is tolerated: what one MCU can need at
@@ -215,5 +353,60 @@ mod tests {
         assert!(decode_tile(&stream(4, 4, 2, &[0; 16]), 6, 4).is_err());
         assert!(decode_tile(&stream(4, 4, 2, &[]), 4, 4).is_ok());
         assert!(decode_tile(&stream(2, 200, 2, &[]), 2, 200).is_err());
+    }
+
+    /// Four tiles together give what each gives alone, or are left to be read alone.
+    #[test]
+    fn four_tiles_match_one_at_a_time() {
+        let mut r = crate::ljpeg::tests::Rng(0x5c_ca1e);
+        let (w, h) = (34usize, 20usize);
+        let (mut together, mut refused) = (0, 0);
+        for round in 0..120 {
+            let vertical = 1 + round % 2;
+            let mut tiles: Vec<Vec<u8>> = (0..LANES)
+                .map(|_| {
+                    let (mut body, mut held, mut bits) = (vec![], 0u64, 0);
+                    for _ in 0..w / 2 * h / vertical * (2 + 2 * vertical) {
+                        // The flat code: five bits of length, then that many of difference.
+                        let length = r.below([4, 12, 16][round % 3]);
+                        held = held << (5 + length) | length << length | r.below(1 << length);
+                        bits += 5 + length;
+                        while bits >= 8 {
+                            bits -= 8;
+                            body.push((held >> bits) as u8);
+                            if (held >> bits) as u8 == 0xFF {
+                                body.push(0);
+                            }
+                        }
+                    }
+                    body.push((held << (8 - bits)) as u8 & 0xFE);
+                    let mut tile = stream(w as u16, h as u16, 2, &body);
+                    // The frame header's sampling of the first component.
+                    assert_eq!(tile[13], 0x22);
+                    tile[13] = 0x20 | vertical as u8;
+                    tile
+                })
+                .collect();
+            if round >= 30 {
+                let tile = &mut tiles[r.below(LANES as u64) as usize];
+                let at = 80 + r.below(tile.len() as u64 - 80) as usize;
+                if round % 5 == 0 { tile.truncate(at) } else { tile[at] = r.next() as u8 }
+            }
+            let data: [&[u8]; LANES] = std::array::from_fn(|lane| &tiles[lane][..]);
+            let mut four = vec![vec![]; LANES];
+            let whole = decode_four(data, w, h, |lane, row, samples| {
+                assert_eq!(four[lane].len(), row * w * 3);
+                four[lane].extend_from_slice(samples);
+            });
+            if !whole.unwrap() {
+                refused += 1;
+                continue;
+            }
+            together += 1;
+            for (four, data) in four.iter().zip(data) {
+                assert!(*four == decode_tile(data, w, h).unwrap(), "round {round}");
+            }
+        }
+        assert!(together >= 30 && refused > 5, "{together} together, {refused} refused");
     }
 }

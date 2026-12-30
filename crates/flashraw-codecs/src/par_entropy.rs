@@ -72,6 +72,18 @@ pub(crate) trait SymbolStream: Sync {
     fn bulk(&self, p: &mut Self::Pump<'_>, phase: usize, limit: u64, max: usize, out: &mut [u16]) -> (usize, bool) {
         step_bulk(self, p, phase, limit, max, out)
     }
+    /// The most bits [`COARSE`] symbols can take, for a stream whose [`SymbolStream::blocks`] works.
+    fn block_bits(&self) -> Option<u64> {
+        None
+    }
+    /// Decode the next [`COARSE`] symbols of [`LANES`] walks side by side: each symbol waits for the
+    /// one before it, so one core has room for several walks. Only for streams of one table without
+    /// invalid codes and one value a symbol, with `block_bits` and 32 bytes more left in the data.
+    fn blocks(&self, _walks: [(&mut Self::Pump<'_>, &mut [u16; COARSE]); LANES]) {}
+    /// Invalid codes after which a walk is given up; test streams set it low, so that short ones get there.
+    fn most_bad(&self) -> usize {
+        MOST_BAD
+    }
 }
 
 /// [`SymbolStream::bulk`] one symbol at a time.
@@ -103,7 +115,12 @@ pub(crate) fn step_bulk<S: SymbolStream + ?Sized>(
 /// Symbols of a walk whose boundaries are all recorded (and within which phase classes merge).
 const FINE: usize = 2048;
 /// After the first [`FINE`] symbols one boundary in this many is recorded.
-const COARSE: usize = 128;
+pub(crate) const COARSE: usize = 128;
+/// Walks one core follows side by side.
+pub(crate) const LANES: usize = 4;
+/// A chunk's main walk that has met this many invalid codes is given up: it is on data that is no stream,
+/// where every bit costs a step. The true path meets none, and where this leaves it short it is followed symbol by symbol.
+const MOST_BAD: usize = 1024;
 /// Streams below this size are never split.
 const MIN_STREAM_BYTES: usize = 256 * 1024;
 /// Smallest chunk the default rule produces.
@@ -230,47 +247,94 @@ impl Walk {
     }
 }
 
-/// Decode a chunk from `start` in phase 0 until the position reaches `limit`.
-fn walk_primary<S: SymbolStream>(s: &S, start: u64, limit: u64, cap: usize, reserve: usize) -> Walk {
-    let width = S::WIDTH;
-    let cycle = s.cycle().max(1);
-    let mut pump = s.pump_at(start);
-    let mut vals: Vec<u16> = Vec::with_capacity(reserve.saturating_mul(width));
-    let mut fine = Vec::new();
-    let mut coarse = Vec::new();
-    let mut bad = Vec::new();
-    let mut count = 0usize;
-    let end;
-    loop {
-        let pos = S::position(&pump);
-        if pos >= limit || count >= cap {
-            end = pos;
-            break;
-        }
-        let at = vals.len();
-        if count < FINE {
-            fine.push(pos);
-            vals.resize(at + width, 0);
-            if !s.decode(&mut pump, count % cycle, &mut vals[at..]) {
-                bad.push(count);
-            }
-            count += 1;
-            continue;
-        }
-        let into = (count - FINE) % COARSE;
-        if into == 0 {
-            coarse.push(pos);
-        }
-        let n = (COARSE - into).min(cap - count);
-        vals.resize(at + n * width, 0);
-        let (done, was_bad) = s.bulk(&mut pump, count % cycle, limit, n, &mut vals[at..]);
-        vals.truncate(at + done * width);
-        count += done;
-        if was_bad {
-            bad.push(count - 1);
+/// A walk under way.
+struct Primary<'s, S: SymbolStream + 's> {
+    pump: S::Pump<'s>,
+    limit: u64,
+    cap: usize,
+    vals: Vec<u16>,
+    fine: Vec<u64>,
+    coarse: Vec<u64>,
+    bad: Vec<usize>,
+    count: usize,
+}
+
+impl<'s, S: SymbolStream> Primary<'s, S> {
+    /// A walk of the chunk from `start`, in phase 0, until the position reaches `limit`.
+    fn new(s: &'s S, start: u64, limit: u64, cap: usize, reserve: usize) -> Self {
+        Primary {
+            pump: s.pump_at(start),
+            limit,
+            cap,
+            vals: Vec::with_capacity(reserve.saturating_mul(S::WIDTH)),
+            fine: Vec::with_capacity(FINE.min(reserve)),
+            coarse: Vec::with_capacity(reserve / COARSE + 1),
+            bad: Vec::new(),
+            count: 0,
         }
     }
-    Walk { class: 0, vals, count, fine, coarse, bad, end }
+
+    /// Decode until `until` symbols are done, or the walk is over.
+    fn go_on(&mut self, s: &'s S, until: usize) {
+        let width = S::WIDTH;
+        let cycle = s.cycle().max(1);
+        let cap = self.cap.min(until);
+        loop {
+            let pos = S::position(&self.pump);
+            if self.bad.len() >= s.most_bad() {
+                self.limit = self.limit.min(pos);
+            }
+            if pos >= self.limit || self.count >= cap {
+                return;
+            }
+            let at = self.vals.len();
+            if self.count < FINE {
+                self.fine.push(pos);
+                self.vals.resize(at + width, 0);
+                if !s.decode(&mut self.pump, self.count % cycle, &mut self.vals[at..]) {
+                    self.bad.push(self.count);
+                }
+                self.count += 1;
+                continue;
+            }
+            let into = (self.count - FINE) % COARSE;
+            if into == 0 {
+                self.coarse.push(pos);
+            }
+            let n = (COARSE - into).min(cap - self.count);
+            self.vals.resize(at + n * width, 0);
+            let (done, was_bad) = s.bulk(&mut self.pump, self.count % cycle, self.limit, n, &mut self.vals[at..]);
+            self.vals.truncate(at + done * width);
+            self.count += done;
+            if was_bad {
+                self.bad.push(self.count - 1);
+            }
+        }
+    }
+
+    fn done(self) -> Walk {
+        let end = S::position(&self.pump);
+        Walk { class: 0, vals: self.vals, count: self.count, fine: self.fine, coarse: self.coarse, bad: self.bad, end }
+    }
+}
+
+/// Follow [`LANES`] walks, each past its first [`FINE`] symbols or over, side by side for as long as all of
+/// them have whole blocks before them.
+fn side_by_side<S: SymbolStream>(s: &S, walks: &mut [Primary<'_, S>; LANES], block_bits: u64) {
+    // Past here a block could run out of the data.
+    let last = s.total_bits().saturating_sub(block_bits + 256);
+    let ready = |walk: &Primary<'_, S>| {
+        S::position(&walk.pump) < walk.limit.saturating_sub(block_bits).min(last) && walk.count + COARSE <= walk.cap
+    };
+    while walks.iter().all(ready) {
+        s.blocks(walks.each_mut().map(|walk| {
+            walk.coarse.push(S::position(&walk.pump));
+            walk.count += COARSE;
+            let at = walk.vals.len();
+            walk.vals.resize(at + COARSE, 0);
+            (&mut walk.pump, walk.vals[at..].first_chunk_mut().expect("just made room"))
+        }));
+    }
 }
 
 /// Decode from `start` with the first symbol in phase `class`, stopping at the first position
@@ -339,10 +403,15 @@ fn first_rejected<S: SymbolStream>(s: &S, n: u64) -> u64 {
 /// Decode the first `symbols` symbols of `s` on all threads, `chunk` bytes per task.
 /// `None` means the caller must decode sequentially.
 pub(crate) fn decode<S: SymbolStream>(s: &S, symbols: usize, chunk: usize) -> Option<Values> {
+    decode_to(s, symbols, chunk).map(|(values, _)| values)
+}
+
+/// [`decode`], and the bit position after the last symbol.
+pub(crate) fn decode_to<S: SymbolStream>(s: &S, symbols: usize, chunk: usize) -> Option<(Values, u64)> {
     let width = S::WIDTH;
     symbols.checked_mul(width)?;
     if symbols == 0 {
-        return (s.end_check(0) == EndCheck::Valid).then(Values::empty);
+        return (s.end_check(0) == EndCheck::Valid).then(|| (Values::empty(), 0));
     }
     let cycle = s.cycle().max(1);
     let mut period = s.period().max(1);
@@ -364,23 +433,41 @@ pub(crate) fn decode<S: SymbolStream>(s: &S, symbols: usize, chunk: usize) -> Op
 
     // A cancelled decode returns `None` like any other fallback; the sequential decode that
     // follows notices the cancel at once.
-    let walks: Vec<Vec<Walk>> = par::try_map((0..chunks).collect(), true, |k| {
+    let block_bits = if width == 1 && period == 1 { s.block_bits() } else { None };
+    let together = if block_bits.is_some() { LANES } else { 1 };
+    let begin = |k: usize| {
         let start = k as u64 * step;
         let limit = limit_of(k);
         let covered = limit.min(span.max(start)).saturating_sub(start);
         let share = (covered as u128 * symbols as u128 / span.max(1) as u128) as usize;
         let reserve = (share + share / 8 + 64).min(cap).min((covered as usize).saturating_add(64));
-        let primary = walk_primary(s, start, limit, cap, reserve);
-        let mut set = Vec::with_capacity(period);
-        if k > 0 {
-            for class in 1..period {
-                set.push(walk_alt(s, start, limit, cap, class, &primary));
+        Primary::new(s, start, limit, cap, reserve)
+    };
+    let walks: Vec<Vec<Vec<Walk>>> = par::try_map((0..chunks.div_ceil(together)).collect(), true, |task| {
+        let mut group: Vec<Primary<'_, S>> = (task * together..chunks.min((task + 1) * together)).map(begin).collect();
+        if let Some(block_bits) = block_bits {
+            group.iter_mut().for_each(|walk| walk.go_on(s, FINE));
+            if let Ok(four) = <&mut [Primary<'_, S>; LANES]>::try_from(&mut group[..]) {
+                side_by_side(s, four, block_bits);
             }
         }
-        set.insert(0, primary);
-        set
+        let sets = group.into_iter().enumerate().map(|(i, mut walk)| {
+            walk.go_on(s, usize::MAX);
+            let primary = walk.done();
+            let k = task * together + i;
+            let mut set = Vec::with_capacity(period);
+            if k > 0 {
+                for class in 1..period {
+                    set.push(walk_alt(s, k as u64 * step, limit_of(k), cap, class, &primary));
+                }
+            }
+            set.insert(0, primary);
+            set
+        });
+        sets.collect()
     })
     .ok()?;
+    let walks = walks.into_iter().flatten().collect();
 
     stitch(s, symbols, step, cycle, period, &limit_of, walks)
 }
@@ -394,7 +481,7 @@ fn stitch<S: SymbolStream>(
     period: usize,
     limit_of: &dyn Fn(usize) -> u64,
     walks: Vec<Vec<Walk>>,
-) -> Option<Values> {
+) -> Option<(Values, u64)> {
     let width = S::WIDTH;
     let chunks = walks.len();
     // Buffer numbering: the walks in order, then the buffer of symbols decoded here.
@@ -452,7 +539,7 @@ fn stitch<S: SymbolStream>(
     }
     let mut bufs: Vec<Vec<u16>> = walks.into_iter().flatten().map(|w| w.vals).collect();
     bufs.push(solo);
-    Some(Values { bufs, runs })
+    Some((Values { bufs, runs }, pos))
 }
 
 #[cfg(test)]
