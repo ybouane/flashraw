@@ -17,7 +17,7 @@
 //!   data) or by the exact reader (everything near or after the end).
 //! * Large single-table streams may be entropy-decoded in speculative chunks (`crate::par_entropy`).
 //! * The second table of lossy files gives every sample the same number of bits but for rare large
-//!   differences ([`EvenTable`]). Readers in the wrong place never fall into step there, and need not:
+//!   differences (`EvenTable`). Readers in the wrong place never fall into step there, and need not:
 //!   the exceptions are found directly, which gives the exact first bit of every row.
 
 use crate::par_entropy::{self, COARSE, EndCheck, LANES, SymbolStream};
